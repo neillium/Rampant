@@ -1,0 +1,467 @@
+import type { ClassId } from './classes';
+import { createDefaultFactionRep, FactionId, FactionRepMap } from './factions';
+import {
+  clampPerkXp,
+  getDefaultPerkTier,
+  getDefaultWeaponTier,
+  PERK_TIER_ORDER,
+  PerkProgressRecord,
+  PerkTier,
+  tierToRarity,
+} from './perkLevels';
+import { ControlMode, GameMode, PendingWeaponCache, PlayerStats, Rarity } from './types';
+import { isValidPendingWeaponCache } from './weapons';
+
+export type UpgradeId = 'maxHp' | 'damage' | 'superChargeRate' | 'totemCooldown';
+
+export interface UpgradeLevels {
+  maxHp: number;
+  damage: number;
+  superChargeRate: number;
+  totemCooldown: number;
+}
+
+export interface UpgradeDef {
+  id: UpgradeId;
+  name: string;
+  perLevelLabel: string;
+  description: string;
+  maxLevel: number;
+  costs: readonly number[]; // cost to buy level (current + 1)
+  formatBonus: (level: number) => string;
+}
+
+function tieredBonusPct(level: number, earlyPct: number, latePct: number): number {
+  const safeLevel = Math.max(0, Math.min(10, Math.floor(level)));
+  const earlyLevels = Math.min(5, safeLevel);
+  const lateLevels = Math.max(0, safeLevel - 5);
+  return earlyLevels * earlyPct + lateLevels * latePct;
+}
+
+export const UPGRADE_DEFS: readonly UpgradeDef[] = [
+  {
+    id: 'maxHp',
+    name: 'Max Health',
+    perLevelLabel: '+5% per level (Lv 6-10: +2%)',
+    description: 'Start every run with stronger hull plating.',
+    maxLevel: 10,
+    costs: [30, 60, 110, 180, 280, 390, 550, 770, 1080, 1510],
+    formatBonus: (level) => `+${tieredBonusPct(level, 5, 2)}%`,
+  },
+  {
+    id: 'damage',
+    name: 'Damage',
+    perLevelLabel: '+4% per level (Lv 6-10: +2%)',
+    description: 'Boosts base energy bolt damage from the start.',
+    maxLevel: 10,
+    costs: [35, 70, 125, 200, 310, 430, 600, 840, 1180, 1650],
+    formatBonus: (level) => `+${tieredBonusPct(level, 4, 2)}%`,
+  },
+  {
+    id: 'superChargeRate',
+    name: 'Super Charge Rate',
+    perLevelLabel: '+5% per level (Lv 6-10: +2%)',
+    description: 'Fills your lightning storm bar faster on hits.',
+    maxLevel: 10,
+    costs: [30, 65, 115, 190, 290, 410, 570, 800, 1120, 1570],
+    formatBonus: (level) => `+${tieredBonusPct(level, 5, 2)}%`,
+  },
+  {
+    id: 'totemCooldown',
+    name: 'Totem Cooldown',
+    perLevelLabel: '-4% per level (Lv 6-10: -2%)',
+    description: 'Shortens recovery time between totem drops.',
+    maxLevel: 10,
+    costs: [35, 70, 125, 200, 310, 430, 600, 840, 1180, 1650],
+    formatBonus: (level) => `-${tieredBonusPct(level, 4, 2)}%`,
+  },
+] as const;
+
+export interface MetaProgress {
+  bankedShards: number;
+  upgrades: UpgradeLevels;
+  unlockedPerkKeys: string[]; // `${baseId}:${rarity}` for permanently secured perks
+  perkProgress: Record<string, PerkProgressRecord>; // Permanent saved tier & partial XP per baseId (only updated on extract)
+  weaponProgress: Record<string, PerkProgressRecord>; // Permanent saved tier & partial XP per weaponId (only updated on extract)
+  selectedClassId: ClassId;
+  selectedFactionId: FactionId;
+  factionRep: FactionRepMap;
+  pendingWeaponCache: PendingWeaponCache | null;
+  controlMode: ControlMode;
+  gameMode: GameMode;
+  unlockedLair?: 1 | 2 | 3;
+}
+
+const META_STORAGE_KEY = 'astral_shaman_meta_v1';
+const LEGACY_BANK_STORAGE_KEY = 'astral_shaman_bank_v1';
+
+export function detectDefaultControlMode(): ControlMode {
+  return 'desktop';
+}
+
+export function createDefaultUpgrades(): UpgradeLevels {
+  return {
+    maxHp: 0,
+    damage: 0,
+    superChargeRate: 0,
+    totemCooldown: 0,
+  };
+}
+
+export function createDefaultMeta(): MetaProgress {
+  return {
+    bankedShards: 0,
+    upgrades: createDefaultUpgrades(),
+    unlockedPerkKeys: [],
+    perkProgress: {},
+    weaponProgress: {},
+    selectedClassId: 'conduit',
+    selectedFactionId: 'vanguard',
+    factionRep: createDefaultFactionRep(),
+    pendingWeaponCache: null,
+    controlMode: detectDefaultControlMode(),
+    gameMode: 'boss_lair',
+    unlockedLair: 1,
+  };
+}
+
+function normalizeClassId(val: unknown): ClassId {
+  return val === 'firewall'
+    ? 'firewall'
+    : val === 'glitch'
+    ? 'glitch'
+    : val === 'compiler'
+    ? 'compiler'
+    : 'conduit';
+}
+
+function normalizeFactionId(val: unknown): FactionId {
+  return val === 'wardens' || val === 'brokers' ? val : 'vanguard';
+}
+
+export function normalizeControlMode(val: unknown): ControlMode {
+  return val === 'mobile' ? 'mobile' : val === 'desktop' ? 'desktop' : detectDefaultControlMode();
+}
+
+export function normalizeGameMode(val: unknown): GameMode {
+  return val === 'gauntlet' ? 'gauntlet' : 'boss_lair';
+}
+
+export function loadMetaProgress(): MetaProgress {
+  try {
+    const raw = localStorage.getItem(META_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<MetaProgress>;
+      const upgrades = createDefaultUpgrades();
+      for (const def of UPGRADE_DEFS) {
+        const val = Number(parsed.upgrades?.[def.id] ?? 0);
+        upgrades[def.id] = Number.isFinite(val)
+          ? Math.max(0, Math.min(def.maxLevel, Math.floor(val)))
+          : 0;
+      }
+      const banked = Number(parsed.bankedShards ?? 0);
+      const keys = Array.isArray(parsed.unlockedPerkKeys)
+        ? parsed.unlockedPerkKeys.filter((k): k is string => typeof k === 'string')
+        : [];
+      const rep = createDefaultFactionRep();
+      for (const fid of ['vanguard', 'wardens', 'brokers'] as const) {
+        const rawRep = Number(parsed.factionRep?.[fid] ?? 0);
+        rep[fid] = Number.isFinite(rawRep) && rawRep > 0 ? Math.floor(rawRep) : 0;
+      }
+      const perkProgress = normalizePerkProgress(parsed.perkProgress, keys);
+      const weaponProgress = normalizeWeaponProgress(parsed.weaponProgress);
+      return {
+        bankedShards: Number.isFinite(banked) && banked > 0 ? Math.floor(banked) : 0,
+        upgrades,
+        unlockedPerkKeys: Array.from(new Set(keys)),
+        perkProgress,
+        weaponProgress,
+        selectedClassId: normalizeClassId(parsed.selectedClassId),
+        selectedFactionId: normalizeFactionId(parsed.selectedFactionId),
+        factionRep: rep,
+        pendingWeaponCache: isValidPendingWeaponCache(parsed.pendingWeaponCache)
+          ? {
+              version: parsed.pendingWeaponCache.version,
+              seed: parsed.pendingWeaponCache.seed,
+              choices: {
+                vanguard: parsed.pendingWeaponCache.choices.vanguard.map((w) => ({ ...w })),
+                wardens: parsed.pendingWeaponCache.choices.wardens.map((w) => ({ ...w })),
+                brokers: parsed.pendingWeaponCache.choices.brokers.map((w) => ({ ...w })),
+              },
+            }
+          : null,
+        controlMode: normalizeControlMode(parsed.controlMode),
+        gameMode: normalizeGameMode(parsed.gameMode),
+        unlockedLair:
+          parsed.unlockedLair === 3 ? 3 : parsed.unlockedLair === 2 ? 2 : 1,
+      };
+    }
+
+    // Smoothly migrate banked Shards from the earlier bank-only storage key
+    const legacyRaw = localStorage.getItem(LEGACY_BANK_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as { totalBanked?: number };
+      const total = Number(legacy?.totalBanked ?? 0);
+      const meta = createDefaultMeta();
+      meta.bankedShards = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+      saveMetaProgress(meta);
+      return meta;
+    }
+  } catch {
+    // Ignore storage read issues
+  }
+  return createDefaultMeta();
+}
+
+export function saveMetaProgress(meta: MetaProgress): void {
+  try {
+    const clampedUpgrades = createDefaultUpgrades();
+    for (const def of UPGRADE_DEFS) {
+      const val = Number(meta.upgrades[def.id] ?? 0);
+      clampedUpgrades[def.id] = Number.isFinite(val)
+        ? Math.max(0, Math.min(def.maxLevel, Math.floor(val)))
+        : 0;
+    }
+    const cleanPerkProgress = normalizePerkProgress(meta.perkProgress, meta.unlockedPerkKeys);
+    const cleanWeaponProgress = normalizeWeaponProgress(meta.weaponProgress);
+    const clean: MetaProgress = {
+      bankedShards: Math.max(0, Math.floor(meta.bankedShards)),
+      upgrades: clampedUpgrades,
+      unlockedPerkKeys: Array.from(new Set(meta.unlockedPerkKeys)),
+      perkProgress: cleanPerkProgress,
+      weaponProgress: cleanWeaponProgress,
+      selectedClassId: normalizeClassId(meta.selectedClassId),
+      selectedFactionId: normalizeFactionId(meta.selectedFactionId),
+      factionRep: {
+        vanguard: Math.max(0, Math.floor(meta.factionRep.vanguard)),
+        wardens: Math.max(0, Math.floor(meta.factionRep.wardens)),
+        brokers: Math.max(0, Math.floor(meta.factionRep.brokers)),
+      },
+      pendingWeaponCache: isValidPendingWeaponCache(meta.pendingWeaponCache)
+        ? {
+            version: meta.pendingWeaponCache.version,
+            seed: meta.pendingWeaponCache.seed,
+            choices: {
+              vanguard: meta.pendingWeaponCache.choices.vanguard.map((w) => ({ ...w })),
+              wardens: meta.pendingWeaponCache.choices.wardens.map((w) => ({ ...w })),
+              brokers: meta.pendingWeaponCache.choices.brokers.map((w) => ({ ...w })),
+            },
+          }
+        : null,
+      controlMode: normalizeControlMode(meta.controlMode),
+      gameMode: normalizeGameMode(meta.gameMode),
+      unlockedLair: meta.unlockedLair === 3 ? 3 : meta.unlockedLair === 2 ? 2 : 1,
+    };
+    localStorage.setItem(META_STORAGE_KEY, JSON.stringify(clean));
+    // Keep legacy key mirrored for continuity
+    localStorage.setItem(
+      LEGACY_BANK_STORAGE_KEY,
+      JSON.stringify({ totalBanked: clean.bankedShards })
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function resetMetaProgress(): MetaProgress {
+  try {
+    localStorage.removeItem(META_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_BANK_STORAGE_KEY);
+  } catch {
+    // Ignore storage issues
+  }
+  return createDefaultMeta();
+}
+
+export function getUpgradeCost(def: UpgradeDef, currentLevel: number): number | null {
+  if (currentLevel >= def.maxLevel) return null;
+  return def.costs[currentLevel] ?? null;
+}
+
+export function applyMetaUpgrades(base: PlayerStats, upgrades: UpgradeLevels): PlayerStats {
+  const maxHpPct = tieredBonusPct(upgrades.maxHp, 5, 2);
+  const damagePct = tieredBonusPct(upgrades.damage, 4, 2);
+  const superChargePct = tieredBonusPct(upgrades.superChargeRate, 5, 2);
+  const totemCdPct = tieredBonusPct(upgrades.totemCooldown, 4, 2);
+  return {
+    ...base,
+    maxHp: Math.round(base.maxHp * (1 + maxHpPct / 100)),
+    damage: base.damage * (1 + damagePct / 100),
+    superChargeRate: base.superChargeRate * (1 + superChargePct / 100),
+    totemCooldown: Math.max(4.5, base.totemCooldown * (1 - totemCdPct / 100)),
+  };
+}
+
+function isValidPerkTier(val: unknown): val is PerkTier {
+  return typeof val === 'string' && (PERK_TIER_ORDER as readonly string[]).includes(val);
+}
+
+function normalizePerkProgress(
+  raw: unknown,
+  unlockedPerkKeys: readonly string[]
+): Record<string, PerkProgressRecord> {
+  const out: Record<string, PerkProgressRecord> = {};
+  if (raw && typeof raw === 'object') {
+    for (const [baseId, entry] of Object.entries(raw as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Partial<PerkProgressRecord>;
+      const tier: PerkTier = isValidPerkTier(rec.tier) ? rec.tier : getDefaultPerkTier(baseId);
+      const xp = clampPerkXp(tier, Number(rec.xp ?? 0));
+      out[baseId] = { tier, xp };
+    }
+  }
+  // Ensure any legacy unlockedPerkKeys exist in perkProgress without overwriting saved XP tiers
+  for (const key of unlockedPerkKeys) {
+    const sep = key.lastIndexOf(':');
+    if (sep <= 0) continue;
+    const baseId = key.slice(0, sep);
+    if (!out[baseId]) {
+      out[baseId] = { tier: getDefaultPerkTier(baseId), xp: 0 };
+    }
+  }
+  return out;
+}
+
+function normalizeWeaponProgress(raw: unknown): Record<string, PerkProgressRecord> {
+  const out: Record<string, PerkProgressRecord> = {};
+  const defaultWeaponTier = getDefaultWeaponTier();
+  if (raw && typeof raw === 'object') {
+    for (const [weaponId, entry] of Object.entries(raw as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Partial<PerkProgressRecord>;
+      const tier: PerkTier = isValidPerkTier(rec.tier) ? rec.tier : defaultWeaponTier;
+      const xp = clampPerkXp(tier, Number(rec.xp ?? 0));
+      out[weaponId] = { tier, xp };
+    }
+  }
+  return out;
+}
+
+/**
+ * Resets all saved perk and weapon tiers and experience back to their defaults.
+ * Ready to be called by the seasonal soft reset later (no UI button attached).
+ */
+export function resetAllPerkProgress(meta?: MetaProgress): MetaProgress {
+  const target = meta ?? loadMetaProgress();
+  const nextProgress: Record<string, PerkProgressRecord> = {};
+  const nextWeaponProgress: Record<string, PerkProgressRecord> = {};
+  const nextKeys = new Set<string>();
+
+  for (const baseId of Object.keys(target.perkProgress)) {
+    const defaultTier = getDefaultPerkTier(baseId);
+    nextProgress[baseId] = { tier: defaultTier, xp: 0 };
+    nextKeys.add(perkUnlockKey(baseId, tierToRarity(defaultTier)));
+  }
+
+  for (const key of target.unlockedPerkKeys) {
+    const sep = key.lastIndexOf(':');
+    if (sep <= 0) continue;
+    const baseId = key.slice(0, sep);
+    const defaultTier = getDefaultPerkTier(baseId);
+    nextProgress[baseId] = { tier: defaultTier, xp: 0 };
+    nextKeys.add(perkUnlockKey(baseId, tierToRarity(defaultTier)));
+  }
+
+  const defaultWeaponTier = getDefaultWeaponTier();
+  for (const weaponId of Object.keys(target.weaponProgress)) {
+    nextWeaponProgress[weaponId] = { tier: defaultWeaponTier, xp: 0 };
+  }
+
+  const updated: MetaProgress = {
+    ...target,
+    perkProgress: nextProgress,
+    weaponProgress: nextWeaponProgress,
+    unlockedPerkKeys: Array.from(nextKeys),
+  };
+  saveMetaProgress(updated);
+  return updated;
+}
+
+export function perkUnlockKey(baseId: string, rarity: Rarity): string {
+  return `${baseId}:${rarity}`;
+}
+
+export function isAtRiskRarity(rarity: Rarity): boolean {
+  return rarity === 'epic' || rarity === 'legendary';
+}
+
+export function isPerkSecured(
+  baseId: string,
+  rarity: Rarity,
+  unlockedPerkKeys: readonly string[]
+): boolean {
+  if (!isAtRiskRarity(rarity)) return true;
+  return unlockedPerkKeys.includes(perkUnlockKey(baseId, rarity));
+}
+
+export interface SoCloseInfo {
+  status: 'target' | 'all-affordable' | 'all-maxed';
+  upgrade?: UpgradeDef;
+  nextLevel?: number;
+  cost?: number;
+  bankedPct: number;
+  projectedPct: number;
+  wouldUnlock: boolean;
+  shortfallAfterExtract: number;
+}
+
+/**
+ * Finds the cheapest permanent upgrade the player cannot yet afford with banked Shards,
+ * and computes both banked-only and banked+unbanked progress toward it.
+ */
+export function getSoCloseInfo(
+  bankedShards: number,
+  unbankedShards: number,
+  upgrades: UpgradeLevels
+): SoCloseInfo {
+  let hasAvailable = false;
+  let cheapestUnaffordable: { def: UpgradeDef; nextLevel: number; cost: number } | null = null;
+
+  for (const def of UPGRADE_DEFS) {
+    const level = upgrades[def.id];
+    const cost = getUpgradeCost(def, level);
+    if (cost === null) continue;
+    hasAvailable = true;
+    if (cost > bankedShards) {
+      if (!cheapestUnaffordable || cost < cheapestUnaffordable.cost) {
+        cheapestUnaffordable = { def, nextLevel: level + 1, cost };
+      }
+    }
+  }
+
+  if (!hasAvailable) {
+    return {
+      status: 'all-maxed',
+      bankedPct: 100,
+      projectedPct: 100,
+      wouldUnlock: false,
+      shortfallAfterExtract: 0,
+    };
+  }
+
+  if (!cheapestUnaffordable) {
+    return {
+      status: 'all-affordable',
+      bankedPct: 100,
+      projectedPct: 100,
+      wouldUnlock: true,
+      shortfallAfterExtract: 0,
+    };
+  }
+
+  const { def, nextLevel, cost } = cheapestUnaffordable;
+  const projectedTotal = bankedShards + unbankedShards;
+  const bankedPct = Math.max(0, Math.min(100, (bankedShards / cost) * 100));
+  const projectedPct = Math.max(0, Math.min(100, (projectedTotal / cost) * 100));
+
+  return {
+    status: 'target',
+    upgrade: def,
+    nextLevel,
+    cost,
+    bankedPct,
+    projectedPct,
+    wouldUnlock: projectedTotal >= cost,
+    shortfallAfterExtract: Math.max(0, cost - projectedTotal),
+  };
+}

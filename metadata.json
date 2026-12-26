@@ -1,0 +1,6 @@
+{
+  "name": "Astral Shaman",
+  "description": "An extraction roguelike set inside The Crucible, a dying biosphere-engine ruled by rampant AI AURA. Play as The Conduit (Space Shaman), siphon Shards, and tether out before you desync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

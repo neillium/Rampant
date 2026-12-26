@@ -1,0 +1,73 @@
+import { useRef } from 'react';
+import type { ClassId } from '../game/classes';
+import type { FactionId } from '../game/factions';
+import type { SavedRunSummary } from '../game/types';
+import { PixelIcon } from './PixelIcon';
+import { TitleHubScene } from './TitleHubScene';
+
+interface SimpleTitleScreenProps {
+  factionId: FactionId;
+  classId: ClassId;
+  savedRunSummary: SavedRunSummary | null;
+  onEnterHub: () => void;
+  onOpenLaunchMenu: () => void;
+}
+
+export function SimpleTitleScreen({
+  factionId,
+  classId,
+  savedRunSummary,
+  onEnterHub,
+  onOpenLaunchMenu,
+}: SimpleTitleScreenProps) {
+  const hubAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  return (
+    <div className="safe-top safe-bottom absolute inset-0 z-30 flex flex-col items-center justify-center overflow-hidden bg-[#070a12] px-5 font-mono text-[#ECE6D4]">
+      {/* Live backdrop */}
+      <TitleHubScene
+        factionId={factionId}
+        classId={savedRunSummary?.classId ?? classId}
+        anchorRef={hubAnchorRef}
+        layoutKey={0}
+      />
+      <div
+        ref={hubAnchorRef}
+        aria-hidden="true"
+        className="pointer-events-none fixed left-1/2 top-1/2 h-40 w-40 -translate-x-1/2 -translate-y-1/2 opacity-0"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[1] bg-[#050811]/55"
+      />
+
+      <div className="relative z-10 flex w-full max-w-[360px] flex-col items-center text-center">
+        {/* Existing RAMPANT logotype, font, glitch animation, and styling */}
+        <h1 className="ms-header animate-title-glitch w-full px-1 text-[40px] leading-[1.12] tracking-widest uppercase text-[#ECE6D4] sm:text-[52px]">
+          Rampant
+        </h1>
+
+        <div className="mt-8 flex w-full max-w-[272px] flex-col items-center gap-3">
+          {/* Primary CTA: Enter the Hub */}
+          <button
+            type="button"
+            onClick={onEnterHub}
+            className="ms-header ms-btn-hub-primary flex h-13 w-full items-center justify-center gap-2.5 rounded-none px-6 text-[16px] font-bold uppercase tracking-wider text-[#06090f] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+          >
+            <PixelIcon name="play" className="h-4.5 w-4.5" />
+            <span>Enter the Hub</span>
+          </button>
+
+          {/* Secondary CTA: Launch Menu */}
+          <button
+            type="button"
+            onClick={onOpenLaunchMenu}
+            className="ms-header px-btn flex h-10 w-full items-center justify-center gap-2 rounded-none border-2 border-neutral-600 bg-[#0b101a]/88 px-6 text-[14px] font-bold uppercase tracking-wider text-[#ECE6D4] transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+          >
+            <span>Launch Menu</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

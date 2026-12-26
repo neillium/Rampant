@@ -1,0 +1,811 @@
+import { SeededRng } from './rng';
+
+export type Direction = 'north' | 'south' | 'east' | 'west';
+
+export type SectorRoomRole = 'spawn' | 'explore' | 'extract' | 'boss';
+
+export type LairIndex = 1 | 2 | 3;
+
+export type SectorAnomalyKind =
+  | 'coolant_leak'
+  | 'power_surge'
+  | 'low_gravity'
+  | 'purge_protocol';
+
+export const SECTOR_ANOMALY_KINDS: readonly SectorAnomalyKind[] = [
+  'coolant_leak',
+  'power_surge',
+  'low_gravity',
+  'purge_protocol',
+] as const;
+
+export const SECTOR_ANOMALY_META: Record<
+  SectorAnomalyKind,
+  { label: string; subtitle: string; color: string }
+> = {
+  coolant_leak: {
+    label: 'COOLANT LEAK',
+    subtitle: 'Wide icy lanes slow all units 45% · +25% Shards',
+    color: '#67e8f9',
+  },
+  power_surge: {
+    label: 'POWER SURGE',
+    subtitle: 'Rhythmic Arc Anomaly patrols & surges · +25% Shards',
+    color: '#fbbf24',
+  },
+  low_gravity: {
+    label: 'LOW-GRAVITY DRIFT',
+    subtitle: 'Heavy drift & 2.85× knockback/pull · +25% Shards',
+    color: '#c084fc',
+  },
+  purge_protocol: {
+    label: 'PURGE PROTOCOL',
+    subtitle: 'Enemies +30% faster & aggressive · +25% Shards',
+    color: '#fb7185',
+  },
+};
+
+export interface LairConfig {
+  lairIndex: LairIndex;
+  name: string;
+  purgeDurationSec: number;
+  exploreHpMult: number;
+  ambushHpMult: number;
+  extraObstacles: number;
+  extraVents: number;
+  cratePerkChance: number;
+  crateHighTierBias: number;
+  wave1Kinds: readonly ('mite' | 'wisp' | 'brute')[];
+  wave2Kinds: readonly ('mite' | 'wisp' | 'brute')[];
+}
+
+export const LAIR_CONFIGS: Record<LairIndex, LairConfig> = {
+  1: {
+    lairIndex: 1,
+    name: 'Lair 1 · Relay Wing',
+    purgeDurationSec: 120,
+    exploreHpMult: 1.65,
+    ambushHpMult: 1.5,
+    extraObstacles: 0,
+    extraVents: 0,
+    cratePerkChance: 0.5,
+    crateHighTierBias: 0,
+    wave1Kinds: ['wisp', 'wisp', 'mite', 'mite', 'mite'],
+    wave2Kinds: ['brute', 'wisp', 'wisp', 'mite', 'mite', 'mite'],
+  },
+  2: {
+    lairIndex: 2,
+    name: 'Lair 2 · Cryo Spire',
+    purgeDurationSec: 110,
+    exploreHpMult: 1.9,
+    ambushHpMult: 1.75,
+    extraObstacles: 1,
+    extraVents: 1,
+    cratePerkChance: 0.65,
+    crateHighTierBias: 1,
+    wave1Kinds: ['brute', 'wisp', 'wisp', 'mite', 'mite'],
+    wave2Kinds: ['brute', 'wisp', 'wisp', 'wisp', 'mite', 'mite'],
+  },
+  3: {
+    lairIndex: 3,
+    name: 'Lair 3 · Core Sanctum',
+    purgeDurationSec: 100,
+    exploreHpMult: 2.2,
+    ambushHpMult: 2.0,
+    extraObstacles: 1,
+    extraVents: 2,
+    cratePerkChance: 0.8,
+    crateHighTierBias: 2,
+    wave1Kinds: ['brute', 'wisp', 'wisp', 'wisp', 'mite', 'mite'],
+    wave2Kinds: ['brute', 'brute', 'wisp', 'wisp', 'mite', 'mite'],
+  },
+};
+
+export type SectorPropKind =
+  | 'data_crate'
+  | 'corrupted_terminal'
+  | 'hazard_vent'
+  | 'extraction_beacon'
+  | 'boss_pedestal'
+  | 'drop_pad'
+  | 'blue_beacon'
+  | 'red_beacon';
+
+export interface SectorProp {
+  id: string;
+  kind: SectorPropKind;
+  xNorm: number;
+  yNorm: number;
+  /** Interaction or hazard radius in world pixels. */
+  radius: number;
+  /** Hold time in seconds required to complete interaction (0 for passive hazards). */
+  holdDuration: number;
+  /** Current hold progress in seconds (0..holdDuration). */
+  progress: number;
+  completed: boolean;
+  /** Animated phase offset for pulsing rings/vents. */
+  pulsePhase: number;
+  /** Cooldown between hazard damage ticks. */
+  damageCooldown: number;
+}
+
+export type SectorObstacleKind = 'box' | 'barrel' | 'wall';
+
+export interface SectorObstacle {
+  id: string;
+  kind: SectorObstacleKind;
+  shape: 'rect' | 'circle';
+  /** Normalized center position in [0..1] relative to room ArenaRect. */
+  xNorm: number;
+  yNorm: number;
+  /** World pixel dimensions (rect uses w/h; circle uses radius). */
+  w?: number;
+  h?: number;
+  radius?: number;
+}
+
+export interface SectorRoom {
+  id: number;
+  col: number;
+  row: number;
+  role: SectorRoomRole;
+  label: string;
+  doors: Partial<Record<Direction, number>>;
+  props: SectorProp[];
+  obstacles: SectorObstacle[];
+  visited: boolean;
+  patrolSpawned: boolean;
+  wave1InitialCount: number;
+  wave2Spawned: boolean;
+  wave2Timer: number;
+  locked: boolean;
+  cleared: boolean;
+  /** Optional relative size multiplier (e.g. 0.56 for compact Entry Airlock). */
+  scale?: number;
+  /** True when the room hides an unrevealed Sector Anomaly (+25% Shards). */
+  hasAnomaly?: boolean;
+  /** Rolled upon first entering the room so door indicators never spoil the type. */
+  anomalyKind?: SectorAnomalyKind | null;
+  anomalyRevealed?: boolean;
+  anomalyCleared?: boolean;
+}
+
+export interface SectorMapState {
+  sectorNumber: number;
+  lairIndex: LairIndex;
+  rooms: SectorRoom[];
+  currentRoomId: number;
+  totalCrates: number;
+  cratesLooted: number;
+  terminalHacked: boolean;
+  terminalAmbushActive: boolean;
+  terminalAmbushRoomId: number | null;
+  terminalAmbushWave: 0 | 1 | 2;
+  terminalAmbushPos: { xNorm: number; yNorm: number } | null;
+  terminalAmbushEnemyIds: number[];
+  trapAmbushActive: boolean;
+  trapAmbushRoomId: number | null;
+  trapAmbushEnemyIds: number[];
+  bossRoomId: number;
+  bossEngaged: boolean;
+  bossDefeated: boolean;
+  purgeActive: boolean;
+  purgeDuration: number;
+  purgeTimeLeft: number;
+  purgeSpawnTimer: number;
+  doorCooldown: number;
+  transitionTimer: number;
+  transitionDuration: number;
+  transitionEnterDir: Direction | null;
+}
+
+export interface ArenaRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const SECTOR_DOOR_WIDTH = 78;
+export const SECTOR_DOOR_DEPTH = 14;
+export const SECTOR_TRANSITION_DURATION = 0.24;
+export const SECTOR_ROOM_SCALE = 1.1;
+export const SECTOR_BOSS_ROOM_SCALE = 0.82; // Preserves ~0.90× Boss Sanctum footprint at 1.10× base scale
+export const SECTOR_EXPLORE_WAVE2_DELAY = 5.0;
+export const SECTOR_TERMINAL_HOLD_SEC = 4.0;
+export const SECTOR_BEACON_HOLD_SEC = 4.0;
+export const SECTOR_EXPLORE_HP_MULT = 1.65;
+export const SECTOR_TERMINAL_AMBUSH_HP_MULT = 1.5;
+export const SECTOR_PURGE_DURATION_SEC = 120; // Configurable Sector Purge countdown (90–120s recommended)
+export const SECTOR_MIN_SPAWN_DIST = 200; // Minimum safe spawn distance (px) from player & doorways
+export const SECTOR_SPAWN_TELEGRAPH_SEC = 0.6; // Red floor telegraph duration before enemy becomes solid
+export const SECTOR_OBS_DOOR_BUFFER = 110; // Clear buffer (px) around every doorway corridor
+export const SECTOR_OBS_CENTER_BUFFER = 120; // Clear radius (px) around room center / player spawn
+export const SECTOR_OBS_PROP_BUFFER = 90; // Clear buffer (px) around interactable props
+export const SECTOR_OBS_GAP = 75; // Minimum walkable gap (px) between any two obstacles
+
+interface AnchorPoint {
+  xNorm: number;
+  yNorm: number;
+}
+
+// 8 well-spaced safe anchors per room (corners + inner quadrants): clear of mid-edge doorways and room center spawn.
+const SAFE_PROP_ANCHORS: readonly AnchorPoint[] = [
+  { xNorm: 0.18, yNorm: 0.2 },
+  { xNorm: 0.82, yNorm: 0.2 },
+  { xNorm: 0.18, yNorm: 0.8 },
+  { xNorm: 0.82, yNorm: 0.8 },
+  { xNorm: 0.34, yNorm: 0.32 },
+  { xNorm: 0.66, yNorm: 0.32 },
+  { xNorm: 0.34, yNorm: 0.68 },
+  { xNorm: 0.66, yNorm: 0.68 },
+];
+
+function shuffleWithRng<T>(items: readonly T[], rng: SeededRng): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = rng.int(i + 1);
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+export function oppositeDirection(dir: Direction): Direction {
+  switch (dir) {
+    case 'north':
+      return 'south';
+    case 'south':
+      return 'north';
+    case 'east':
+      return 'west';
+    case 'west':
+      return 'east';
+  }
+}
+
+export function getDoorRect(
+  arena: ArenaRect,
+  dir: Direction,
+  doorWidth = SECTOR_DOOR_WIDTH,
+  doorDepth = SECTOR_DOOR_DEPTH
+): { x: number; y: number; w: number; h: number } {
+  const cx = arena.x + arena.w / 2;
+  const cy = arena.y + arena.h / 2;
+  switch (dir) {
+    case 'north':
+      return { x: Math.round(cx - doorWidth / 2), y: arena.y, w: doorWidth, h: doorDepth };
+    case 'south':
+      return {
+        x: Math.round(cx - doorWidth / 2),
+        y: arena.y + arena.h - doorDepth,
+        w: doorWidth,
+        h: doorDepth,
+      };
+    case 'west':
+      return { x: arena.x, y: Math.round(cy - doorWidth / 2), w: doorDepth, h: doorWidth };
+    case 'east':
+      return {
+        x: arena.x + arena.w - doorDepth,
+        y: Math.round(cy - doorWidth / 2),
+        w: doorDepth,
+        h: doorWidth,
+      };
+  }
+}
+
+export function getDoorSpawnPos(
+  arena: ArenaRect,
+  enterFromEdge: Direction,
+  playerRadius: number
+): { x: number; y: number } {
+  const inset = playerRadius + 30;
+  const cx = arena.x + arena.w / 2;
+  const cy = arena.y + arena.h / 2;
+  switch (enterFromEdge) {
+    case 'north':
+      return { x: cx, y: arena.y + inset };
+    case 'south':
+      return { x: cx, y: arena.y + arena.h - inset };
+    case 'west':
+      return { x: arena.x + inset, y: cy };
+    case 'east':
+      return { x: arena.x + arena.w - inset, y: cy };
+  }
+}
+
+export function getPropWorldPos(arena: ArenaRect, prop: SectorProp): { x: number; y: number } {
+  return {
+    x: arena.x + prop.xNorm * arena.w,
+    y: arena.y + prop.yNorm * arena.h,
+  };
+}
+
+export function getObstacleWorldPos(
+  arena: ArenaRect,
+  obs: SectorObstacle
+): { x: number; y: number } {
+  return {
+    x: arena.x + obs.xNorm * arena.w,
+    y: arena.y + obs.yNorm * arena.h,
+  };
+}
+
+function getObstacleBounds(
+  cx: number,
+  cy: number,
+  obs: Pick<SectorObstacle, 'shape' | 'w' | 'h' | 'radius'>
+): { left: number; top: number; right: number; bottom: number; hw: number; hh: number } {
+  if (obs.shape === 'circle') {
+    const r = obs.radius ?? 20;
+    return { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r, hw: r, hh: r };
+  }
+  const hw = (obs.w ?? 44) * 0.5;
+  const hh = (obs.h ?? 44) * 0.5;
+  return { left: cx - hw, top: cy - hh, right: cx + hw, bottom: cy + hh, hw, hh };
+}
+
+function rectDistanceToPoint(
+  px: number,
+  py: number,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number
+): number {
+  const dx = Math.max(left - px, 0, px - right);
+  const dy = Math.max(top - py, 0, py - bottom);
+  return Math.hypot(dx, dy);
+}
+
+function rectDistanceToRect(
+  aL: number,
+  aT: number,
+  aR: number,
+  aB: number,
+  bL: number,
+  bT: number,
+  bR: number,
+  bB: number
+): number {
+  const dx = Math.max(aL - bR, bL - aR, 0);
+  const dy = Math.max(aT - bB, bT - aB, 0);
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * Generates 3–6 random placeholder obstacles (boxes, barrels, short walls)
+ * for Spawn and Exploration rooms using strict non-blocking clearance buffers.
+ * Leaves Boss Room (and Extract Room) free of obstacles.
+ */
+export function populateSectorObstacles(
+  map: SectorMapState,
+  arena: ArenaRect,
+  rng: SeededRng
+): void {
+  const wallInset = 28;
+  const extraObs = LAIR_CONFIGS[map.lairIndex]?.extraObstacles ?? 0;
+
+  for (const room of map.rooms) {
+    room.obstacles = [];
+    // Room 0 (Entry Airlock) and Boss Room (Room 6) stay strictly obstacle-free
+    if (room.role !== 'explore') continue;
+
+    const targetCount = 3 + rng.int(4) + extraObs; // 3..6 (+1 in Lair 2/3)
+    const centerX = arena.x + arena.w * 0.5;
+    const centerY = arena.y + arena.h * 0.5;
+
+    const doorRects: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+    for (const dir of ['north', 'south', 'east', 'west'] as Direction[]) {
+      if (room.doors[dir] === undefined) continue;
+      const r = getDoorRect(arena, dir, SECTOR_DOOR_WIDTH, SECTOR_DOOR_DEPTH);
+      doorRects.push({ left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h });
+    }
+
+    const propPoints = room.props.map((p) => {
+      const pos = getPropWorldPos(arena, p);
+      return { x: pos.x, y: pos.y, radius: p.radius };
+    });
+
+    const placed: Array<{
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+      cx: number;
+      cy: number;
+      obs: SectorObstacle;
+    }> = [];
+
+    for (let idx = 0; idx < targetCount; idx++) {
+      let accepted = false;
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const roll = rng.next();
+        let draft: SectorObstacle;
+        if (roll < 0.36) {
+          draft = {
+            id: `obs-r${room.id}-${idx}`,
+            kind: 'box',
+            shape: 'rect',
+            xNorm: 0.5,
+            yNorm: 0.5,
+            w: 44,
+            h: 44,
+          };
+        } else if (roll < 0.68) {
+          draft = {
+            id: `obs-r${room.id}-${idx}`,
+            kind: 'barrel',
+            shape: 'circle',
+            xNorm: 0.5,
+            yNorm: 0.5,
+            radius: 18 + rng.int(5), // 18..22px
+          };
+        } else {
+          const horizontal = rng.next() < 0.5;
+          draft = {
+            id: `obs-r${room.id}-${idx}`,
+            kind: 'wall',
+            shape: 'rect',
+            xNorm: 0.5,
+            yNorm: 0.5,
+            w: horizontal ? 100 : 24,
+            h: horizontal ? 24 : 100,
+          };
+        }
+
+        const hw = draft.shape === 'circle' ? (draft.radius ?? 20) : (draft.w ?? 44) * 0.5;
+        const hh = draft.shape === 'circle' ? (draft.radius ?? 20) : (draft.h ?? 44) * 0.5;
+        const minX = arena.x + wallInset + hw;
+        const maxX = arena.x + arena.w - wallInset - hw;
+        const minY = arena.y + wallInset + hh;
+        const maxY = arena.y + arena.h - wallInset - hh;
+        if (maxX <= minX || maxY <= minY) continue;
+
+        const cx = minX + rng.next() * (maxX - minX);
+        const cy = minY + rng.next() * (maxY - minY);
+        const b = getObstacleBounds(cx, cy, draft);
+
+        // 1. Keep >= 120px clear radius from room center
+        if (rectDistanceToPoint(centerX, centerY, b.left, b.top, b.right, b.bottom) < SECTOR_OBS_CENTER_BUFFER) {
+          continue;
+        }
+
+        // 2. Keep >= 110px clear buffer from every doorway corridor
+        let nearDoor = false;
+        for (const dr of doorRects) {
+          if (
+            rectDistanceToRect(b.left, b.top, b.right, b.bottom, dr.left, dr.top, dr.right, dr.bottom) <
+            SECTOR_OBS_DOOR_BUFFER
+          ) {
+            nearDoor = true;
+            break;
+          }
+        }
+        if (nearDoor) continue;
+
+        // 3. Keep >= 90px buffer from every interactable prop
+        let nearProp = false;
+        for (const pr of propPoints) {
+          if (rectDistanceToPoint(pr.x, pr.y, b.left, b.top, b.right, b.bottom) < SECTOR_OBS_PROP_BUFFER) {
+            nearProp = true;
+            break;
+          }
+        }
+        if (nearProp) continue;
+
+        // 4. Keep >= 75px gap from every other obstacle
+        let nearOther = false;
+        for (const other of placed) {
+          const gap = rectDistanceToRect(
+            b.left,
+            b.top,
+            b.right,
+            b.bottom,
+            other.left,
+            other.top,
+            other.right,
+            other.bottom
+          );
+          if (gap < SECTOR_OBS_GAP) {
+            nearOther = true;
+            break;
+          }
+        }
+        if (nearOther) continue;
+
+        draft.xNorm = (cx - arena.x) / arena.w;
+        draft.yNorm = (cy - arena.y) / arena.h;
+        placed.push({ ...b, cx, cy, obs: draft });
+        room.obstacles.push(draft);
+        accepted = true;
+        break;
+      }
+      if (!accepted) continue;
+    }
+  }
+}
+
+export function roomHasUnlootedCrate(room: SectorRoom): boolean {
+  return room.props.some((p) => p.kind === 'data_crate' && !p.completed);
+}
+
+export function roomHasUnlootedTerminal(room: SectorRoom): boolean {
+  return room.props.some((p) => p.kind === 'corrupted_terminal' && !p.completed);
+}
+
+export function shouldActivatePurge(map: SectorMapState): boolean {
+  return map.terminalHacked && map.cratesLooted >= map.totalCrates && map.totalCrates > 0;
+}
+
+export function unlockAllSectorDoors(map: SectorMapState): void {
+  for (const room of map.rooms) {
+    room.locked = false;
+  }
+}
+
+/**
+ * Builds a reusable 7-room Boss Lair (3x3 branching grid) for Lair 1, 2, or 3:
+ *
+ *   [4: Explore] -- [5: Explore] -- [6: Boss Sanctum]
+ *        |               |
+ *   [1: Explore] -- [2: Explore] -- [3: Explore / Beacon]
+ *        |
+ *   [0: Airlock]  (compact 56% safe vestibule, single exit north -> Room 1)
+ */
+export function buildBossLair(lairIndex: LairIndex, rng: SeededRng): SectorMapState {
+  const cfg = LAIR_CONFIGS[lairIndex];
+
+  const makeExplore = (
+    id: number,
+    col: number,
+    row: number,
+    label: string,
+    doors: Partial<Record<Direction, number>>,
+    props: SectorProp[] = []
+  ): SectorRoom => ({
+    id,
+    col,
+    row,
+    role: 'explore',
+    label,
+    doors,
+    props,
+    obstacles: [],
+    visited: false,
+    patrolSpawned: false,
+    wave1InitialCount: 0,
+    wave2Spawned: false,
+    wave2Timer: 0,
+    locked: false,
+    cleared: false,
+  });
+
+  const room0: SectorRoom = {
+    id: 0,
+    col: 0,
+    row: 2,
+    role: 'spawn',
+    label: 'Airlock',
+    doors: { north: 1 },
+    props: [
+      {
+        id: `drop-pad-l${lairIndex}`,
+        kind: 'drop_pad',
+        xNorm: 0.5,
+        yNorm: 0.58,
+        radius: 34,
+        holdDuration: 0,
+        progress: 0,
+        completed: true,
+        pulsePhase: 0,
+        damageCooldown: 0,
+      },
+    ],
+    obstacles: [],
+    visited: true,
+    patrolSpawned: true,
+    wave1InitialCount: 0,
+    wave2Spawned: true,
+    wave2Timer: 0,
+    locked: false,
+    cleared: true,
+    scale: 0.69, // Preserves ~0.76× Drop room footprint at 1.10× base scale
+  };
+
+  const room1 = makeExplore(1, 0, 1, lairIndex === 2 ? 'Frost Intake' : lairIndex === 3 ? 'Flux Gate' : 'Entry Hall', {
+    south: 0,
+    east: 2,
+    north: 4,
+  });
+
+  const room2 = makeExplore(2, 1, 1, lairIndex === 2 ? 'Rime Junction' : lairIndex === 3 ? 'Coil Nexus' : 'South Conduit', {
+    west: 1,
+    east: 3,
+    north: 5,
+  });
+
+  const room3 = makeExplore(
+    3,
+    2,
+    1,
+    'Beacon Deck',
+    { west: 2 },
+    [
+      {
+        id: `beacon-l${lairIndex}-r3`,
+        kind: 'extraction_beacon',
+        xNorm: 0.5,
+        yNorm: 0.46,
+        radius: 40,
+        holdDuration: SECTOR_BEACON_HOLD_SEC,
+        progress: 0,
+        completed: false,
+        pulsePhase: 0,
+        damageCooldown: 0,
+      },
+    ]
+  );
+
+  const room4 = makeExplore(4, 0, 0, lairIndex === 2 ? 'Glacial Vault' : lairIndex === 3 ? 'Surge Annex' : 'Cryo Vault', {
+    south: 1,
+    east: 5,
+  });
+
+  const room5 = makeExplore(5, 1, 0, lairIndex === 2 ? 'Shard Bridge' : lairIndex === 3 ? 'Overload Deck' : 'Relay Annex', {
+    west: 4,
+    south: 2,
+    east: 6,
+  });
+
+  const room6: SectorRoom = {
+    id: 6,
+    col: 2,
+    row: 0,
+    role: 'boss',
+    label: 'Boss Sanctum',
+    doors: { west: 5 },
+    props: [
+      {
+        id: `pedestal-l${lairIndex}-r6`,
+        kind: 'boss_pedestal',
+        xNorm: 0.5,
+        yNorm: 0.36,
+        radius: 44,
+        holdDuration: 0,
+        progress: 0,
+        completed: false,
+        pulsePhase: 0,
+        damageCooldown: 0,
+      },
+    ],
+    obstacles: [],
+    visited: false,
+    patrolSpawned: true,
+    wave1InitialCount: 0,
+    wave2Spawned: true,
+    wave2Timer: 0,
+    locked: false,
+    cleared: false,
+    scale: SECTOR_BOSS_ROOM_SCALE,
+  };
+
+  const exploreRooms: SectorRoom[] = [room1, room2, room3, room4, room5];
+  const anchorQueues = new Map<number, AnchorPoint[]>(
+    exploreRooms.map((r) => [r.id, shuffleWithRng(SAFE_PROP_ANCHORS, rng)])
+  );
+
+  const takeAnchor = (roomId: number): AnchorPoint | null => {
+    const q = anchorQueues.get(roomId);
+    if (!q || q.length === 0) return null;
+    return q.pop() ?? null;
+  };
+
+  // Guarantee: exactly 1 Corrupted Terminal per lair (in one of rooms 1, 2, 4, 5)
+  const nonExtractExplore = [room1, room2, room4, room5];
+  const terminalRoom = nonExtractExplore[rng.int(nonExtractExplore.length)];
+  const termAnchor = takeAnchor(terminalRoom.id);
+  if (termAnchor) {
+    terminalRoom.props.push({
+      id: `terminal-l${lairIndex}-r${terminalRoom.id}`,
+      kind: 'corrupted_terminal',
+      xNorm: termAnchor.xNorm,
+      yNorm: termAnchor.yNorm,
+      radius: 34,
+      holdDuration: SECTOR_TERMINAL_HOLD_SEC,
+      progress: 0,
+      completed: false,
+      pulsePhase: rng.range(0, Math.PI * 2),
+      damageCooldown: 0,
+    });
+  }
+
+  // Guarantee: 2–3 Data Crates per exploration room (Beacon Deck gets 2; explore rooms get 2–3)
+  let placedCrates = 0;
+  for (const targetRoom of exploreRooms) {
+    const cratesForRoom = targetRoom.id === 3 ? 2 : 2 + (rng.next() < 0.55 ? 1 : 0);
+    for (let i = 0; i < cratesForRoom; i++) {
+      const anchor = takeAnchor(targetRoom.id);
+      if (!anchor) break;
+      placedCrates += 1;
+      targetRoom.props.push({
+        id: `crate-l${lairIndex}-r${targetRoom.id}-${i}`,
+        kind: 'data_crate',
+        xNorm: anchor.xNorm,
+        yNorm: anchor.yNorm,
+        radius: 30,
+        holdDuration: 1.5,
+        progress: 0,
+        completed: false,
+        pulsePhase: rng.range(0, Math.PI * 2),
+        damageCooldown: 0,
+      });
+    }
+  }
+
+  // Hazard Vents / Glitch Tiles: scales slightly higher in Lair 2 and Lair 3
+  for (const room of exploreRooms) {
+    const maxVents = Math.min(3, (room.id === 3 ? 1 : 2) + (cfg.extraVents > 0 ? 1 : 0));
+    const ventCount = Math.min(maxVents, rng.int(room.id === 3 ? 2 : 3) + (cfg.extraVents >= 2 ? 1 : 0));
+    for (let v = 0; v < ventCount; v++) {
+      const anchor = takeAnchor(room.id);
+      if (!anchor) break;
+      room.props.push({
+        id: `vent-l${lairIndex}-r${room.id}-${v}`,
+        kind: 'hazard_vent',
+        xNorm: anchor.xNorm,
+        yNorm: anchor.yNorm,
+        radius: 32,
+        holdDuration: 0,
+        progress: 0,
+        completed: false,
+        pulsePhase: rng.range(0, Math.PI * 2),
+        damageCooldown: 0,
+      });
+    }
+  }
+
+  // Flag a subset of Rooms 3-5 as hidden Anomaly rooms (Rooms 0, 1, 2 stay strictly clean).
+  const anomalyCandidates = shuffleWithRng([room3, room4, room5], rng);
+  const anomalyCount = Math.min(2, anomalyCandidates.length);
+  for (let i = 0; i < anomalyCount; i++) {
+    anomalyCandidates[i].hasAnomaly = true;
+    anomalyCandidates[i].anomalyKind = null;
+    anomalyCandidates[i].anomalyRevealed = false;
+    anomalyCandidates[i].anomalyCleared = false;
+  }
+
+  return {
+    sectorNumber: lairIndex,
+    lairIndex,
+    rooms: [room0, room1, room2, room3, room4, room5, room6],
+    currentRoomId: 0,
+    totalCrates: placedCrates,
+    cratesLooted: 0,
+    terminalHacked: false,
+    terminalAmbushActive: false,
+    terminalAmbushRoomId: null,
+    terminalAmbushWave: 0,
+    terminalAmbushPos: null,
+    terminalAmbushEnemyIds: [],
+    trapAmbushActive: false,
+    trapAmbushRoomId: null,
+    trapAmbushEnemyIds: [],
+    bossRoomId: 6,
+    bossEngaged: false,
+    bossDefeated: false,
+    purgeActive: false,
+    purgeDuration: cfg.purgeDurationSec,
+    purgeTimeLeft: cfg.purgeDurationSec,
+    purgeSpawnTimer: 0,
+    doorCooldown: 0.45,
+    transitionTimer: 0,
+    transitionDuration: SECTOR_TRANSITION_DURATION,
+    transitionEnterDir: null,
+  };
+}
+
+export function createSector1Map(rng: SeededRng): SectorMapState {
+  return buildBossLair(1, rng);
+}

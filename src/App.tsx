@@ -1,0 +1,884 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ActionDeck } from './components/ActionDeck';
+import { CollectionScreen } from './components/CollectionScreen';
+import { ExtractionOverlay } from './components/ExtractionOverlay';
+import { ExtractionQuoteScreen } from './components/ExtractionQuoteScreen';
+import { FactionsScreen } from './components/FactionsScreen';
+import { GameOverOverlay } from './components/GameOverOverlay';
+import { HudBar } from './components/HudBar';
+import { HubOverlay } from './components/HubOverlay';
+import { LootScreen } from './components/LootScreen';
+import { PauseOverlay } from './components/PauseOverlay';
+import { SectorChoiceScreen } from './components/SectorChoiceScreen';
+import { SettingsScreen } from './components/SettingsScreen';
+import { SimpleTitleScreen } from './components/SimpleTitleScreen';
+import { TetherReturnSequence } from './components/TetherReturnSequence';
+import { TerminalTab, TitleOverlay } from './components/TitleOverlay';
+import { UpgradeScreen } from './components/UpgradeScreen';
+import { VictoryOverlay } from './components/VictoryOverlay';
+import { JoystickVector, VirtualJoystick } from './components/VirtualJoystick';
+import { WeaponCacheScreen } from './components/WeaponCacheScreen';
+import { GameEngine } from './game/engine';
+import type { ClassId } from './game/classes';
+import { createDefaultFactionRep, FactionId } from './game/factions';
+import { LoadoutSelection } from './game/loadout';
+import { createDefaultUpgrades, loadMetaProgress, UpgradeId } from './game/meta';
+import { music, resolveMusicArea } from './game/music';
+import { sound } from './game/sound';
+import { getFactionCssVars } from './game/theme';
+import { ControlMode, EquippedWeapon, GameMode, HudSnapshot, LootCard, SectorModifier } from './game/types';
+import { useGamepadMenuNav } from './hooks/useGamepadMenuNav';
+
+const INITIAL_HUD: HudSnapshot = {
+  phase: 'title',
+  room: 1,
+  act: 1,
+  roundInAct: 1,
+  roundsPerAct: 3,
+  wave: 1,
+  totalWaves: 3,
+  enemiesRemaining: 0,
+  hp: 100,
+  maxHp: 100,
+  shards: 0,
+  bankedShards: 0,
+  extractedShards: 0,
+  lostShards: 0,
+  unsecuredCount: 0,
+  securedCountThisRun: 0,
+  newlyUnlockedPerks: [],
+  postExfilProgress: [],
+  lostPerks: [],
+  insuredPerk: null,
+  upgrades: createDefaultUpgrades(),
+  unlockedPerkKeys: [],
+  perkProgress: {},
+  weaponProgress: {},
+  savedRunSummary: null,
+  kills: 0,
+  score: 0,
+  superCharge: 0,
+  superReady: false,
+  totemCooldownLeft: 0,
+  totemCooldownTotal: 12,
+  totemAvailableCharges: 1,
+  totemMaxCharges: 1,
+  totemActiveCount: 0,
+  dashCooldownLeft: 0,
+  dashCooldownTotal: 3.5,
+  earthShieldCharges: 0,
+  earthShieldMax: 0,
+  bannerText: null,
+  bannerSub: null,
+  perks: [],
+  weapon: null,
+  weaponChoices: [],
+  factionId: 'vanguard',
+  factionRep: createDefaultFactionRep(),
+  lastFactionResult: null,
+  lootRerollsLeft: 0,
+  isWindfallBonus: false,
+  runTimeSec: 0,
+  isBossRoom: false,
+  isBonusRoom: false,
+  bonusDepth: 0,
+  pendingBonusChest: 0,
+  lastChestReward: 0,
+  greedMultiplier: 1.0,
+  isExtracting: false,
+  tetherProgress: 0,
+  sectorModifier: 'standard',
+  sectorVolatileOption: 'storm_surge',
+  bossKind: null,
+  bossName: null,
+  bossHp: 0,
+  bossMaxHp: 0,
+  bossPhase: 1,
+  bossPhase2: false,
+  bossEnraged: false,
+  activeContract: null,
+  bailoutAvailable: false,
+  classId: 'conduit',
+  kineticStacks: 0,
+  kineticMaxStacks: 5,
+  firewallAnchorActive: false,
+  lockdownDomeActive: false,
+  controlMode: 'desktop',
+  bossPrompt: null,
+  sectorPurgeTimeLeft: null,
+  sectorPurgeActive: false,
+  gamepadConnected: false,
+  sectorLootSource: null,
+  overclockLabel: null,
+  overclockTimeLeft: 0,
+  overshieldHp: 0,
+  gameMode: 'boss_lair',
+};
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+  const menuRootRef = useRef<HTMLDivElement | null>(null);
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [lootChoices, setLootChoices] = useState<LootCard[]>([]);
+  const [lootRoom, setLootRoom] = useState(1);
+  const [lootIsBoss, setLootIsBoss] = useState(false);
+  const [lootIsWindfall, setLootIsWindfall] = useState(false);
+  const [dismissedReturnPhase, setDismissedReturnPhase] = useState<'extracted' | 'gameover' | null>(null);
+  const [dismissedQuotePhase, setDismissedQuotePhase] = useState<'extracted' | 'gameover' | null>(null);
+  const [showLaunchMenu, setShowLaunchMenu] = useState(false);
+  const [hubLockedTab, setHubLockedTab] = useState<TerminalTab | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [topInset, setTopInset] = useState(46);
+  const [bottomInset, setBottomInset] = useState(12);
+  const insetsRef = useRef({ top: 46, bottom: 12 });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const engine = new GameEngine(
+      canvas,
+      (snapshot) => {
+        setHud(snapshot);
+      },
+      (cards, clearedRoom, isBossReward, isWindfallBonus) => {
+        setLootRoom(clearedRoom);
+        setLootIsBoss(isBossReward);
+        setLootIsWindfall(isWindfallBonus);
+        setLootChoices(cards);
+      }
+    );
+
+    engineRef.current = engine;
+    engine.setHubInteractHandler((tab) => {
+      setHubLockedTab(tab);
+    });
+    engine.setInsets(insetsRef.current.top, insetsRef.current.bottom);
+    engine.startLoop();
+
+    const handleResize = () => engine.resize();
+    const handlePointerDown = (e: PointerEvent) => engine.onPointerDown(e);
+    const handlePointerMove = (e: PointerEvent) => engine.onPointerMove(e);
+    const handlePointerUp = (e: PointerEvent) => engine.onPointerUp(e);
+    const handleKeyDown = (e: KeyboardEvent) => engine.onKeyDown(e);
+    const handleKeyUp = (e: KeyboardEvent) => engine.onKeyUp(e);
+    const handlePersist = () => engine.persistCurrentRunState();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        engine.persistCurrentRunState();
+      }
+    };
+
+    const handleGamepadConnected = (e: GamepadEvent) => engine.onGamepadConnected(e);
+    const handleGamepadDisconnected = (e: GamepadEvent) => engine.onGamepadDisconnected(e);
+
+    window.addEventListener('resize', handleResize);
+    canvas.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('gamepadconnected', handleGamepadConnected);
+    window.addEventListener('gamepaddisconnected', handleGamepadDisconnected);
+    // Persist full run state on pause, background, or close (mobile/Android WebView lifecycle events)
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('freeze', handlePersist);
+    window.addEventListener('pagehide', handlePersist);
+    window.addEventListener('beforeunload', handlePersist);
+    window.addEventListener('blur', handlePersist);
+
+    return () => {
+      engine.persistCurrentRunState();
+      engine.stopLoop();
+      window.removeEventListener('resize', handleResize);
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('gamepadconnected', handleGamepadConnected);
+      window.removeEventListener('gamepaddisconnected', handleGamepadDisconnected);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('freeze', handlePersist);
+      window.removeEventListener('pagehide', handlePersist);
+      window.removeEventListener('beforeunload', handlePersist);
+      window.removeEventListener('blur', handlePersist);
+      engineRef.current = null;
+    };
+  }, []);
+
+  const handleHudHeightChange = useCallback((heightPx: number) => {
+    const nextTop = heightPx + 6;
+    if (insetsRef.current.top === nextTop) return;
+    insetsRef.current.top = nextTop;
+    engineRef.current?.setInsets(nextTop, insetsRef.current.bottom);
+    setTopInset(nextTop);
+  }, []);
+
+  const handleDeckHeightChange = useCallback((_heightPx: number) => {
+    // Desktop-first layout: ActionDeck anchors cleanly in the bottom-right corner with a slim margin.
+    const nextBottom = 12;
+    if (insetsRef.current.bottom === nextBottom) return;
+    insetsRef.current.bottom = nextBottom;
+    engineRef.current?.setInsets(insetsRef.current.top, nextBottom);
+    setBottomInset(nextBottom);
+  }, []);
+
+  useLayoutEffect(() => {
+    engineRef.current?.setInsets(topInset, bottomInset);
+  }, [topInset, bottomInset]);
+
+  const handleOpenWeaponCache = useCallback(() => {
+    engineRef.current?.openWeaponCache();
+  }, []);
+
+  const handleSelectFaction = useCallback((id: FactionId) => {
+    engineRef.current?.selectFaction(id);
+  }, []);
+
+  const handleSelectClass = useCallback((id: ClassId) => {
+    engineRef.current?.selectClass(id);
+  }, []);
+
+  const handleSelectGameMode = useCallback((mode: GameMode) => {
+    engineRef.current?.setGameMode(mode);
+  }, []);
+
+  const handleRerollWeapons = useCallback(() => {
+    engineRef.current?.rerollWeaponCache();
+  }, []);
+
+  const handlePickWeapon = useCallback(
+    (weapon: EquippedWeapon, startingPerk: LootCard | null, loadout: LoadoutSelection) => {
+      setHubLockedTab(null);
+      engineRef.current?.startNewRun(weapon, startingPerk, loadout);
+    },
+    []
+  );
+
+  const handleEnterHub = useCallback(() => {
+    setShowLaunchMenu(false);
+    setHubLockedTab(null);
+    engineRef.current?.enterHub(false);
+  }, []);
+
+  const handleOpenLaunchMenu = useCallback(() => {
+    setShowLaunchMenu(true);
+    setHubLockedTab(null);
+    engineRef.current?.openLaunchMenu();
+  }, []);
+
+  const handleCloseHubTerminal = useCallback(() => {
+    setHubLockedTab(null);
+  }, []);
+
+  const handleOpenHubSettings = useCallback(() => {
+    setHubLockedTab('settings');
+  }, []);
+
+  const handleReturnToOriginAfterRun = useCallback((fallbackAction: () => void) => {
+    setHubLockedTab(null);
+    if (engineRef.current?.getMenuOrigin() === 'hub') {
+      engineRef.current.enterHub(false);
+      return;
+    }
+    setShowLaunchMenu(true);
+    fallbackAction();
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.setHubMenuOpen(Boolean(hubLockedTab));
+  }, [hubLockedTab]);
+
+  useEffect(() => {
+    if (hud.phase !== 'hub' && hubLockedTab !== null) {
+      setHubLockedTab(null);
+    }
+  }, [hud.phase, hubLockedTab]);
+
+  useEffect(() => {
+    const menuOrigin = engineRef.current?.getMenuOrigin() ?? 'launch_menu';
+    music.setArea(resolveMusicArea(hud, menuOrigin));
+    music.setDucked(hud.phase === 'paused');
+  }, [hud.phase, hud.bossKind, hud.bossHp, hud.isExtracting, hud.sectorPurgeActive]);
+
+  const handleToggleMute = useCallback(() => {
+    sound.unlock();
+    const next = sound.toggleMute();
+    music.setMasterMuted(next);
+    music.unlock();
+    setMuted(next);
+  }, []);
+
+  const handlePause = useCallback(() => {
+    engineRef.current?.togglePause();
+  }, []);
+
+  const handleDash = useCallback(() => {
+    engineRef.current?.triggerDash();
+  }, []);
+
+  const handleSuper = useCallback(() => {
+    engineRef.current?.triggerSuper();
+  }, []);
+
+  const handleAbility = useCallback(() => {
+    engineRef.current?.deployTotem();
+  }, []);
+
+  const handleJoystickMove = useCallback((vec: JoystickVector) => {
+    engineRef.current?.setJoystickInput(vec.x, vec.y);
+  }, []);
+
+  const handleSelectControlMode = useCallback((mode: ControlMode) => {
+    engineRef.current?.setControlMode(mode);
+  }, []);
+
+  const handleSelectLoot = useCallback((card: LootCard) => {
+    engineRef.current?.applyLootAndContinue(card);
+  }, []);
+
+  const handleSelectSector = useCallback((sector: SectorModifier) => {
+    engineRef.current?.selectSectorAndEnter(sector);
+  }, []);
+
+  const handleRerollLoot = useCallback(() => {
+    engineRef.current?.consumeLootReroll();
+  }, []);
+
+  const handleExtract = useCallback(() => {
+    engineRef.current?.extractRun();
+  }, []);
+
+  const handleEmergencyExtract = useCallback(() => {
+    engineRef.current?.emergencyExtract();
+  }, []);
+
+  const handleDismissExtractReturn = useCallback(() => {
+    setDismissedReturnPhase('extracted');
+  }, []);
+
+  const handleDismissDesyncReturn = useCallback(() => {
+    setDismissedReturnPhase('gameover');
+  }, []);
+
+  const handleDismissExtractQuote = useCallback(() => {
+    setDismissedQuotePhase('extracted');
+  }, []);
+
+  const handleDismissDesyncQuote = useCallback(() => {
+    setDismissedQuotePhase('gameover');
+  }, []);
+
+  useEffect(() => {
+    if (hud.phase !== 'extracted' && hud.phase !== 'gameover') {
+      if (dismissedReturnPhase !== null) setDismissedReturnPhase(null);
+      if (dismissedQuotePhase !== null) setDismissedQuotePhase(null);
+    }
+  }, [hud.phase, dismissedReturnPhase, dismissedQuotePhase]);
+
+  const handlePushDeeper = useCallback(() => {
+    engineRef.current?.pushDeeper();
+  }, []);
+
+  const handleResumeSavedRun = useCallback(() => {
+    engineRef.current?.resumeSavedRun();
+  }, []);
+
+  const handleAbandonSavedRun = useCallback(() => {
+    engineRef.current?.abandonSavedRun();
+  }, []);
+
+  const handleOpenUpgrades = useCallback(() => {
+    engineRef.current?.openUpgrades();
+  }, []);
+
+  const handleOpenCollection = useCallback(() => {
+    engineRef.current?.openCollection();
+  }, []);
+
+  const handleOpenFactions = useCallback(() => {
+    engineRef.current?.openFactions();
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    engineRef.current?.openSettings();
+  }, []);
+
+  const handleResetAllProgress = useCallback(() => {
+    engineRef.current?.resetAllProgress();
+    setLootChoices([]);
+    setLootRoom(1);
+    setLootIsBoss(false);
+    setLootIsWindfall(false);
+    setDismissedQuotePhase(null);
+  }, []);
+
+  const handleBackToTitle = useCallback(() => {
+    engineRef.current?.returnToTitle();
+  }, []);
+
+  const handleQuitToMenu = useCallback(() => {
+    const fromHub = engineRef.current?.getMenuOrigin() === 'hub';
+    setHubLockedTab(null);
+    if (!fromHub) {
+      setShowLaunchMenu(true);
+    }
+    engineRef.current?.quitToMenu();
+  }, []);
+
+  const handleBuyUpgrade = useCallback((id: UpgradeId) => {
+    engineRef.current?.buyUpgrade(id);
+  }, []);
+
+  const handleEngageBoss = useCallback(() => {
+    engineRef.current?.engageSectorBoss();
+  }, []);
+
+  const handleDeclineBoss = useCallback(() => {
+    engineRef.current?.declineSectorBoss();
+  }, []);
+
+  const bossPromptOpen = hud.phase === 'playing' && Boolean(hud.bossPrompt);
+  const hubTerminalOpen = hud.phase === 'hub' && hubLockedTab !== null;
+  const isMenuOpen =
+    (hud.phase !== 'playing' && hud.phase !== 'hub') || hubTerminalOpen || bossPromptOpen;
+  const isExtractReturnOpen = hud.phase === 'extracted' && dismissedReturnPhase !== 'extracted';
+  const isExtractQuoteOpen =
+    hud.phase === 'extracted' &&
+    dismissedReturnPhase === 'extracted' &&
+    dismissedQuotePhase !== 'extracted';
+  const isDesyncReturnOpen = hud.phase === 'gameover' && dismissedReturnPhase !== 'gameover';
+  const isDesyncQuoteOpen =
+    hud.phase === 'gameover' &&
+    dismissedReturnPhase === 'gameover' &&
+    dismissedQuotePhase !== 'gameover';
+
+  const menuResetKey = bossPromptOpen
+    ? 'boss_prompt'
+    : hubTerminalOpen
+    ? `hub_${hubLockedTab}`
+    : isExtractReturnOpen
+    ? 'extracted_return'
+    : isExtractQuoteOpen
+    ? 'extracted_quote'
+    : isDesyncReturnOpen
+    ? 'gameover_return'
+    : isDesyncQuoteOpen
+    ? 'gameover_quote'
+    : hud.phase === 'loot'
+    ? `loot_${hud.sectorLootSource ?? 'room'}_${lootRoom}_${lootIsBoss}_${lootIsWindfall}_${lootChoices.map((c) => c.id).join(',')}`
+    : hud.phase === 'title'
+    ? showLaunchMenu
+      ? 'title_launch_menu'
+      : 'title_simple'
+    : hud.phase;
+
+  const handleMenuCancel = useCallback(() => {
+    if (bossPromptOpen) {
+      handleDeclineBoss();
+      return;
+    }
+    if (hubTerminalOpen) {
+      handleCloseHubTerminal();
+      return;
+    }
+    switch (hud.phase) {
+      case 'paused':
+        handlePause();
+        break;
+      case 'weapon_cache':
+      case 'upgrades':
+      case 'settings':
+        handleBackToTitle();
+        break;
+      case 'collection':
+      case 'factions':
+        handleOpenUpgrades();
+        break;
+      case 'extraction':
+        handlePushDeeper();
+        break;
+      case 'extracted':
+        if (dismissedReturnPhase !== 'extracted') {
+          handleDismissExtractReturn();
+        } else if (dismissedQuotePhase !== 'extracted') {
+          handleDismissExtractQuote();
+        } else {
+          handleBackToTitle();
+        }
+        break;
+      case 'gameover':
+        if (dismissedReturnPhase !== 'gameover') {
+          handleDismissDesyncReturn();
+        } else if (dismissedQuotePhase !== 'gameover') {
+          handleDismissDesyncQuote();
+        } else {
+          handleBackToTitle();
+        }
+        break;
+      default:
+        break;
+    }
+  }, [
+    bossPromptOpen,
+    hubTerminalOpen,
+    hud.phase,
+    dismissedReturnPhase,
+    dismissedQuotePhase,
+    handleDeclineBoss,
+    handleCloseHubTerminal,
+    handlePause,
+    handleBackToTitle,
+    handleOpenUpgrades,
+    handlePushDeeper,
+    handleDismissExtractReturn,
+    handleDismissExtractQuote,
+    handleDismissDesyncReturn,
+    handleDismissDesyncQuote,
+  ]);
+
+  useGamepadMenuNav({
+    enabled: isMenuOpen,
+    containerRef: menuRootRef,
+    resetKey: menuResetKey,
+    onCancel: handleMenuCancel,
+  });
+
+  const showGameplayChrome = hud.phase === 'playing' || hud.phase === 'paused';
+
+  return (
+    <main
+      style={getFactionCssVars(hud.factionId)}
+      className="relative h-dvh w-screen overflow-hidden bg-[#04060e]"
+    >
+      <canvas
+        ref={canvasRef}
+        className="block h-full w-full touch-none select-none"
+        aria-label="Rampant game arena"
+      />
+
+      {showGameplayChrome && (
+        <>
+          <HudBar
+            hud={hud}
+            muted={muted}
+            onToggleMute={handleToggleMute}
+            onPause={handlePause}
+            onHeightChange={handleHudHeightChange}
+          />
+
+          {/* Floating left-thumb virtual joystick for mobile movement (multi-touch safe) */}
+          {hud.controlMode === 'mobile' && (
+            <VirtualJoystick
+              active={hud.phase === 'playing' && !hud.bossPrompt}
+              onChange={handleJoystickMove}
+            />
+          )}
+
+          {/* Subtle room/wave announcement */}
+          {hud.bannerText && hud.phase === 'playing' && (
+            <div
+              className="pointer-events-none absolute left-0 right-0 z-10 flex justify-center px-4"
+              style={{ top: `${topInset + (hud.isBossRoom ? 6 : 2)}px` }}
+            >
+              <div className="text-center">
+                <div
+                  className="ms-header text-base font-bold tracking-wider sm:text-lg"
+                  style={{
+                    color: 'var(--fx-tertiary)',
+                    textShadow: '0 0 14px var(--fx-primary)',
+                  }}
+                >
+                  {hud.bannerText}
+                </div>
+                {hud.bannerSub && (
+                  <div
+                    className="mt-0.5 font-mono text-[12px] font-medium"
+                    style={{ color: 'var(--fx-primary)' }}
+                  >
+                    {hud.bannerSub}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <ActionDeck
+            hud={hud}
+            onDash={handleDash}
+            onSuper={handleSuper}
+            onAbility={handleAbility}
+            onHeightChange={handleDeckHeightChange}
+          />
+        </>
+      )}
+
+      {/* Underlying end-run summary rendered silently behind return/quote cinematics */}
+      {hud.phase === 'extracted' && (isExtractReturnOpen || isExtractQuoteOpen) && (
+        <VictoryOverlay
+          hud={hud}
+          onReturnToHub={handleEnterHub}
+          onRestart={handleOpenWeaponCache}
+        />
+      )}
+      {hud.phase === 'gameover' && (isDesyncReturnOpen || isDesyncQuoteOpen) && (
+        <GameOverOverlay
+          hud={hud}
+          onReturnToHub={handleEnterHub}
+          onRestart={handleOpenWeaponCache}
+        />
+      )}
+
+      {/* Active Menu / Modal / Overlay Root for Full Controller Navigation */}
+      <div ref={menuRootRef} className="contents">
+        {bossPromptOpen && hud.bossPrompt && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 px-4">
+            <div className="w-full max-w-xs border-2 border-red-500/80 bg-[#0b0e18]/95 p-5 text-center shadow-[0_0_28px_rgba(239,68,68,0.35)]">
+              <div className="font-mono text-[11px] font-bold tracking-[0.22em] text-red-400">
+                BOSS SECTOR DETECTED
+              </div>
+              <div className="ms-header mt-1.5 text-xl font-bold tracking-wide text-slate-100">
+                {hud.bossPrompt.bossName}
+              </div>
+              <p className="mt-2 font-mono text-[11px] leading-relaxed text-slate-400">
+                Entering seals the Sanctum doors until the boss falls. You can finish looting or extract first.
+              </p>
+              <div className="mt-4 flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleEngageBoss}
+                  className="w-full border border-red-400 bg-red-600/90 px-3 py-2.5 font-mono text-xs font-bold tracking-wider text-white transition hover:bg-red-500 active:scale-[0.98]"
+                >
+                  ENGAGE BOSS{hud.gamepadConnected ? ' (A)' : ' (ENTER)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeclineBoss}
+                  className="w-full border border-slate-500/70 bg-slate-800/90 px-3 py-2 font-mono text-xs font-bold tracking-wider text-slate-200 transition hover:border-emerald-400 hover:text-emerald-300 active:scale-[0.98]"
+                >
+                  NOT YET / EXTRACT{hud.gamepadConnected ? ' (B)' : ' (ESC)'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {hud.phase === 'title' &&
+          (!showLaunchMenu ? (
+            <SimpleTitleScreen
+              factionId={hud.factionId}
+              classId={hud.classId}
+              savedRunSummary={hud.savedRunSummary}
+              onEnterHub={handleEnterHub}
+              onOpenLaunchMenu={handleOpenLaunchMenu}
+            />
+          ) : (
+            <TitleOverlay
+              factionId={hud.factionId}
+              classId={hud.classId}
+              bankedShards={hud.bankedShards}
+              savedRunSummary={hud.savedRunSummary}
+              onStart={handleOpenWeaponCache}
+              onResume={handleResumeSavedRun}
+              onAbandon={handleAbandonSavedRun}
+              onOpenUpgrades={handleOpenUpgrades}
+              onOpenSettings={handleOpenSettings}
+              onSelectClass={handleSelectClass}
+              hud={hud}
+              muted={muted}
+              onSelectFaction={handleSelectFaction}
+              onSelectGameMode={handleSelectGameMode}
+              onPickWeapon={handlePickWeapon}
+              onRerollWeapons={handleRerollWeapons}
+              onBuyUpgrade={handleBuyUpgrade}
+              onSelectControlMode={handleSelectControlMode}
+              onToggleMute={handleToggleMute}
+              onResetAll={handleResetAllProgress}
+            />
+          ))}
+
+        {hud.phase === 'hub' && (
+          <>
+            <HubOverlay
+              bankedShards={hud.bankedShards}
+              onOpenSettings={handleOpenHubSettings}
+            />
+            {hubLockedTab && (
+              <TitleOverlay
+                lockedTab={hubLockedTab}
+                onClose={handleCloseHubTerminal}
+                factionId={hud.factionId}
+                classId={hud.classId}
+                bankedShards={hud.bankedShards}
+                savedRunSummary={hud.savedRunSummary}
+                onStart={handleOpenWeaponCache}
+                onResume={handleResumeSavedRun}
+                onAbandon={handleAbandonSavedRun}
+                onOpenUpgrades={handleOpenUpgrades}
+                onOpenSettings={handleOpenSettings}
+                onSelectClass={handleSelectClass}
+                hud={hud}
+                muted={muted}
+                onSelectFaction={handleSelectFaction}
+                onSelectGameMode={handleSelectGameMode}
+                onPickWeapon={handlePickWeapon}
+                onRerollWeapons={handleRerollWeapons}
+                onBuyUpgrade={handleBuyUpgrade}
+                onSelectControlMode={handleSelectControlMode}
+                onToggleMute={handleToggleMute}
+                onResetAll={handleResetAllProgress}
+              />
+            )}
+          </>
+        )}
+
+        {hud.phase === 'weapon_cache' && (
+          <WeaponCacheScreen
+            bankedShards={hud.bankedShards}
+            unlockedPerkKeys={hud.unlockedPerkKeys}
+            perkProgress={hud.perkProgress}
+            weaponProgress={hud.weaponProgress}
+            selectedFactionId={hud.factionId}
+            classId={hud.classId}
+            factionRep={hud.factionRep}
+            choices={hud.weaponChoices}
+            gameMode={hud.gameMode}
+            onSelectFaction={handleSelectFaction}
+            onSelectGameMode={handleSelectGameMode}
+            onPick={handlePickWeapon}
+            onReroll={handleRerollWeapons}
+            onBack={handleBackToTitle}
+            gamepadConnected={hud.gamepadConnected}
+          />
+        )}
+
+        {hud.phase === 'upgrades' && (
+          <UpgradeScreen
+            hud={hud}
+            onBuy={handleBuyUpgrade}
+            onStartRun={handleOpenWeaponCache}
+            onOpenCollection={handleOpenCollection}
+            onOpenFactions={handleOpenFactions}
+            onBack={handleBackToTitle}
+          />
+        )}
+
+        {hud.phase === 'collection' && (
+          <CollectionScreen
+            unlockedPerkKeys={hud.unlockedPerkKeys}
+            perkProgress={hud.perkProgress}
+            onBack={handleOpenUpgrades}
+          />
+        )}
+
+        {hud.phase === 'factions' && (
+          <FactionsScreen
+            selectedFactionId={hud.factionId}
+            factionRep={hud.factionRep}
+            onSelectFaction={handleSelectFaction}
+            onBack={handleOpenUpgrades}
+          />
+        )}
+
+        {hud.phase === 'settings' && (
+          <SettingsScreen
+            hud={hud}
+            controlMode={hud.controlMode}
+            onSelectControlMode={handleSelectControlMode}
+            muted={muted}
+            onToggleMute={handleToggleMute}
+            onResetAll={handleResetAllProgress}
+            onBack={handleBackToTitle}
+          />
+        )}
+
+        {hud.phase === 'paused' && (
+          <PauseOverlay
+            hud={hud}
+            onResume={handlePause}
+            onRestart={handleOpenWeaponCache}
+            onQuitToMenu={handleQuitToMenu}
+          />
+        )}
+
+        {hud.phase === 'loot' && (
+          <LootScreen
+            roomCleared={lootRoom}
+            isBossReward={lootIsBoss}
+            isWindfallBonus={lootIsWindfall}
+            sectorLootSource={hud.sectorLootSource ?? null}
+            rerollsLeft={hud.lootRerollsLeft}
+            choices={lootChoices}
+            shards={hud.shards}
+            classId={hud.classId}
+            bailoutAvailable={hud.bailoutAvailable}
+            onSelect={handleSelectLoot}
+            onReroll={handleRerollLoot}
+            onEmergencyExtract={handleEmergencyExtract}
+          />
+        )}
+
+        {hud.phase === 'sector_choice' && (
+          <SectorChoiceScreen hud={hud} onSelectSector={handleSelectSector} />
+        )}
+
+        {hud.phase === 'extraction' && (
+          <ExtractionOverlay
+            hud={hud}
+            onExtract={handleExtract}
+            onPushDeeper={handlePushDeeper}
+          />
+        )}
+
+        {hud.phase === 'extracted' &&
+          (isExtractReturnOpen ? (
+            <TetherReturnSequence
+              kind="extract"
+              shardsAmount={hud.extractedShards}
+              unsecuredCount={hud.newlyUnlockedPerks.length}
+              onComplete={handleDismissExtractReturn}
+            />
+          ) : isExtractQuoteOpen ? (
+            <ExtractionQuoteScreen
+              factionId={hud.lastFactionResult?.factionId ?? hud.factionId}
+              kind="extract"
+              onComplete={handleDismissExtractQuote}
+            />
+          ) : (
+            <VictoryOverlay
+              hud={hud}
+              onReturnToHub={handleEnterHub}
+              onRestart={handleOpenWeaponCache}
+            />
+          ))}
+
+        {hud.phase === 'gameover' &&
+          (isDesyncReturnOpen ? (
+            <TetherReturnSequence
+              kind="desync"
+              shardsAmount={hud.lostShards}
+              unsecuredCount={hud.lostPerks.length}
+              onComplete={handleDismissDesyncReturn}
+            />
+          ) : isDesyncQuoteOpen ? (
+            <ExtractionQuoteScreen
+              factionId={hud.lastFactionResult?.factionId ?? hud.factionId}
+              kind="desync"
+              onComplete={handleDismissDesyncQuote}
+            />
+          ) : (
+            <GameOverOverlay
+              hud={hud}
+              onReturnToHub={handleEnterHub}
+              onRestart={handleOpenWeaponCache}
+            />
+          ))}
+      </div>
+    </main>
+  );
+}
