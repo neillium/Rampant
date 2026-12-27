@@ -63,7 +63,7 @@ export const LAIR_CONFIGS: Record<LairIndex, LairConfig> = {
   1: {
     lairIndex: 1,
     name: 'Lair 1 · Relay Wing',
-    purgeDurationSec: 120,
+    purgeDurationSec: 165,
     exploreHpMult: 1.65,
     ambushHpMult: 1.5,
     extraObstacles: 0,
@@ -76,7 +76,7 @@ export const LAIR_CONFIGS: Record<LairIndex, LairConfig> = {
   2: {
     lairIndex: 2,
     name: 'Lair 2 · Cryo Spire',
-    purgeDurationSec: 110,
+    purgeDurationSec: 210,
     exploreHpMult: 1.9,
     ambushHpMult: 1.75,
     extraObstacles: 1,
@@ -89,7 +89,7 @@ export const LAIR_CONFIGS: Record<LairIndex, LairConfig> = {
   3: {
     lairIndex: 3,
     name: 'Lair 3 · Core Sanctum',
-    purgeDurationSec: 100,
+    purgeDurationSec: 285,
     exploreHpMult: 2.2,
     ambushHpMult: 2.0,
     extraObstacles: 1,
@@ -193,6 +193,7 @@ export interface SectorMapState {
   purgeDuration: number;
   purgeTimeLeft: number;
   purgeSpawnTimer: number;
+  purgeElapsedSec: number;
   doorCooldown: number;
   transitionTimer: number;
   transitionDuration: number;
@@ -216,7 +217,7 @@ export const SECTOR_TERMINAL_HOLD_SEC = 4.0;
 export const SECTOR_BEACON_HOLD_SEC = 4.0;
 export const SECTOR_EXPLORE_HP_MULT = 1.65;
 export const SECTOR_TERMINAL_AMBUSH_HP_MULT = 1.5;
-export const SECTOR_PURGE_DURATION_SEC = 120; // Configurable Sector Purge countdown (90–120s recommended)
+export const SECTOR_PURGE_DURATION_SEC = 165; // Lair 1 base Purge countdown (scales via LAIR_CONFIGS: 165s / 210s / 285s)
 export const SECTOR_MIN_SPAWN_DIST = 200; // Minimum safe spawn distance (px) from player & doorways
 export const SECTOR_SPAWN_TELEGRAPH_SEC = 0.6; // Red floor telegraph duration before enemy becomes solid
 export const SECTOR_OBS_DOOR_BUFFER = 110; // Clear buffer (px) around every doorway corridor
@@ -799,6 +800,7 @@ export function buildBossLair(lairIndex: LairIndex, rng: SeededRng): SectorMapSt
     purgeDuration: cfg.purgeDurationSec,
     purgeTimeLeft: cfg.purgeDurationSec,
     purgeSpawnTimer: 0,
+    purgeElapsedSec: 0,
     doorCooldown: 0.45,
     transitionTimer: 0,
     transitionDuration: SECTOR_TRANSITION_DURATION,

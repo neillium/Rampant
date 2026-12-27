@@ -452,3 +452,177 @@
   transition: filter 80ms ease-out, box-shadow 80ms ease-out;
 }
 
+/* ==================== ACTION DECK SYNERGY BORDER RIMS ==================== */
+@keyframes synThermalSplit {
+  0%, 49% {
+    box-shadow:
+      0 0 0 2px #22d3ee,
+      0 0 0 4px #0b1020,
+      inset 0 0 0 1px #7dd3fc;
+  }
+  50%, 100% {
+    box-shadow:
+      0 0 0 2px #7dd3fc,
+      0 0 0 4px #0b1020,
+      inset 0 0 0 1px #22d3ee;
+  }
+}
+
+@keyframes synSlagPulseIdle {
+  0%, 49% {
+    box-shadow:
+      0 0 0 2px #d97706,
+      0 0 0 4px #0b1020,
+      inset 0 0 0 1px rgba(251, 191, 36, 0.55);
+  }
+  50%, 100% {
+    box-shadow:
+      0 0 0 2px #fbbf24,
+      0 0 0 4px #0b1020,
+      inset 0 0 0 1px rgba(253, 230, 138, 0.75);
+  }
+}
+
+@keyframes synSlagPulsePrimed {
+  0%, 49% {
+    box-shadow:
+      0 0 0 2px #fde68a,
+      0 0 0 4px #f59e0b,
+      0 0 10px rgba(251, 191, 36, 0.75),
+      inset 0 0 0 1px #fef08a;
+  }
+  50%, 100% {
+    box-shadow:
+      0 0 0 2px #fbbf24,
+      0 0 0 4px #fde68a,
+      0 0 14px rgba(253, 230, 138, 0.9),
+      inset 0 0 0 1px #ffffff;
+  }
+}
+
+@keyframes synRecursiveGlitch {
+  0%, 74%, 100% {
+    box-shadow:
+      0 0 0 2px #a78bfa,
+      0 0 0 4px #0b1020,
+      0 0 0 6px #e2e8f0,
+      inset 0 0 0 1px #c4b5fd;
+  }
+  75%, 86% {
+    box-shadow:
+      0 0 0 2px #e2e8f0,
+      0 0 0 4px #0b1020,
+      0 0 0 6px #a78bfa,
+      inset 0 0 0 1px #f8fafc;
+  }
+  87%, 99% {
+    box-shadow:
+      -1px 0 0 2px #c4b5fd,
+      1px 0 0 2px #f1f5f9,
+      0 0 0 4px #0b1020,
+      0 0 0 6px #8b5cf6;
+  }
+}
+
+@keyframes synHiveBarrage {
+  0%, 49% {
+    box-shadow:
+      0 0 0 2px #22d3ee,
+      0 0 0 4px #0b1020,
+      0 0 0 6px #bae6fd,
+      inset 0 0 0 1px #67e8f9;
+  }
+  50%, 100% {
+    box-shadow:
+      0 0 0 2px #bae6fd,
+      0 0 0 4px #0b1020,
+      0 0 0 6px #22d3ee,
+      inset 0 0 0 1px #e0f2fe;
+  }
+}
+
+@keyframes synStormfrontTrim {
+  0%, 49% {
+    box-shadow:
+      0 0 0 2px #38bdf8,
+      0 0 0 4px #0b1020,
+      inset 0 0 0 1px #e0f2fe;
+  }
+  50%, 100% {
+    box-shadow:
+      0 0 0 2px #e0f2fe,
+      0 0 0 4px #0b1020,
+      inset 0 0 0 1px #22d3ee;
+  }
+}
+
+.syn-rim-thermal-shock {
+  border-color: #22d3ee !important;
+  box-shadow:
+    0 0 0 2px #22d3ee,
+    0 0 0 4px #0b1020,
+    inset 0 0 0 1px #7dd3fc;
+}
+
+.syn-rim-slag-idle {
+  border-color: #f59e0b !important;
+  box-shadow:
+    0 0 0 2px #f59e0b,
+    0 0 0 4px #0b1020,
+    inset 0 0 0 1px #fbbf24;
+}
+
+.syn-rim-slag-primed {
+  border-color: #fde68a !important;
+  box-shadow:
+    0 0 0 2px #fde68a,
+    0 0 0 4px #f59e0b,
+    0 0 12px rgba(251, 191, 36, 0.8),
+    inset 0 0 0 1px #ffffff;
+}
+
+.syn-rim-recursive-crash {
+  border-color: #a78bfa !important;
+  box-shadow:
+    0 0 0 2px #a78bfa,
+    0 0 0 4px #0b1020,
+    0 0 0 6px #e2e8f0;
+}
+
+.syn-rim-hive-barrage {
+  border-color: #22d3ee !important;
+  box-shadow:
+    0 0 0 2px #22d3ee,
+    0 0 0 4px #0b1020,
+    0 0 0 6px #bae6fd;
+}
+
+.syn-rim-stormfront {
+  border-color: #38bdf8 !important;
+  box-shadow:
+    0 0 0 2px #38bdf8,
+    0 0 0 4px #0b1020,
+    inset 0 0 0 1px #e0f2fe;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .syn-rim-thermal-shock {
+    animation: synThermalSplit 1.1s steps(1, end) infinite;
+  }
+  .syn-rim-slag-idle {
+    animation: synSlagPulseIdle 1.3s steps(1, end) infinite;
+  }
+  .syn-rim-slag-primed {
+    animation: synSlagPulsePrimed 0.55s steps(1, end) infinite;
+  }
+  .syn-rim-recursive-crash {
+    animation: synRecursiveGlitch 1.4s steps(1, end) infinite;
+  }
+  .syn-rim-hive-barrage {
+    animation: synHiveBarrage 1.0s steps(1, end) infinite;
+  }
+  .syn-rim-stormfront {
+    animation: synStormfrontTrim 0.95s steps(1, end) infinite;
+  }
+}
+

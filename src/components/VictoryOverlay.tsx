@@ -1,3 +1,4 @@
+import { CLASS_MASTERY_DEFS } from '../game/classes';
 import { getPerkTierMeta, getTierProgressView } from '../game/perkLevels';
 import { HudSnapshot, isBossRoomNumber, ROUNDS_PER_ACT } from '../game/types';
 import { FactionResultBanner } from './FactionResultBanner';
@@ -20,6 +21,7 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
       : `Act ${hud.act} · Round ${hud.roundInAct}/${ROUNDS_PER_ACT}`;
 
   const hasRightColumn =
+    Boolean(hud.newlyMasteredClass) ||
     hud.postExfilProgress.length > 0 ||
     hud.newlyUnlockedPerks.length > 0 ||
     hud.perks.length > 0;
@@ -133,6 +135,25 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
             {/* Right Column: Season Gear XP, Unlocked Perks, Run Build */}
             {hasRightColumn && (
               <div className="space-y-4 text-left md:col-span-7">
+                {hud.newlyMasteredClass && (() => {
+                  const m = CLASS_MASTERY_DEFS[hud.newlyMasteredClass];
+                  return (
+                    <div
+                      className="px-panel-inner rounded-none border-2 px-3.5 py-2.5 font-mono"
+                      style={{ borderColor: m.color, backgroundColor: '#090d16' }}
+                    >
+                      <div
+                        className="text-[11.5px] font-bold uppercase tracking-wider"
+                        style={{ color: m.color }}
+                      >
+                        ★ Roster Mastery Unlocked · {m.name}
+                      </div>
+                      <div className="mt-0.5 text-[13px] font-bold text-[#ECE6D4]">
+                        Account-Wide Bonus Active: {m.bonusLabel} (All Classes)
+                      </div>
+                    </div>
+                  );
+                })()}
                 {hud.postExfilProgress.length > 0 && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between font-mono text-[13px] font-bold uppercase tracking-wider text-[#ECE6D4]">
@@ -159,6 +180,11 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
                                 {item.isFactionWeapon && (
                                   <span className="px-tag rounded-none border border-neutral-700 bg-[#070a12] px-1.5 py-0.25 text-[11px] font-bold uppercase tracking-wide text-neutral-300">
                                     Faction
+                                  </span>
+                                )}
+                                {(item.catchUpBonusPct ?? 0) > 0 && (
+                                  <span className="px-tag rounded-none border border-cyan-400/70 bg-cyan-950/60 px-1.5 py-0.25 text-[10.5px] font-bold uppercase tracking-wide text-cyan-300">
+                                    CATCH-UP +{item.catchUpBonusPct}%
                                   </span>
                                 )}
                               </div>

@@ -1,8 +1,11 @@
+import type { SynergyId } from './synergies';
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private lastShotAt = 0;
   private lastHitAt = 0;
+  private lastSynergyProcAt: Partial<Record<SynergyId, number>> = {};
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
@@ -194,6 +197,76 @@ class SoundEngine {
     shimmerGain.connect(ctx.destination);
     shimmer.start(now);
     shimmer.stop(now + 0.35);
+  }
+
+  /** Heavy low-end metallic thud + bassy magnetic hum for Compiler Kill-Switch Barrage. */
+  public playCompilerKillSwitch(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Heavy metallic sub-bass lock-in thud
+    const thud = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(128, now);
+    thud.frequency.exponentialRampToValueAtTime(32, now + 0.32);
+    thudGain.gain.setValueAtTime(0.24, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    thud.connect(thudGain);
+    thudGain.connect(ctx.destination);
+    thud.start(now);
+    thud.stop(now + 0.38);
+
+    // 2. Low-passed metallic clang burst
+    const clangDur = 0.22;
+    const bufferSize = Math.floor(ctx.sampleRate * clangDur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.0);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(420, now);
+    lpf.frequency.exponentialRampToValueAtTime(140, now + clangDur);
+    lpf.Q.value = 3.2;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.2, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + clangDur);
+    noise.connect(lpf);
+    lpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + clangDur + 0.02);
+
+    // 3. Sustained bassy magnetic coil hum (low frequencies only, zero high whine)
+    const humA = ctx.createOscillator();
+    const humB = ctx.createOscillator();
+    const humFilter = ctx.createBiquadFilter();
+    const humGain = ctx.createGain();
+    humA.type = 'sawtooth';
+    humB.type = 'square';
+    humA.frequency.setValueAtTime(58, now);
+    humA.frequency.linearRampToValueAtTime(52, now + 1.1);
+    humB.frequency.setValueAtTime(87, now);
+    humB.frequency.linearRampToValueAtTime(78, now + 1.1);
+    humFilter.type = 'lowpass';
+    humFilter.frequency.setValueAtTime(220, now);
+    humFilter.Q.value = 2.0;
+    humGain.gain.setValueAtTime(0.001, now);
+    humGain.gain.linearRampToValueAtTime(0.09, now + 0.08);
+    humGain.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+    humA.connect(humFilter);
+    humB.connect(humFilter);
+    humFilter.connect(humGain);
+    humGain.connect(ctx.destination);
+    humA.start(now);
+    humB.start(now);
+    humA.stop(now + 1.18);
+    humB.stop(now + 1.18);
   }
 
   public playDash(): void {
@@ -529,6 +602,179 @@ class SoundEngine {
       tGain.connect(ctx.destination);
       thud.start(now);
       thud.stop(now + 0.28);
+    }
+  }
+
+  /** Distinct 2-note harmonic chime played when completing a Perk Synergy pair. */
+  public playSynergyUnlock(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = [587.33, 880]; // D5 -> A5 fifth harmonic lock
+    notes.forEach((freq, idx) => {
+      const start = now + idx * 0.11;
+      const body = ctx.createOscillator();
+      const shimmer = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const shimGain = ctx.createGain();
+
+      body.type = 'sine';
+      body.frequency.setValueAtTime(freq, start);
+      shimmer.type = 'triangle';
+      shimmer.frequency.setValueAtTime(freq * 2, start);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.09, start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.42);
+
+      shimGain.gain.setValueAtTime(0.001, start);
+      shimGain.gain.linearRampToValueAtTime(0.032, start + 0.02);
+      shimGain.gain.exponentialRampToValueAtTime(0.0008, start + 0.3);
+
+      body.connect(gain);
+      shimmer.connect(shimGain);
+      gain.connect(ctx.destination);
+      shimGain.connect(ctx.destination);
+
+      body.start(start);
+      shimmer.start(start);
+      body.stop(start + 0.44);
+      shimmer.stop(start + 0.32);
+    });
+  }
+
+  /** Subtle, throttled combat proc audio cue (~150ms per-synergy cooldown). */
+  public playSynergyProc(id: SynergyId): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const last = this.lastSynergyProcAt[id] ?? -Infinity;
+    if (now - last < 0.15) return;
+    this.lastSynergyProcAt[id] = now;
+
+    if (id === 'thermal-shock' || id === 'hive-barrage') {
+      // Crisp icy shatter snap: high-passed micro-noise + crystalline descending ping
+      const dur = 0.065;
+      const bufferSize = Math.floor(ctx.sampleRate * dur);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.2);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const hpf = ctx.createBiquadFilter();
+      hpf.type = 'highpass';
+      hpf.frequency.setValueAtTime(id === 'hive-barrage' ? 2800 : 2400, now);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.055, now);
+      nGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      noise.connect(hpf);
+      hpf.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+      noise.stop(now + dur + 0.01);
+
+      const ping = ctx.createOscillator();
+      const pGain = ctx.createGain();
+      ping.type = 'sine';
+      ping.frequency.setValueAtTime(id === 'hive-barrage' ? 1950 : 1680, now);
+      ping.frequency.exponentialRampToValueAtTime(920, now + 0.075);
+      pGain.gain.setValueAtTime(0.04, now);
+      pGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.08);
+      ping.connect(pGain);
+      pGain.connect(ctx.destination);
+      ping.start(now);
+      ping.stop(now + 0.085);
+    } else if (id === 'slag-and-shrapnel') {
+      // Heavy molten crack: punchy low-mid transient + gritty bandpass snap
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(210, now);
+      osc.frequency.exponentialRampToValueAtTime(64, now + 0.095);
+      const lpf = ctx.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.setValueAtTime(680, now);
+      gain.gain.setValueAtTime(0.075, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.1);
+      osc.connect(lpf);
+      lpf.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.105);
+
+      const dur = 0.055;
+      const bufferSize = Math.floor(ctx.sampleRate * dur);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.8);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const bpf = ctx.createBiquadFilter();
+      bpf.type = 'bandpass';
+      bpf.frequency.setValueAtTime(950, now);
+      bpf.Q.value = 1.6;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.06, now);
+      nGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      noise.connect(bpf);
+      bpf.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+      noise.stop(now + dur + 0.01);
+    } else if (id === 'recursive-crash') {
+      // Glitch-pop: quick 2-step bit-like pitch hop
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(680, now);
+      osc.frequency.setValueAtTime(1180, now + 0.028);
+      osc.frequency.exponentialRampToValueAtTime(310, now + 0.085);
+      gain.gain.setValueAtTime(0.042, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.095);
+    } else if (id === 'stormfront') {
+      // Crisp arc snap: tight bandpass crackle + sharp high zap
+      const dur = 0.045;
+      const bufferSize = Math.floor(ctx.sampleRate * dur);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.0);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const bpf = ctx.createBiquadFilter();
+      bpf.type = 'bandpass';
+      bpf.frequency.setValueAtTime(3200, now);
+      bpf.Q.value = 2.0;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.05, now);
+      nGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      noise.connect(bpf);
+      bpf.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+      noise.stop(now + dur + 0.01);
+
+      const zap = ctx.createOscillator();
+      const zGain = ctx.createGain();
+      zap.type = 'triangle';
+      zap.frequency.setValueAtTime(1320, now);
+      zap.frequency.exponentialRampToValueAtTime(520, now + 0.05);
+      zGain.gain.setValueAtTime(0.038, now);
+      zGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+      zap.connect(zGain);
+      zGain.connect(ctx.destination);
+      zap.start(now);
+      zap.stop(now + 0.06);
     }
   }
 }

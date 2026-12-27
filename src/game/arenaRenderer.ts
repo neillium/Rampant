@@ -720,7 +720,7 @@ export class ArenaRenderer {
     ctx.restore();
   }
 
-  /** Renders crackling Storm Spike AoE slow & damage patches for The Conduit's seeking-totem perk. */
+  /** Renders crackling frosty-blue / cyan-violet Storm Spike (Cryo-Coolant Spike) AoE slow & zap patches. */
   public renderStormSpikePatches(
     ctx: CanvasRenderingContext2D,
     patches: { x: number; y: number; radius: number; life: number; maxLife: number; tickTimer?: number }[],
@@ -739,46 +739,46 @@ export class ArenaRenderer {
       const r = Math.max(18, Math.round(sp.radius));
       const pulse = 0.5 + 0.5 * Math.sin(worldTime * 8 + cx * 0.05);
 
-      // Soft translucent teal/cyan static ground glow
+      // Frosty blue coolant static ground glow (distinct from warm Resonance Gold totem)
       const grad = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
-      grad.addColorStop(0, 'rgba(94, 234, 212, 0.34)');
-      grad.addColorStop(0.55, 'rgba(34, 211, 238, 0.19)');
-      grad.addColorStop(1, 'rgba(13, 148, 136, 0.03)');
+      grad.addColorStop(0, 'rgba(186, 230, 253, 0.36)');
+      grad.addColorStop(0.55, 'rgba(125, 211, 252, 0.22)');
+      grad.addColorStop(1, 'rgba(14, 116, 144, 0.05)');
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
 
-      // Crisp outer crackling cyan electric ring
-      ctx.strokeStyle = `rgba(34, 211, 238, ${0.65 + pulse * 0.25})`;
+      // Crisp outer crackling sky-blue ring
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.72 + pulse * 0.24})`;
       ctx.lineWidth = 2.2;
-      ctx.setLineDash([8, 5]);
-      ctx.lineDashOffset = -worldTime * 28;
+      ctx.setLineDash([7, 4]);
+      ctx.lineDashOffset = -worldTime * 30;
       ctx.beginPath();
       ctx.arc(cx, cy, r - 1, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Inner counter-rotating teal static ring
+      // Inner counter-rotating frosty blue ring
       const innerR = Math.round(r * 0.62);
-      ctx.strokeStyle = `rgba(45, 212, 191, ${0.48 + pulse * 0.2})`;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 6]);
-      ctx.lineDashOffset = worldTime * 22;
+      ctx.strokeStyle = `rgba(186, 230, 253, ${0.62 + pulse * 0.22})`;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 5]);
+      ctx.lineDashOffset = worldTime * 24;
       ctx.beginPath();
       ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Radiating static spikes / jagged lightning arcs from core to perimeter
+      // Small jagged frosty blue ground arcs inside the patch
       const spokeCount = 6;
-      const flickerPhase = Math.floor(worldTime * 14 + cx * 0.1);
-      ctx.strokeStyle = 'rgba(165, 243, 252, 0.78)';
+      const flickerPhase = Math.floor(worldTime * 15 + cx * 0.1);
       ctx.lineWidth = 1.5;
       for (let i = 0; i < spokeCount; i++) {
-        const baseAng = (i * Math.PI * 2) / spokeCount + worldTime * 0.65;
-        const reach = r * (0.74 + 0.18 * Math.sin(flickerPhase * 1.7 + i * 2.1));
+        ctx.strokeStyle = i % 2 === 0 ? 'rgba(186, 230, 253, 0.90)' : 'rgba(125, 211, 252, 0.84)';
+        const baseAng = (i * Math.PI * 2) / spokeCount + worldTime * 0.72;
+        const reach = r * (0.76 + 0.18 * Math.sin(flickerPhase * 1.7 + i * 2.1));
         const midR = reach * 0.52;
-        const jitter = Math.sin(flickerPhase * 2.3 + i * 3.1) * 0.22;
+        const jitter = Math.sin(flickerPhase * 2.3 + i * 3.1) * 0.24;
         const mx = Math.round(cx + Math.cos(baseAng + jitter) * midR);
         const my = Math.round(cy + Math.sin(baseAng + jitter) * midR);
         const ex = Math.round(cx + Math.cos(baseAng) * reach);
@@ -790,22 +790,22 @@ export class ArenaRenderer {
         ctx.stroke();
       }
 
-      // Central grounded storm-spike node (diamond/shard pixel core)
-      ctx.fillStyle = '#0f766e';
+      // Central grounded cryo-storm spike crystal node
+      ctx.fillStyle = '#0B1020';
       ctx.fillRect(cx - 5, cy - 5, 10, 10);
-      ctx.fillStyle = '#2dd4bf';
+      ctx.fillStyle = '#38bdf8';
       ctx.fillRect(cx - 4, cy - 4, 8, 8);
-      ctx.fillStyle = '#ecfeff';
+      ctx.fillStyle = '#bae6fd';
       ctx.fillRect(cx - 2, cy - 2, 4, 4);
 
-      // Orbiting pixel static sparks inside field
-      ctx.fillStyle = '#67e8f9';
+      // Orbiting pixel frost sparks inside field
       const sparkCount = 8;
       for (let i = 0; i < sparkCount; i++) {
-        const a = worldTime * 4.8 + (i * Math.PI * 2) / sparkCount;
+        const a = worldTime * 5.0 + (i * Math.PI * 2) / sparkCount;
         const dist = r * (0.28 + 0.6 * (0.5 + 0.5 * Math.sin(worldTime * 7 + i * 1.7)));
         const px = Math.round(cx + Math.cos(a) * dist);
         const py = Math.round(cy + Math.sin(a) * dist);
+        ctx.fillStyle = i % 2 === 0 ? '#7dd3fc' : '#bae6fd';
         ctx.fillRect(px - 1, py - 1, 3, 3);
       }
     }
@@ -1212,7 +1212,7 @@ export class ArenaRenderer {
     ctx.restore();
   }
 
-  /** Flickering cyan/violet phase stealth ground shimmer & countdown arc for The Glitch. */
+  /** Flickering silver-violet phase stealth ground shimmer & countdown arc for The Glitch. */
   public renderGlitchStealthAura(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -1227,9 +1227,9 @@ export class ArenaRenderer {
     const cy = Math.round(y);
     const frac = clamp01(stealthTimer / maxStealthDuration);
     const flicker = Math.floor(worldTime * 22);
-    const useCyan = flicker % 2 === 0;
-    const primary = useCyan ? '#22d3ee' : '#c084fc';
-    const secondary = useCyan ? '#c084fc' : '#67e8f9';
+    const useLavender = flicker % 2 === 0;
+    const primary = useLavender ? '#c4b5fd' : '#a78bfa';
+    const secondary = useLavender ? '#e2e8f0' : '#c4b5fd';
     const jitter = flicker % 4 === 0 ? 1 : flicker % 4 === 2 ? -1 : 0;
 
     ctx.save();
@@ -1262,7 +1262,7 @@ export class ArenaRenderer {
     ctx.restore();
   }
 
-  /** Amber & hard-light cyan shield pulse around The Firewall during post-slam Brace. */
+  /** Amber & molten brass shield pulse around The Firewall during post-slam Brace. */
   public renderFirewallBracePulse(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -1298,10 +1298,10 @@ export class ArenaRenderer {
     ctx.arc(cx, cy + 2, outerR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
     ctx.stroke();
 
-    // Inner hard-light cyan accent ring
-    ctx.strokeStyle = '#3fe0e0';
+    // Inner superheated orange/brass accent ring
+    ctx.strokeStyle = '#fb923c';
     ctx.lineWidth = 1.5;
-    ctx.globalAlpha = 0.24 + pulse * 0.14;
+    ctx.globalAlpha = 0.28 + pulse * 0.14;
     ctx.setLineDash([5, 5]);
     ctx.beginPath();
     ctx.arc(cx, cy + 2, innerR, 0, Math.PI * 2);

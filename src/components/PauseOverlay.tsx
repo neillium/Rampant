@@ -7,6 +7,7 @@ import { HudSnapshot } from '../game/types';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PixelIcon } from './PixelIcon';
 import { ProgressDots } from './ProgressDots';
+import { SynergyBuildStrip } from './SynergyBuildStrip';
 import { WeaponIcon } from './WeaponIcon';
 
 interface PauseOverlayProps {
@@ -19,7 +20,7 @@ interface PauseOverlayProps {
 export function PauseOverlay({ hud, onResume, onRestart, onQuitToMenu }: PauseOverlayProps) {
   return (
     <div className="safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center bg-[#070a12]/92 px-5 font-mono text-[#ECE6D4]">
-      <div className="px-panel w-full max-w-[420px] rounded-none border-2 border-neutral-700 bg-[#0b101a] p-6 text-center">
+      <div className="px-panel max-h-[92dvh] w-full max-w-[440px] overflow-y-auto rounded-none border-2 border-neutral-700 bg-[#0b101a] p-6 text-center">
         <p
           className="font-mono text-[14px] font-semibold uppercase tracking-wide"
           style={{ color: 'var(--fx-primary)' }}
@@ -187,6 +188,16 @@ export function PauseOverlay({ hud, onResume, onRestart, onQuitToMenu }: PauseOv
           <p className="mt-3 font-mono text-[14px] text-neutral-400">
             Clear all {hud.totalWaves} waves to choose your first loot upgrade.
           </p>
+        )}
+
+        {hud.perks.length > 0 && (
+          <div className="mt-3">
+            <SynergyBuildStrip
+              ownedPerkIds={hud.perks.map((p) => p.baseId)}
+              classId={hud.classId}
+              compact
+            />
+          </div>
         )}
 
         <div className="mt-5 flex flex-col gap-2.5">

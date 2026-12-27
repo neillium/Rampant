@@ -18,6 +18,7 @@ import { UpgradeScreen } from './components/UpgradeScreen';
 import { VictoryOverlay } from './components/VictoryOverlay';
 import { JoystickVector, VirtualJoystick } from './components/VirtualJoystick';
 import { WeaponCacheScreen } from './components/WeaponCacheScreen';
+import { CorruptedAnomalyModal } from './components/CorruptedAnomalyModal';
 import { GameEngine } from './game/engine';
 import type { ClassId } from './game/classes';
 import { createDefaultFactionRep, FactionId } from './game/factions';
@@ -103,16 +104,23 @@ const INITIAL_HUD: HudSnapshot = {
   kineticMaxStacks: 5,
   firewallAnchorActive: false,
   lockdownDomeActive: false,
+  slagMoltenShotsLeft: 0,
   controlMode: 'desktop',
   bossPrompt: null,
   sectorPurgeTimeLeft: null,
   sectorPurgeActive: false,
+  sectorPurgeTier: 0,
+  bossPurgeOverclock: false,
   gamepadConnected: false,
   sectorLootSource: null,
   overclockLabel: null,
   overclockTimeLeft: 0,
   overshieldHp: 0,
   gameMode: 'boss_lair',
+  masteredClasses: [],
+  newlyMasteredClass: null,
+  pendingCorruptedAnomaly: null,
+  corruptedAnomaly: null,
 };
 
 export default function App() {
@@ -236,6 +244,14 @@ export default function App() {
     engineRef.current?.openWeaponCache();
   }, []);
 
+  const handleAcceptAnomaly = useCallback(() => {
+    engineRef.current?.acceptCorruptedAnomaly();
+  }, []);
+
+  const handleSalvageAnomaly = useCallback(() => {
+    engineRef.current?.salvageCorruptedAnomaly();
+  }, []);
+
   const handleSelectFaction = useCallback((id: FactionId) => {
     engineRef.current?.selectFaction(id);
   }, []);
@@ -263,7 +279,7 @@ export default function App() {
   const handleEnterHub = useCallback(() => {
     setShowLaunchMenu(false);
     setHubLockedTab(null);
-    engineRef.current?.enterHub(false);
+    engineRef.current?.enterHub(true);
   }, []);
 
   const handleOpenLaunchMenu = useCallback(() => {
@@ -283,7 +299,7 @@ export default function App() {
   const handleReturnToOriginAfterRun = useCallback((fallbackAction: () => void) => {
     setHubLockedTab(null);
     if (engineRef.current?.getMenuOrigin() === 'hub') {
-      engineRef.current.enterHub(false);
+      engineRef.current.enterHub(true);
       return;
     }
     setShowLaunchMenu(true);
@@ -558,7 +574,7 @@ export default function App() {
     >
       <canvas
         ref={canvasRef}
-        className="block h-full w-full touch-none select-none"
+        className="px-pixelated block h-full w-full touch-none select-none"
         aria-label="Rampant game arena"
       />
 
@@ -806,6 +822,16 @@ export default function App() {
           />
         )}
 
+        {hud.pendingCorruptedAnomaly && (
+          <CorruptedAnomalyModal
+            anomaly={hud.pendingCorruptedAnomaly.anomaly}
+            shardsReward={hud.pendingCorruptedAnomaly.shardsReward}
+            onAccept={handleAcceptAnomaly}
+            onSalvage={handleSalvageAnomaly}
+            gamepadConnected={hud.gamepadConnected}
+          />
+        )}
+
         {hud.phase === 'loot' && (
           <LootScreen
             roomCleared={lootRoom}
@@ -814,6 +840,7 @@ export default function App() {
             sectorLootSource={hud.sectorLootSource ?? null}
             rerollsLeft={hud.lootRerollsLeft}
             choices={lootChoices}
+            ownedPerkIds={hud.perks.map((p) => p.baseId)}
             shards={hud.shards}
             classId={hud.classId}
             bailoutAvailable={hud.bailoutAvailable}

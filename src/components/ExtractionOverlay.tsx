@@ -3,6 +3,7 @@ import { getPerkTierMeta } from '../game/perkLevels';
 import { HudSnapshot, TOTAL_ACTS } from '../game/types';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PixelIcon } from './PixelIcon';
+import { SynergyBuildStrip } from './SynergyBuildStrip';
 
 interface ExtractionOverlayProps {
   hud: HudSnapshot;
@@ -55,6 +56,15 @@ export function ExtractionOverlay({
 
         {/* Scrollable Body */}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7 md:py-5">
+          {hud.perks.length > 0 && (
+            <div className="mb-3.5">
+              <SynergyBuildStrip
+                ownedPerkIds={hud.perks.map((p) => p.baseId)}
+                classId={hud.classId}
+                compact
+              />
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:items-start">
             {/* Left Column: Shards, Contract, So Close Progress */}
             <div className="space-y-3 md:col-span-5">

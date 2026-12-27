@@ -14,24 +14,48 @@ import {
   getFirewallFrame,
 } from './firewallSprites';
 import {
+  COMPOSITE_WALK_CONFIG,
   GLITCH_FRAME_H,
   GLITCH_GROUND_OFFSET_PX,
+  GLITCH_ORIGIN_Y,
   GLITCH_PIXEL_SCALE,
+  drawGlitchLegSeamDebug,
+  getGlitchCompositeWalkFrame,
   resolveGlitchFrame,
+  selectViewWithHysteresis,
 } from './glitchSprites';
 import {
+  CONDUIT_HOVER_CONFIG,
+  computeConduitHoverOffsets,
+  drawConduitHoverDebug,
+  drawConduitHoverEmbers,
+  drawConduitHoverSprite,
   getHeroPoseBundle,
   HERO_PIXEL_SCALE,
   HERO_VIEW_BODY_ANCHOR_X,
+  HERO_VIEW_MUZZLE,
   type HeroView,
 } from './heroSprites';
+import {
+  drawHubSceneryProp,
+  ensureHubEnvironment,
+  renderHubEnvironmentBase,
+  type HubSceneryProp,
+} from './hubEnvironment';
 import {
   buildHubLayout,
   findClosestHubInteractable,
   type HubInteractableInstance,
   type HubRect,
 } from './hubObjects';
-import { drawHubActivePrompt, drawHubInteractables, drawHubMinimap } from './hubRenderer';
+import {
+  drawCollections,
+  drawDoor,
+  drawHubActivePrompt,
+  drawHubMinimap,
+  drawTetherPortal,
+  drawUpgradesTerminal,
+} from './hubRenderer';
 
 const HUB_PLAYER_RADIUS = 16;
 const HUB_MOVE_SPEED = 225;
@@ -48,7 +72,10 @@ export interface HubState {
   worldTime: number;
   initialized: boolean;
   items: HubInteractableInstance[];
+  sceneryColliders: HubRect[];
   activeInteractable: HubInteractableInstance | null;
+  portalWasInRange: boolean;
+  portalChargeTimer: number;
 }
 
 export function createHubState(): HubState {
@@ -64,34 +91,41 @@ export function createHubState(): HubState {
     worldTime: 0,
     initialized: false,
     items: [],
+    sceneryColliders: [],
     activeInteractable: null,
+    portalWasInRange: false,
+    portalChargeTimer: 0,
   };
 }
 
 export function syncHubArena(state: HubState, arena: ArenaRect): void {
   state.items = buildHubLayout(arena);
   if (!state.initialized) {
-    state.playerX = Math.round(arena.x + arena.w / 2);
-    state.playerY = Math.round(arena.y + arena.h * 0.56);
-    state.view = 'front';
-    state.facingDir = 1;
-    state.initialized = true;
-  } else {
-    clampHubPlayer(state, arena);
+    resetHubPlayerPosition(state, arena);
+    return;
   }
+  clampHubPlayer(state, arena);
   state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+  state.portalWasInRange = state.activeInteractable?.id === 'tether_portal';
 }
 
 export function resetHubPlayerPosition(state: HubState, arena: ArenaRect): void {
   state.items = buildHubLayout(arena);
+  const portal = state.items.find((i) => i.id === 'tether_portal');
+  const minFrontY = portal
+    ? portal.rect.y + portal.rect.h + HUB_PLAYER_RADIUS + 24
+    : Math.round(arena.y + 154);
   state.playerX = Math.round(arena.x + arena.w / 2);
-  state.playerY = Math.round(arena.y + arena.h * 0.56);
+  state.playerY = Math.max(minFrontY, Math.round(arena.y + arena.h * 0.56));
   state.vx = 0;
   state.vy = 0;
   state.view = 'front';
   state.facingDir = 1;
   state.initialized = true;
+  clampHubPlayer(state, arena);
   state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+  state.portalWasInRange = state.activeInteractable?.id === 'tether_portal';
+  state.portalChargeTimer = 0;
 }
 
 function resolveCircleRectPush(
@@ -142,6 +176,12 @@ function clampHubPlayer(state: HubState, arena: ArenaRect): void {
     state.playerY = pushed.y;
   }
 
+  for (const col of state.sceneryColliders) {
+    const pushed = resolveCircleRectPush(state.playerX, state.playerY, HUB_PLAYER_RADIUS, col);
+    state.playerX = pushed.x;
+    state.playerY = pushed.y;
+  }
+
   state.playerX = Math.max(arena.x + margin, Math.min(arena.x + arena.w - margin, state.playerX));
   state.playerY = Math.max(arena.y + margin, Math.min(arena.y + arena.h - margin, state.playerY));
 }
@@ -156,6 +196,10 @@ export function updateHubScene(
 ): void {
   state.worldTime += dt;
   state.items = buildHubLayout(arena);
+
+  if (state.portalChargeTimer > 0) {
+    state.portalChargeTimer = Math.max(0, state.portalChargeTimer - dt);
+  }
 
   if (frozen) {
     state.vx = 0;
@@ -178,19 +222,21 @@ export function updateHubScene(
     state.walkDist += step;
     state.stridePhase += dt * 11.5;
 
-    // Match front/side/back view conventions used in runs
-    if (Math.abs(nx) > Math.abs(ny) * 0.72) {
-      state.view = 'side';
+    // Match front/side/back view conventions used in runs with 25% hysteresis
+    state.view = selectViewWithHysteresis(state.view, nx, ny, 1.25);
+    if (Math.abs(nx) > 0.15) {
       state.facingDir = nx >= 0 ? 1 : -1;
-    } else if (ny < -0.15) {
-      state.view = 'back';
-    } else if (ny > 0.15) {
-      state.view = 'front';
     }
   }
 
   clampHubPlayer(state, arena);
   state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+
+  const inPortalRange = state.activeInteractable?.id === 'tether_portal';
+  if (inPortalRange && !state.portalWasInRange) {
+    state.portalChargeTimer = 0.24; // 3 stepped frames at 0.08s each
+  }
+  state.portalWasInRange = inPortalRange;
 }
 
 /**
@@ -200,7 +246,8 @@ export function updateHubScene(
 function drawHubPlayerSprite(
   ctx: CanvasRenderingContext2D,
   state: HubState,
-  classId: ClassId
+  classId: ClassId,
+  devLegSeamDebug = false
 ): void {
   const px = Math.round(state.playerX);
   const py = Math.round(state.playerY);
@@ -215,10 +262,17 @@ function drawHubPlayerSprite(
   ctx.imageSmoothingEnabled = false;
   ctx.shadowBlur = 0;
 
-  // Ground contact shadow (crisp pixel rect/stepped shadow)
-  ctx.fillStyle = 'rgba(2, 6, 18, 0.56)';
-  ctx.fillRect(-14, 12, 28, 4);
-  ctx.fillRect(-10, 16, 20, 2);
+  // Ground contact shadow (crisp pixel rect/stepped shadow; smaller/lighter while Conduit hovers)
+  const isConduitHover = classId === 'conduit' && isMoving;
+  if (isConduitHover) {
+    ctx.fillStyle = 'rgba(2, 6, 18, 0.36)';
+    ctx.fillRect(-11, 12, 22, 4);
+    ctx.fillRect(-7, 16, 14, 2);
+  } else {
+    ctx.fillStyle = 'rgba(2, 6, 18, 0.56)';
+    ctx.fillRect(-14, 12, 28, 4);
+    ctx.fillRect(-10, 16, 20, 2);
+  }
 
   if (classId === 'firewall') {
     const fwView: HeroView =
@@ -245,25 +299,74 @@ function drawHubPlayerSprite(
       ctx.restore();
     }
   } else if (classId === 'glitch') {
-    const glView: HeroView = isMoving && state.view !== 'back' ? 'side' : state.view;
+    const scale = GLITCH_PIXEL_SCALE;
+    const glView: HeroView = state.view;
     const flipX: 1 | -1 = glView === 'back' ? 1 : state.facingDir;
-    const resolved = resolveGlitchFrame({
-      view: glView,
-      moving: isMoving,
-      idlePhase: state.worldTime,
-      walkDist: state.walkDist,
-      lungeFrame: null,
-    });
-    if (resolved.bundle.sprite) {
-      const scale = GLITCH_PIXEL_SCALE;
-      const drawW = resolved.bundle.sprite.width * scale;
-      const drawH = resolved.bundle.sprite.height * scale;
-      const drawX = -resolved.anchorX * scale;
-      const drawY = -(GLITCH_FRAME_H - GLITCH_GROUND_OFFSET_PX - 8) * scale;
+    const composite = isMoving
+      ? getGlitchCompositeWalkFrame('rifle', glView, state.walkDist)
+      : null;
+
+    let debugBobArtPx = 0;
+    if (composite && composite.legs.sprite && composite.upper.sprite) {
+      debugBobArtPx = composite.upperBobArtPx;
+      // 1. Leg layer (planted — no bob)
       ctx.save();
       ctx.scale(flipX, 1);
-      ctx.drawImage(resolved.bundle.sprite, drawX, drawY, drawW, drawH);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        composite.legs.sprite,
+        Math.round(-composite.legAnchorX * scale),
+        Math.round((composite.hipLineRow - composite.originY) * scale),
+        composite.legs.sprite.width * scale,
+        composite.legs.sprite.height * scale
+      );
       ctx.restore();
+
+      // 2. Cropped upper-body layer (with Up-frame -1 art px bob)
+      ctx.save();
+      ctx.translate(0, Math.round(composite.upperBobArtPx * scale));
+      ctx.scale(flipX, 1);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        composite.upper.sprite,
+        Math.round(-composite.anchorX * scale),
+        Math.round(-composite.originY * scale),
+        composite.upper.sprite.width * scale,
+        composite.upper.sprite.height * scale
+      );
+      ctx.restore();
+    } else {
+      const fallbackView: HeroView =
+        isMoving && state.view !== 'back' ? 'side' : state.view;
+      const fallbackFlipX: 1 | -1 = fallbackView === 'back' ? 1 : state.facingDir;
+      const resolved = resolveGlitchFrame({
+        view: fallbackView,
+        moving: isMoving,
+        idlePhase: state.worldTime,
+        walkDist: state.walkDist,
+        lungeFrame: null,
+      });
+      if (resolved.bundle.sprite) {
+        const drawW = resolved.bundle.sprite.width * scale;
+        const drawH = resolved.bundle.sprite.height * scale;
+        const drawX = Math.round(-resolved.anchorX * scale);
+        const drawY = Math.round(-(GLITCH_FRAME_H - GLITCH_GROUND_OFFSET_PX - 8) * scale);
+        ctx.save();
+        ctx.scale(fallbackFlipX, 1);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(resolved.bundle.sprite, drawX, drawY, drawW, drawH);
+        ctx.restore();
+      }
+    }
+
+    if (devLegSeamDebug) {
+      drawGlitchLegSeamDebug(
+        ctx,
+        COMPOSITE_WALK_CONFIG.glitch.hipLineRow,
+        GLITCH_ORIGIN_Y,
+        scale,
+        debugBobArtPx
+      );
     }
   } else if (classId === 'compiler') {
     const flipX: 1 | -1 = state.view === 'back' ? 1 : state.facingDir;
@@ -283,6 +386,20 @@ function drawHubPlayerSprite(
   } else {
     const flipX: 1 | -1 = state.view === 'back' ? 1 : state.facingDir;
     const bundle = getHeroPoseBundle('rifle', state.view);
+    const hover = computeConduitHoverOffsets(
+      state.worldTime,
+      isMoving,
+      false,
+      state.view,
+      state.vx
+    );
+    const tx = hover.leanWorldX;
+    const ty = hover.hoverWorldY;
+
+    drawConduitHoverEmbers(ctx, state.worldTime, hover.isHovering);
+
+    let debugMuzzleX: number | null = null;
+    let debugMuzzleY: number | null = null;
     if (bundle.sprite) {
       const scale = HERO_PIXEL_SCALE;
       const drawW = bundle.sprite.width * scale;
@@ -290,36 +407,144 @@ function drawHubPlayerSprite(
       const drawX = -HERO_VIEW_BODY_ANCHOR_X[state.view] * scale;
       const drawY = -24 * scale;
       ctx.save();
-      ctx.translate(0, Math.round(-bobLift + idleBreath));
+      ctx.translate(tx, ty);
       ctx.scale(flipX, 1);
-      ctx.drawImage(bundle.sprite, drawX, drawY, drawW, drawH);
+      ctx.imageSmoothingEnabled = false;
+      ctx.shadowBlur = 0;
+      drawConduitHoverSprite(
+        ctx,
+        bundle.sprite,
+        drawX,
+        drawY,
+        scale,
+        state.view,
+        state.worldTime,
+        isMoving
+      );
       ctx.restore();
+
+      const muzzleAnchor = HERO_VIEW_MUZZLE[state.view].rifle;
+      const lx = drawX + drawW * (0.5 + muzzleAnchor.xFrac);
+      const ly = drawY + drawH * (0.5 + muzzleAnchor.yFrac);
+      debugMuzzleX = tx + lx * flipX;
+      debugMuzzleY = ty + ly;
+    }
+
+    if (devLegSeamDebug) {
+      drawConduitHoverDebug(
+        ctx,
+        CONDUIT_HOVER_CONFIG.BELT_ROW[state.view],
+        CONDUIT_HOVER_CONFIG.BOOT_TOP_ROW[state.view],
+        HERO_PIXEL_SCALE,
+        tx,
+        ty,
+        debugMuzzleX,
+        debugMuzzleY
+      );
     }
   }
 
   ctx.restore();
 }
 
+interface HubSortEntry {
+  sortY: number;
+  kind: 'prop' | 'interactable' | 'player';
+  prop?: HubSceneryProp;
+  item?: HubInteractableInstance;
+}
+
+// Reused across frames to avoid per-frame allocations
+const hubSortList: HubSortEntry[] = [];
+
 export function renderHubScene(
   ctx: CanvasRenderingContext2D,
   viewW: number,
+  viewH: number,
   arena: ArenaRect,
   state: HubState,
   classId: ClassId,
   gamepadConnected: boolean,
-  topAnchorY?: number
+  topAnchorY?: number,
+  devLegSeamDebug = false
 ): void {
   const activeId = state.activeInteractable?.id ?? null;
+  ctx.imageSmoothingEnabled = false;
 
-  // Draw objects/doors first
-  drawHubInteractables(ctx, state.items, activeId, state.worldTime);
+  // Bake once on first frame or resize; reuse cached offscreen canvases thereafter
+  const env = ensureHubEnvironment(viewW, viewH, arena, state.items);
+  state.sceneryColliders = env.colliders;
 
-  // Draw player sprite on top
-  drawHubPlayerSprite(ctx, state, classId);
+  // 1. Floor + salvaged walls + decals + bronze/copper cables + animated pulses + under-entity decor
+  renderHubEnvironmentBase(ctx, env, state.worldTime);
+  // Re-assert nearest-neighbor after renderHubEnvironmentBase's ctx.restore()
+  ctx.imageSmoothingEnabled = false;
 
-  // Draw floating label/prompt for the single active closest interactable
+  // 2. Build zero-alloc Y-sort queue: tall props + existing interactables + player
+  hubSortList.length = 0;
+
+  for (let i = 0; i < env.props.length; i++) {
+    const prop = env.props[i];
+    if (prop.underEntities) continue;
+    hubSortList.push({
+      sortY: prop.sortY,
+      kind: 'prop',
+      prop,
+    });
+  }
+
+  for (let i = 0; i < state.items.length; i++) {
+    const item = state.items[i];
+    hubSortList.push({
+      sortY: item.kind === 'door' ? arena.y - 10 : item.rect.y + item.rect.h,
+      kind: 'interactable',
+      item,
+    });
+  }
+
+  hubSortList.push({
+    sortY: Math.round(state.playerY) + 14,
+    kind: 'player',
+  });
+
+  hubSortList.sort((a, b) => a.sortY - b.sortY);
+
+  // 3. Draw sorted entities using untouched existing hubRenderer functions
+  for (let i = 0; i < hubSortList.length; i++) {
+    const entry = hubSortList[i];
+    ctx.imageSmoothingEnabled = false;
+    if (entry.kind === 'prop' && entry.prop) {
+      drawHubSceneryProp(ctx, entry.prop, state.worldTime);
+    } else if (entry.kind === 'interactable' && entry.item) {
+      const item = entry.item;
+      const isActive = item.id === activeId;
+      switch (item.kind) {
+        case 'tether_portal': {
+          const chargeFrame =
+            state.portalChargeTimer > 0
+              ? Math.min(2, Math.floor((0.24 - state.portalChargeTimer) / 0.08))
+              : null;
+          drawTetherPortal(ctx, item, isActive, state.worldTime, chargeFrame);
+          break;
+        }
+        case 'collections':
+          drawCollections(ctx, item, isActive, state.worldTime);
+          break;
+        case 'upgrades':
+          drawUpgradesTerminal(ctx, item, isActive, state.worldTime);
+          break;
+        case 'door':
+          drawDoor(ctx, item, isActive, state.worldTime);
+          break;
+      }
+    } else if (entry.kind === 'player') {
+      drawHubPlayerSprite(ctx, state, classId, devLegSeamDebug);
+    }
+  }
+
+  // 4. Floating label/prompt for the single active closest interactable
   drawHubActivePrompt(ctx, state.activeInteractable, gamepadConnected);
 
-  // Draw Hub minimap in top-right (matching run minimap position/style)
+  // 5. Hub minimap in top-right (untouched)
   drawHubMinimap(ctx, viewW, arena, state.playerX, state.playerY, state.items, activeId, topAnchorY);
 }

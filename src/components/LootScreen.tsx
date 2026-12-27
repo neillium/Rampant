@@ -6,6 +6,7 @@ import {
   PerkTier,
   rarityToPerkTier,
 } from '../game/perkLevels';
+import { getSynergiesCompletedByPerk } from '../game/synergies';
 import {
   getActForRoom,
   getCategoryLabel,
@@ -17,6 +18,7 @@ import {
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PerkClassBadge } from './PerkClassBadge';
 import { PixelIcon } from './PixelIcon';
+import { SynergyBuildStrip } from './SynergyBuildStrip';
 
 interface LootScreenProps {
   roomCleared: number;
@@ -25,6 +27,7 @@ interface LootScreenProps {
   sectorLootSource?: 'crate' | 'terminal' | 'trap_crate' | null;
   rerollsLeft?: number;
   choices: LootCard[];
+  ownedPerkIds?: string[];
   shards: number;
   classId?: ClassId;
   bailoutAvailable?: boolean;
@@ -40,6 +43,7 @@ export function LootScreen({
   sectorLootSource = null,
   rerollsLeft = 0,
   choices,
+  ownedPerkIds = [],
   shards,
   classId = 'conduit',
   bailoutAvailable = false,
@@ -115,6 +119,10 @@ export function LootScreen({
               Reroll Loot ({rerollsLeft} left)
             </button>
           )}
+        </div>
+
+        <div className="mb-3">
+          <SynergyBuildStrip ownedPerkIds={ownedPerkIds} classId={classId} compact />
         </div>
 
         {/* Perk cards preserve 5-tier rarity colors */}
@@ -218,6 +226,30 @@ export function LootScreen({
                   <div className="mt-0.5 font-mono text-[14px] leading-snug text-neutral-300">
                     {card.detail}
                   </div>
+                  {(() => {
+                    const completedSynergies = getSynergiesCompletedByPerk(
+                      card.baseId,
+                      ownedPerkIds
+                    );
+                    if (completedSynergies.length === 0) return null;
+                    return (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {completedSynergies.map((syn) => (
+                          <span
+                            key={syn.id}
+                            className="inline-flex items-center gap-1 rounded-none border px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wide bg-[#060910]"
+                            style={{ borderColor: syn.color, color: syn.color }}
+                          >
+                            <PixelIcon name="sparkles" className="h-3 w-3 shrink-0" />
+                            <span>SYNERGY · {syn.name}:</span>
+                            <span className="font-normal normal-case text-[#ECE6D4]">
+                              {syn.toast}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               </button>
             );

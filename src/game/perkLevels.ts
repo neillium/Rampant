@@ -22,12 +22,13 @@ export interface ProgressionTierCurveEntry {
  * Single Source of Truth for seasonal Gray -> Green -> Blue -> Purple -> Exotic XP progression.
  * Shared identically by Loadout Starting Perks and all Loadout/Faction Weapons.
  *
- * Calibrated for a ~1-month season at 2–5 daily clears (~175 XP avg per full clear):
- * - Gray -> Green:    700 XP  (~4 clears, cumulative 700)
- * - Green -> Blue:  2,100 XP  (~12 clears, cumulative 2,800)
- * - Blue -> Purple: 4,900 XP  (~28 clears, cumulative 7,700)
- * - Purple -> Exotic: 8,800 XP (~50 clears, cumulative 16,500)
- * - Total Gray -> Exotic: 16,500 XP (~94 clears; ~31 days at 3 clears/day)
+ * Calibrated for a ~7–10 day vertical climb at 2–5 daily full 3-Lair clears (~468 XP/run baseline),
+ * leaving ~2.5–3 weeks in a monthly season for maxed builds, alt classes, and Endless pushes:
+ * - Gray -> Green:      900 XP  (~1.9 clears; unlocks on clear #2, cumulative 900)
+ * - Green -> Blue:    2,100 XP  (~4.5 clears, cumulative 3,000; ~6.4 clears total)
+ * - Blue -> Purple:   3,500 XP  (~7.5 clears, cumulative 6,500; ~13.9 clears total)
+ * - Purple -> Exotic: 5,000 XP  (~10.7 clears, cumulative 11,500; ~24.6 clears total)
+ * - Total Gray -> Exotic: 11,500 XP (~25 full 3-Lair clears; ~7–10 days at 2.5–3.5 clears/day)
  */
 export const PROGRESSION_XP_CURVE: Readonly<Record<PerkTier, ProgressionTierCurveEntry>> = {
   gray: {
@@ -36,7 +37,7 @@ export const PROGRESSION_XP_CURVE: Readonly<Record<PerkTier, ProgressionTierCurv
     label: 'Gray',
     rarity: 'common',
     stacks: 1,
-    xpToNext: 700,
+    xpToNext: 900,
     cumulativeXp: 0,
     color: '#cbd5e1',
     border: 'rgba(148, 163, 184, 0.55)',
@@ -50,7 +51,7 @@ export const PROGRESSION_XP_CURVE: Readonly<Record<PerkTier, ProgressionTierCurv
     rarity: 'uncommon',
     stacks: 2,
     xpToNext: 2100,
-    cumulativeXp: 700,
+    cumulativeXp: 900,
     color: '#4ade80',
     border: 'rgba(34, 197, 94, 0.68)',
     bg: 'rgba(10, 34, 24, 0.80)',
@@ -62,8 +63,8 @@ export const PROGRESSION_XP_CURVE: Readonly<Record<PerkTier, ProgressionTierCurv
     label: 'Blue',
     rarity: 'rare',
     stacks: 3,
-    xpToNext: 4900,
-    cumulativeXp: 2800,
+    xpToNext: 3500,
+    cumulativeXp: 3000,
     color: '#38bdf8',
     border: 'rgba(56, 189, 248, 0.72)',
     bg: 'rgba(8, 30, 48, 0.8)',
@@ -75,8 +76,8 @@ export const PROGRESSION_XP_CURVE: Readonly<Record<PerkTier, ProgressionTierCurv
     label: 'Purple',
     rarity: 'epic',
     stacks: 4,
-    xpToNext: 8800,
-    cumulativeXp: 7700,
+    xpToNext: 5000,
+    cumulativeXp: 6500,
     color: '#c084fc',
     border: 'rgba(168, 85, 247, 0.78)',
     bg: 'rgba(32, 16, 52, 0.82)',
@@ -89,7 +90,7 @@ export const PROGRESSION_XP_CURVE: Readonly<Record<PerkTier, ProgressionTierCurv
     rarity: 'legendary',
     stacks: 5,
     xpToNext: null,
-    cumulativeXp: 16500,
+    cumulativeXp: 11500,
     color: '#fb923c',
     border: 'rgba(249, 115, 22, 0.86)',
     bg: 'rgba(46, 22, 10, 0.86)',
@@ -109,6 +110,12 @@ export const PROGRESSION_XP_AWARDS = {
   exfilBossDefeatedBonus: 30,
   emergencyBailoutMultiplier: 0.5,
 } as const;
+
+/**
+ * Alt Catch-Up XP bonus (+35%) applied post-exfil to all non-Exotic weapons & perks
+ * once the player has reached Exotic on at least one weapon/perk or mastered a class.
+ */
+export const ALT_CATCHUP_XP_BONUS_PCT = 35;
 
 export const PERK_TIER_ORDER: readonly PerkTier[] = ['gray', 'green', 'blue', 'purple', 'exotic'];
 
@@ -235,6 +242,7 @@ export interface PostExfilProgressItem {
   xpAwarded: number;
   combatXp: number;
   exfilBonusXp: number;
+  catchUpBonusPct?: number;
   newTier: PerkTier;
   newXp: number;
   newCumulativeXp: number;
@@ -439,3 +447,32 @@ export function calculateExfilBonusXp(params: {
   }
   return raw;
 }
+
+export function isAltCatchUpUnlocked(params: {
+  weaponProgress: Record<string, PerkProgressRecord>;
+  perkProgress: Record<string, PerkProgressRecord>;
+  masteredClasses?: readonly string[];
+}): boolean {
+  if ((params.masteredClasses?.length ?? 0) > 0) return true;
+  for (const rec of Object.values(params.weaponProgress)) {
+    if (rec?.tier === 'exotic') return true;
+  }
+  for (const rec of Object.values(params.perkProgress)) {
+    if (rec?.tier === 'exotic') return true;
+  }
+  return false;
+}
+
+export function getAltCatchUpXpMultiplier(params: {
+  itemTier: PerkTier;
+  catchUpUnlocked: boolean;
+}): { multiplier: number; bonusPct: number } {
+  if (!params.catchUpUnlocked || params.itemTier === 'exotic') {
+    return { multiplier: 1, bonusPct: 0 };
+  }
+  return {
+    multiplier: 1 + ALT_CATCHUP_XP_BONUS_PCT / 100,
+    bonusPct: ALT_CATCHUP_XP_BONUS_PCT,
+  };
+}
+

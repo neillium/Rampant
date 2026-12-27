@@ -11,7 +11,7 @@ import { PerkClassBadge } from './PerkClassBadge';
 import { PixelIcon } from './PixelIcon';
 import { ProgressDots } from './ProgressDots';
 
-type PerkFilter = 'all' | 'shared' | 'conduit' | 'firewall' | 'glitch' | 'compiler';
+type PerkFilter = 'all' | 'shared' | 'conduit' | 'firewall' | 'glitch';
 
 const FILTER_TABS: ReadonlyArray<{ id: PerkFilter; label: string }> = [
   { id: 'all', label: 'All' },
@@ -19,7 +19,6 @@ const FILTER_TABS: ReadonlyArray<{ id: PerkFilter; label: string }> = [
   { id: 'conduit', label: 'Conduit' },
   { id: 'firewall', label: 'Firewall' },
   { id: 'glitch', label: 'Glitch' },
-  { id: 'compiler', label: 'Compiler' },
 ];
 
 interface CollectionScreenProps {

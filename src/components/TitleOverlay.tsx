@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import compilerPixelSpriteUrl from '../assets/images/compiler_px_front_rifle.png';
 import conduitPixelSpriteUrl from '../assets/images/conduit_px_front_rifle.png';
 import type { ClassId } from '../game/classes';
-import { CLASS_CARD_DEFS } from '../game/classes';
+import { CLASS_CARD_DEFS, CLASS_MASTERY_DEFS, CLASS_MASTERY_ORDER } from '../game/classes';
 import type { FactionId } from '../game/factions';
 import { getFirewallPortraitUrl } from '../game/firewallSprites';
 import { getGlitchPortraitUrl } from '../game/glitchSprites';
@@ -517,6 +517,8 @@ export function TitleOverlay({
                   <div className="-mx-2 grid grid-cols-2 gap-2 px-2 py-2 md:grid-cols-1 md:overflow-y-auto">
                     {CLASS_CARD_DEFS.map((cls) => {
                       const isSelected = cls.id === classId;
+                      const isMastered = hud?.masteredClasses?.includes(cls.id) ?? false;
+                      const mastery = CLASS_MASTERY_DEFS[cls.id];
                       const portraitFailed = Boolean(failedPortraits[cls.id]);
                       return (
                         <button
@@ -570,13 +572,28 @@ export function TitleOverlay({
                               <span className="truncate font-mono text-[13.5px] font-bold text-[#ECE6D4]">
                                 {cls.name}
                               </span>
-                              {isSelected && (
-                                <PixelIcon
-                                  name="check"
-                                  className="h-3.5 w-3.5 shrink-0"
-                                  style={{ color: 'var(--fx-primary)' }}
-                                />
-                              )}
+                              <div className="flex shrink-0 items-center gap-1">
+                                {isMastered && (
+                                  <span
+                                    title={`Mastered: ${mastery.bonusLabel} (All Classes)`}
+                                    className="px-tag rounded-none border px-1 py-0.25 font-mono text-[9.5px] font-bold uppercase tracking-wider"
+                                    style={{
+                                      borderColor: mastery.color,
+                                      color: mastery.color,
+                                      backgroundColor: 'rgba(6, 9, 16, 0.9)',
+                                    }}
+                                  >
+                                    ★
+                                  </span>
+                                )}
+                                {isSelected && (
+                                  <PixelIcon
+                                    name="check"
+                                    className="h-3.5 w-3.5 shrink-0"
+                                    style={{ color: 'var(--fx-primary)' }}
+                                  />
+                                )}
+                              </div>
                             </div>
                             <div
                               className="font-mono text-[12px]"
@@ -591,6 +608,49 @@ export function TitleOverlay({
                         </button>
                       );
                     })}
+                  </div>
+
+                  {/* Roster Mastery Account-Wide Bonuses */}
+                  <div className="px-panel-inner shrink-0 rounded-none border border-neutral-800 bg-[#070a12] px-2.5 py-2">
+                    <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] font-bold uppercase tracking-wider">
+                      <span className="text-neutral-300">Roster Mastery</span>
+                      <span className="tabular-nums text-amber-300">
+                        {hud?.masteredClasses?.length ?? 0}/4
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {CLASS_MASTERY_ORDER.map((cid) => {
+                        const def = CLASS_MASTERY_DEFS[cid];
+                        const active = hud?.masteredClasses?.includes(cid) ?? false;
+                        return (
+                          <div
+                            key={cid}
+                            title={
+                              active
+                                ? `${def.name} Mastered · Active on ALL classes: ${def.bonusLabel}`
+                                : `Clear Lair 3 with ${def.name} to unlock ${def.bonusLabel} for ALL classes`
+                            }
+                            className="flex items-center justify-between gap-1 rounded-none border px-1.5 py-1 font-mono text-[10.5px]"
+                            style={{
+                              borderColor: active ? def.color : 'rgba(64,64,64,0.45)',
+                              backgroundColor: active ? 'rgba(15, 23, 42, 0.85)' : '#06090f',
+                              color: active ? '#ECE6D4' : '#737373',
+                            }}
+                          >
+                            <span className="truncate font-bold">
+                              {active ? '★ ' : ''}
+                              {def.name.replace('The ', '')}
+                            </span>
+                            <span
+                              className="shrink-0 font-bold tabular-nums"
+                              style={{ color: active ? def.color : '#525252' }}
+                            >
+                              {def.shortBonus}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </aside>
 

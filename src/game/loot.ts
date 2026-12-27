@@ -103,11 +103,11 @@ function describeBlueprintWithBonus(
 export const SEEKING_TOTEM_TIERS: Readonly<
   Record<Rarity, { radius: number; duration: number; slowPct: number; dmgPct: number }>
 > = {
-  common: { radius: 78, duration: 4.0, slowPct: 25, dmgPct: 65 },
-  uncommon: { radius: 88, duration: 4.6, slowPct: 32, dmgPct: 85 },
-  rare: { radius: 98, duration: 5.2, slowPct: 40, dmgPct: 105 },
-  epic: { radius: 110, duration: 5.8, slowPct: 48, dmgPct: 125 },
-  legendary: { radius: 124, duration: 6.5, slowPct: 55, dmgPct: 150 },
+  common: { radius: 62, duration: 3.0, slowPct: 25, dmgPct: 35 },
+  uncommon: { radius: 64, duration: 3.1, slowPct: 28, dmgPct: 45 },
+  rare: { radius: 74, duration: 3.2, slowPct: 35, dmgPct: 48 },
+  epic: { radius: 76, duration: 3.7, slowPct: 35, dmgPct: 65 },
+  legendary: { radius: 80, duration: 4.0, slowPct: 35, dmgPct: 80 },
 };
 
 const BLUEPRINTS: LootBlueprint[] = [
@@ -382,8 +382,8 @@ const BLUEPRINTS: LootBlueprint[] = [
     describe: (r) => {
       const cfg = SEEKING_TOTEM_TIERS[r];
       return {
-        summary: `Static Field · ${cfg.dmgPct}% Dmg · ${cfg.slowPct}% Slow`,
-        detail: `Totem stays at your feet and fires an arc bolt at an enemy pack, spawning a ${cfg.radius}px static field for ${cfg.duration.toFixed(1)}s (${cfg.slowPct}% slow, ${cfg.dmgPct}% Totem Zap/tick).`,
+        summary: `Fires Storm Spike · ${cfg.dmgPct}% Zap · ${cfg.slowPct}% Slow`,
+        detail: `Totem drops at your feet and hurls a Cryo-Coolant Spike at the nearest enemy pack (${cfg.radius}px frost-static patch for ${cfg.duration.toFixed(1)}s, ${cfg.slowPct}% slow, ${cfg.dmgPct}% Zap/tick).`,
       };
     },
     apply: (stats, hp, r) => {
@@ -653,7 +653,7 @@ const BLUEPRINTS: LootBlueprint[] = [
       const rad = roundNice(14 * s);
       return {
         summary: `+${dmgPct}% Decoy Blast`,
-        detail: `Widens Swap Protocol detonation shock by +${rad} range.`,
+        detail: `Widens Phase Fracture decoy blast by +${rad} range and intensifies desync shimmer.`,
       };
     },
     apply: (stats, hp, _r, s) => ({
@@ -749,7 +749,7 @@ const BLUEPRINTS: LootBlueprint[] = [
       const add = r === 'legendary' ? 3 : r === 'rare' || r === 'epic' ? 2 : 1;
       return {
         summary: `+${add} Orbiting Drone${add > 1 ? 's' : ''}${r === 'legendary' ? ' · +15% Dmg' : r === 'uncommon' ? ' · +10% Rate' : ''}`,
-        detail: 'Adds extra micro-drones to your orbiting defensive array (max 5 total).',
+        detail: 'Adds extra Cryo-Chilled micro-drones to your orbiting defensive array (max 5 total).',
       };
     },
     apply: (stats, hp, r) => {
@@ -786,7 +786,7 @@ const BLUEPRINTS: LootBlueprint[] = [
       const pct = roundNice(25 * s);
       return {
         summary: `+${pct}% Drone Fire Rate`,
-        detail: 'Micro-drones cycle and discharge amber bolts faster.',
+        detail: 'Micro-drones cycle and discharge Cryo-Chilled bolts faster.',
       };
     },
     apply: (stats, hp, _r, s) => ({
@@ -816,7 +816,7 @@ const BLUEPRINTS: LootBlueprint[] = [
         r === 'legendary' ? 75 : r === 'epic' ? 68 : r === 'rare' ? 60 : r === 'uncommon' ? 50 : 40;
       return {
         summary: `${dmgPct}% Weapon Dmg per Bolt`,
-        detail: 'Upgrades drone amber bolts to deal higher weapon damage.',
+        detail: 'Upgrades Cryo-Chilled drone bolts to deal higher weapon damage.',
       };
     },
     apply: (stats, hp, r) => {
@@ -1247,6 +1247,13 @@ export function hydrateLootCard(offer: SavedLootOffer): LootCard | null {
   };
 }
 
+export const COMPILER_PERKS_SUPPRESSED = true;
+
+export function isCompilerPerk(bp: { classId?: ClassId; baseId: string; category?: LootCategory }): boolean {
+  if (!COMPILER_PERKS_SUPPRESSED) return false;
+  return bp.classId === 'compiler' || bp.baseId.startsWith('cp-') || bp.category === 'drone';
+}
+
 export function rollLootChoices(
   room: number,
   count = 3,
@@ -1264,6 +1271,7 @@ export function rollLootChoices(
   const usedCategories = new Set<LootCategory>();
 
   const eligibleBlueprints = BLUEPRINTS.filter((b) => {
+    if (isCompilerPerk(b)) return false;
     if (b.classId && b.classId !== classId) return false;
     if (classId === 'compiler' && b.category === 'totem') return false;
     if (classId !== 'compiler' && b.category === 'drone') return false;

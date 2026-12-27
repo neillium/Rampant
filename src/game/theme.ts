@@ -186,6 +186,87 @@ export const FACTION_THEMES: Record<FactionId, FactionTheme> = {
   },
 };
 
+export interface ClassElementalPalette {
+  primary: string;
+  secondary: string;
+  core: string;
+  outline: string;
+  casing?: string;
+  casingLight?: string;
+  sanctuary?: string;
+  sanctuaryAlt?: string;
+  sanctuaryHighlight?: string;
+  sanctuaryRgb?: string;
+  frost?: string;
+  frostLight?: string;
+  flashRgba: string;
+  projectile: string;
+  projectileAccent: string;
+}
+
+export const CLASS_ELEMENTAL_PALETTES: Record<
+  'conduit' | 'firewall' | 'glitch' | 'compiler',
+  ClassElementalPalette
+> = {
+  // Conduit: Resonance Gold / Brass sanctuary + Arc Cyan offense/Super + Frost Blue seeking-totem patch
+  conduit: {
+    primary: '#22d3ee',
+    secondary: '#38bdf8',
+    core: '#e0f2fe',
+    outline: '#0B1020',
+    sanctuary: '#fbbf24',
+    sanctuaryAlt: '#f59e0b',
+    sanctuaryHighlight: '#fde68a',
+    sanctuaryRgb: '251, 191, 36',
+    frost: '#7dd3fc',
+    frostLight: '#bae6fd',
+    flashRgba: 'rgba(34, 211, 238, 1)',
+    projectile: '#22d3ee',
+    projectileAccent: '#e0f2fe',
+  },
+  // Firewall: Kinetic & Molten Brass / Superheated Amber
+  firewall: {
+    primary: '#f59e0b',
+    secondary: '#fb923c',
+    core: '#fde68a',
+    outline: '#0B1020',
+    casing: '#C9A24A',
+    casingLight: '#E0B64A',
+    flashRgba: 'rgba(245, 158, 11, 1)',
+    projectile: '#f59e0b',
+    projectileAccent: '#fde68a',
+  },
+  // Glitch: Silver-Violet Phase & Desync Static
+  glitch: {
+    primary: '#a78bfa',
+    secondary: '#c4b5fd',
+    core: '#e2e8f0',
+    outline: '#0B1020',
+    casing: '#1e1b4b',
+    flashRgba: 'rgba(167, 139, 250, 0)',
+    projectile: '#a78bfa',
+    projectileAccent: '#e2e8f0',
+  },
+  // Compiler: Tungsten Gray + Deep Industrial Jade Gravity / Hard-Light
+  compiler: {
+    primary: '#10b981',
+    secondary: '#059669',
+    core: '#a7f3d0',
+    outline: '#0B1020',
+    casing: '#334155',
+    casingLight: '#475569',
+    flashRgba: 'rgba(16, 185, 129, 0)',
+    projectile: '#10b981',
+    projectileAccent: '#a7f3d0',
+  },
+};
+
+export function getClassElementalPalette(
+  id: 'conduit' | 'firewall' | 'glitch' | 'compiler'
+): ClassElementalPalette {
+  return CLASS_ELEMENTAL_PALETTES[id] ?? CLASS_ELEMENTAL_PALETTES.conduit;
+}
+
 export function getFactionTheme(id: FactionId): FactionTheme {
   return FACTION_THEMES[id] ?? FACTION_THEMES.vanguard;
 }

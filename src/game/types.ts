@@ -373,6 +373,7 @@ export interface HudSnapshot {
   kineticMaxStacks: number;
   firewallAnchorActive: boolean;
   lockdownDomeActive: boolean;
+  slagMoltenShotsLeft?: number;
   factionId: FactionId;
   factionRep: FactionRepMap;
   lastFactionResult: FactionRunResult | null;
@@ -402,6 +403,8 @@ export interface HudSnapshot {
   bossPrompt: { bossName: string; bossKind: BossKind } | null;
   sectorPurgeTimeLeft?: number | null;
   sectorPurgeActive?: boolean;
+  sectorPurgeTier?: number;
+  bossPurgeOverclock?: boolean;
   gamepadConnected?: boolean;
   sectorLootSource?: 'crate' | 'terminal' | 'trap_crate' | null;
   overclockLabel?: string | null;
@@ -410,6 +413,29 @@ export interface HudSnapshot {
   overclockColor?: string | null;
   overshieldHp?: number;
   gameMode: GameMode;
+  masteredClasses: ClassId[];
+  newlyMasteredClass?: ClassId | null;
+  pendingCorruptedAnomaly?: {
+    anomaly: {
+      id: 'glass-override' | 'coolant-bleed' | 'unstable-capacitor';
+      name: string;
+      subtitle: string;
+      upside: string;
+      downside: string;
+      color: string;
+      roomsLeft?: number;
+    };
+    shardsReward: number;
+  } | null;
+  corruptedAnomaly?: {
+    id: 'glass-override' | 'coolant-bleed' | 'unstable-capacitor';
+    name: string;
+    subtitle: string;
+    upside: string;
+    downside: string;
+    color: string;
+    roomsLeft?: number;
+  } | null;
 }
 
 export interface SavedSalvageBeaconState {
@@ -494,6 +520,27 @@ export interface SavedRunSnapshot {
   shardDrops?: SavedShardDropState[];
   activeAnomaly?: SectorAnomalyKind | null;
   overclockBuff?: SavedOverclockBuffState | null;
+  corruptedAnomaly?: {
+    id: 'glass-override' | 'coolant-bleed' | 'unstable-capacitor';
+    name: string;
+    subtitle: string;
+    upside: string;
+    downside: string;
+    color: string;
+    roomsLeft?: number;
+  } | null;
+  pendingCorruptedAnomaly?: {
+    anomaly: {
+      id: 'glass-override' | 'coolant-bleed' | 'unstable-capacitor';
+      name: string;
+      subtitle: string;
+      upside: string;
+      downside: string;
+      color: string;
+      roomsLeft?: number;
+    };
+    shardsReward: number;
+  } | null;
 }
 
 export interface SavedShardDropState {

@@ -76,7 +76,7 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
   const weaponTitle =
     hud.weapon && weaponProg && weaponMeta
       ? weaponProg.xpRequired !== null && weaponNextMeta
-        ? `${hud.weapon.name} (${weaponMeta.label}) · ${Math.floor(weaponProg.currentXp)}/${weaponProg.xpRequired} XP (${Math.round(weaponPct)}% to ${weaponNextMeta.label})`
+        ? `${hud.weapon.name} (${weaponMeta.label}) · ${Math.floor(weaponProg.currentXp)}/${weaponProg.xpRequired} XP (${Math.round(weaponPct)}% to ${nextMetaLabel(weaponNextMeta.label)})`
         : `${hud.weapon.name} (${weaponMeta.label}) · Max tier`
       : '';
 
@@ -113,6 +113,11 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
                     Act {hud.act} · {hud.bossName ?? 'Void Sovereign'}
                     {hud.bossEnraged ? ' · Enraged' : ''}
                   </span>
+                  {hud.bossPurgeOverclock && (
+                    <span className="shrink-0 whitespace-nowrap rounded-none border border-rose-400/90 bg-rose-950/90 px-1.5 py-0.5 font-mono text-[10.5px] font-bold tracking-wider text-rose-200 animate-pulse">
+                      PURGE OVERCLOCK
+                    </span>
+                  )}
                 </span>
                 <span className="shrink-0 font-mono tabular-nums text-rose-200/90">
                   {hud.bossHp}/{hud.bossMaxHp}
@@ -186,7 +191,11 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
                     }`}
                   >
                     {hud.sectorPurgeActive
-                      ? 'PURGE 0:00'
+                      ? (hud.sectorPurgeTier ?? 1) >= 3
+                        ? `PURGE T${hud.sectorPurgeTier}+`
+                        : (hud.sectorPurgeTier ?? 1) === 2
+                          ? 'PURGE T2'
+                          : 'PURGE 0:00'
                       : (() => {
                           const s = Math.max(0, Math.ceil(hud.sectorPurgeTimeLeft));
                           const mins = Math.floor(s / 60);
@@ -206,6 +215,22 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
                 >
                   {`${hud.overclockLabel} · ${hud.overclockRoomsLeft} ${
                     hud.overclockRoomsLeft === 1 ? 'RM' : 'RMS'
+                  }`}
+                </span>
+              )}
+              {hud.corruptedAnomaly && (
+                <span
+                  className="whitespace-nowrap font-mono text-[12.5px] font-bold tabular-nums px-2 py-0.5 border rounded-none bg-[#060910] shadow-sm shadow-red-950"
+                  style={{
+                    borderColor: hud.corruptedAnomaly.color,
+                    color: hud.corruptedAnomaly.color,
+                  }}
+                  title={`${hud.corruptedAnomaly.name}: ${hud.corruptedAnomaly.upside} / ${hud.corruptedAnomaly.downside}`}
+                >
+                  {`ANOMALY: ${hud.corruptedAnomaly.name}${
+                    hud.corruptedAnomaly.roomsLeft !== undefined
+                      ? ` · ${hud.corruptedAnomaly.roomsLeft} ${hud.corruptedAnomaly.roomsLeft === 1 ? 'RM' : 'RMS'}`
+                      : ''
                   }`}
                 </span>
               )}
@@ -359,4 +384,8 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
       )}
     </header>
   );
+}
+
+function nextMetaLabel(label: string): string {
+  return label;
 }

@@ -63,7 +63,7 @@ export const HUB_INTERACTABLE_DEFS: readonly HubInteractableDef[] = [
     label: 'TETHER PORTAL',
     targetTab: 'loadout',
     alwaysShowLabel: false,
-    interactRadius: 68,
+    interactRadius: 136,
   },
   {
     id: 'collections',
@@ -151,31 +151,33 @@ export function buildHubLayout(arena: ArenaRect): HubInteractableInstance[] {
   const cxRoom = ax + Math.round(aw / 2);
   const cyRoom = ay + Math.round(ah / 2);
 
-  // Set back near the top-center so crossing the center never bumps the Tether Portal
-  const portalW = 68;
-  const portalH = 44;
+  // Enlarged centerpiece dais near top-center (~1.8x previous 68x44 footprint on 2px art grid)
+  const portalW = 124;
+  const portalH = 80;
   const portalRect: HubRect = {
     x: cxRoom - Math.round(portalW / 2),
-    y: ay + 28,
+    y: ay + 34,
     w: portalW,
     h: portalH,
   };
 
-  // Symmetrical upper-third flanking stations
+  // Symmetrical upper-third flanking stations (only nudge outward if overlapping portal on ultra-narrow rooms)
   const stationW = 46;
   const stationH = 34;
-  const sideOffset = Math.max(96, Math.min(Math.round(aw * 0.27), 240));
+  const baseSideOffset = Math.max(96, Math.min(Math.round(aw * 0.27), 240));
+  const minSafeOffset = Math.round(portalW / 2) + Math.round(stationW / 2) + 16;
+  const sideOffset = Math.max(baseSideOffset, minSafeOffset);
   const stationY = ay + Math.max(82, Math.round(ah * 0.24));
 
   const collectionsRect: HubRect = {
-    x: Math.max(ax + 48, cxRoom - sideOffset - Math.round(stationW / 2)),
+    x: Math.max(ax + 44, cxRoom - sideOffset - Math.round(stationW / 2)),
     y: stationY,
     w: stationW,
     h: stationH,
   };
 
   const upgradesRect: HubRect = {
-    x: Math.min(ax + aw - 48 - stationW, cxRoom + sideOffset - Math.round(stationW / 2)),
+    x: Math.min(ax + aw - 44 - stationW, cxRoom + sideOffset - Math.round(stationW / 2)),
     y: stationY,
     w: stationW,
     h: stationH,

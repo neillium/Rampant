@@ -1,4 +1,4 @@
-import type { ClassId } from './classes';
+import { CLASS_MASTERY_ORDER, type ClassId } from './classes';
 import { createDefaultFactionRep, FactionId, FactionRepMap } from './factions';
 import {
   clampPerkXp,
@@ -90,6 +90,7 @@ export interface MetaProgress {
   controlMode: ControlMode;
   gameMode: GameMode;
   unlockedLair?: 1 | 2 | 3;
+  masteredClasses: ClassId[];
 }
 
 const META_STORAGE_KEY = 'astral_shaman_meta_v1';
@@ -122,7 +123,24 @@ export function createDefaultMeta(): MetaProgress {
     controlMode: detectDefaultControlMode(),
     gameMode: 'boss_lair',
     unlockedLair: 1,
+    masteredClasses: [],
   };
+}
+
+function normalizeMasteredClasses(val: unknown): ClassId[] {
+  if (!Array.isArray(val)) return [];
+  const validSet = new Set<ClassId>();
+  for (const item of val) {
+    if (
+      item === 'conduit' ||
+      item === 'firewall' ||
+      item === 'glitch' ||
+      item === 'compiler'
+    ) {
+      validSet.add(item);
+    }
+  }
+  return CLASS_MASTERY_ORDER.filter((id) => validSet.has(id));
 }
 
 function normalizeClassId(val: unknown): ClassId {
@@ -130,8 +148,6 @@ function normalizeClassId(val: unknown): ClassId {
     ? 'firewall'
     : val === 'glitch'
     ? 'glitch'
-    : val === 'compiler'
-    ? 'compiler'
     : 'conduit';
 }
 
@@ -194,6 +210,7 @@ export function loadMetaProgress(): MetaProgress {
         gameMode: normalizeGameMode(parsed.gameMode),
         unlockedLair:
           parsed.unlockedLair === 3 ? 3 : parsed.unlockedLair === 2 ? 2 : 1,
+        masteredClasses: normalizeMasteredClasses(parsed.masteredClasses),
       };
     }
 
@@ -251,6 +268,7 @@ export function saveMetaProgress(meta: MetaProgress): void {
       controlMode: normalizeControlMode(meta.controlMode),
       gameMode: normalizeGameMode(meta.gameMode),
       unlockedLair: meta.unlockedLair === 3 ? 3 : meta.unlockedLair === 2 ? 2 : 1,
+      masteredClasses: normalizeMasteredClasses(meta.masteredClasses),
     };
     localStorage.setItem(META_STORAGE_KEY, JSON.stringify(clean));
     // Keep legacy key mirrored for continuity
@@ -289,6 +307,24 @@ export function applyMetaUpgrades(base: PlayerStats, upgrades: UpgradeLevels): P
     damage: base.damage * (1 + damagePct / 100),
     superChargeRate: base.superChargeRate * (1 + superChargePct / 100),
     totemCooldown: Math.max(4.5, base.totemCooldown * (1 - totemCdPct / 100)),
+  };
+}
+
+export function applyClassMasteryBonuses(
+  base: PlayerStats,
+  masteredClasses: readonly ClassId[]
+): { stats: PlayerStats; flatHpGain: number } {
+  const mastered = new Set(masteredClasses);
+  const flatHpGain = mastered.has('firewall') ? 15 : 0;
+  return {
+    stats: {
+      ...base,
+      maxHp: Math.round(base.maxHp + flatHpGain),
+      superChargeRate: base.superChargeRate * (mastered.has('conduit') ? 1.05 : 1),
+      moveSpeed: base.moveSpeed * (mastered.has('glitch') ? 1.05 : 1),
+      shardBonus: base.shardBonus + (mastered.has('compiler') ? 0.1 : 0),
+    },
+    flatHpGain,
   };
 }
 

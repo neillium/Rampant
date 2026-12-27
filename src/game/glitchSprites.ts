@@ -137,6 +137,105 @@ export const GLITCH_WEAPON_MUZZLE: Record<
     lance: { x: 7, y: 18 },
   },
 };
+export interface CompositeWalkViewConfig {
+  frames: number;
+  bobArtPx: readonly number[];
+  /**
+   * Integer nearest-neighbor row indices mapping the 22 non-shadow rows of the
+   * attached 28x24 leg sheets into the 11-row leg slot (y = 22..32) of Glitch's
+   * 52x34 armed sprites so pixels remain square and boots stay flush on the ground shadow.
+   */
+  sampleRows: readonly number[];
+}
+
+export interface CompositeWalkClassConfig {
+  classId: 'glitch';
+  /** Art-pixel row in the baked 52x34 armed sprite where the upper body ends and legs begin. */
+  hipLineRow: number;
+  /** Anchor inside each leg cell (matches glitch_legs_meta.json hip_anchor_x: 14, hip_row: 0). */
+  legAnchor: { x: number; y: number };
+  /** Raw leg cell dimensions in the attached PNG sheets. */
+  rawCellW: number;
+  rawCellH: number;
+  /** Shadow rows trimmed from bottom of each raw cell (engine draws its own pixel ground shadow). */
+  shadowRows: number;
+  /** Target cropped leg canvas height (matches rows hipLineRow..32 in the 52x34 armed sprites). */
+  bakedLegH: number;
+  /** World pixels travelled per leg frame advance. */
+  strideDistPx: number;
+  views: Record<HeroView, CompositeWalkViewConfig>;
+}
+
+/**
+ * Single configuration table for classes that have composited walk leg sheets.
+ * Classes not listed here (conduit, firewall, compiler) keep their existing animation unchanged.
+ */
+export const COMPOSITE_WALK_CONFIG: { glitch: CompositeWalkClassConfig } = {
+  glitch: {
+    classId: 'glitch',
+    hipLineRow: 22,
+    legAnchor: { x: 14, y: 0 },
+    rawCellW: 28,
+    rawCellH: 24,
+    shadowRows: 2,
+    bakedLegH: 11,
+    strideDistPx: 10,
+    views: {
+      side: {
+        frames: 8,
+        // Contact, Down, Passing(UP), High, Contact, Down, Passing(UP), High
+        bobArtPx: [0, 0, -1, 0, 0, 0, -1, 0],
+        sampleRows: [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21],
+      },
+      front: {
+        frames: 6,
+        // Plant, Passing/Knee-Lift(UP), Recovery, Plant, Passing/Knee-Lift(UP), Recovery
+        bobArtPx: [0, -1, 0, 0, -1, 0],
+        sampleRows: [3, 5, 7, 9, 11, 13, 15, 17, 19, 20, 21],
+      },
+      back: {
+        frames: 6,
+        // Plant, Passing/Knee-Lift(UP), Recovery, Plant, Passing/Knee-Lift(UP), Recovery
+        bobArtPx: [0, -1, 0, 0, -1, 0],
+        sampleRows: [3, 5, 7, 9, 11, 13, 15, 17, 19, 20, 21],
+      },
+    },
+  },
+};
+
+export const GLITCH_LEG_SHEET_URLS: Record<HeroView, string> = {
+  side: '/assets/aistudio/glitch_legs_side_5b1215d2.png',
+  front: '/assets/aistudio/glitch_legs_front_2ca0de82.png',
+  back: '/assets/aistudio/glitch_legs_back_1aa690f5.png',
+};
+
+/**
+ * Selects front/side/back view with hysteresis so diagonal movement does not
+ * flick rapidly between side and front/back.
+ */
+export function selectViewWithHysteresis(
+  currentView: HeroView,
+  vx: number,
+  vy: number,
+  ratio = 1.25
+): HeroView {
+  const ax = Math.abs(vx);
+  const ay = Math.abs(vy);
+  if (ax < 0.001 && ay < 0.001) return currentView;
+  if (currentView === 'side') {
+    if (ay > ax * ratio) {
+      return vy < 0 ? 'back' : 'front';
+    }
+    return 'side';
+  }
+  if (ax > ay * ratio) {
+    return 'side';
+  }
+  if (ay > 0.001) {
+    return vy < 0 ? 'back' : 'front';
+  }
+  return currentView;
+}
 
 export const GLITCH_POSE_URLS: Record<GlitchPoseKey, readonly string[]> = {
   idle: [frontIdle0Url, frontIdle1Url],
@@ -192,6 +291,8 @@ export interface GlitchFrameSet {
   decoy: (HeroPoseBundle | null)[];
   decoyAlert: (HTMLCanvasElement | null)[];
   armed: Record<HeroView, Partial<Record<HeroWeaponPose, HeroPoseBundle>>>;
+  armedUpper: Record<HeroView, Partial<Record<HeroWeaponPose, HeroPoseBundle>>>;
+  legFrames: Record<HeroView, (HeroPoseBundle | null)[]>;
   sidearms: GlitchSidearmSprite[];
   ready: boolean;
 }
@@ -204,6 +305,9 @@ const echo: (HeroPoseBundle | null)[] = [null, null, null];
 const systemCrash: (HeroPoseBundle | null)[] = [null, null, null];
 const decoy: (HeroPoseBundle | null)[] = [null, null, null, null];
 const decoyAlert: (HTMLCanvasElement | null)[] = [null, null, null, null];
+const legSide: (HeroPoseBundle | null)[] = Array(COMPOSITE_WALK_CONFIG.glitch.views.side.frames).fill(null);
+const legFront: (HeroPoseBundle | null)[] = Array(COMPOSITE_WALK_CONFIG.glitch.views.front.frames).fill(null);
+const legBack: (HeroPoseBundle | null)[] = Array(COMPOSITE_WALK_CONFIG.glitch.views.back.frames).fill(null);
 
 const state: GlitchFrameSet = {
   poses: {
@@ -227,6 +331,16 @@ const state: GlitchFrameSet = {
     front: {},
     side: {},
     back: {},
+  },
+  armedUpper: {
+    front: {},
+    side: {},
+    back: {},
+  },
+  legFrames: {
+    front: legFront,
+    side: legSide,
+    back: legBack,
   },
   sidearms: [],
   ready: false,
@@ -380,6 +494,139 @@ function buildBundle(
   };
 }
 
+function buildBundleFromCanvas(
+  sprite: HTMLCanvasElement,
+  dashGhostColor = '#FF4FD8'
+): HeroPoseBundle {
+  return {
+    sprite,
+    rim: null,
+    flash: buildFlashSprite(sprite, '#f87171'),
+    dashGhost: buildFlashSprite(sprite, dashGhostColor),
+  };
+}
+
+/**
+ * Crops the static baked legs below `hipLineRow` while preserving overhanging
+ * coat tails, scarf tips, and weapon barrels/nozzles in the upper layer.
+ */
+function buildGlitchUpperBodyCanvas(
+  src: HTMLCanvasElement,
+  view: HeroView,
+  hipLineRow: number
+): HTMLCanvasElement {
+  const w = src.width;
+  const h = src.height;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d');
+  if (!ctx) return out;
+  ctx.imageSmoothingEnabled = false;
+  // Upper body verbatim above hip line
+  ctx.drawImage(src, 0, 0, w, hipLineRow, 0, 0, w, hipLineRow);
+
+  // Clear static legs and low stray left-side coat/boot fragments below hipLineRow
+  if (view === 'back') {
+    for (let y = hipLineRow; y <= 25 && y < h; y++) {
+      ctx.drawImage(src, 0, y, 17, 1, 0, y, 17, 1);
+      if (w > 31) ctx.drawImage(src, 31, y, w - 31, 1, 31, y, w - 31, 1);
+    }
+  } else {
+    // front & side: keep left scarf/lance attachments only on rows 22..23 (drop all y>=24 left-side
+    // fragments/floating gray pixels), and keep right weapon/launcher overhangs on rows 22..27.
+    for (let y = hipLineRow; y <= 23 && y < h; y++) {
+      ctx.drawImage(src, 0, y, 14, 1, 0, y, 14, 1);
+    }
+    for (let y = hipLineRow; y <= 27 && y < h; y++) {
+      if (w > 27) ctx.drawImage(src, 27, y, w - 27, 1, 27, y, w - 27, 1);
+    }
+  }
+
+  // Strip any remaining disconnected floating pixel islands (e.g. stray gray fragments in back_pistol)
+  const img = ctx.getImageData(0, 0, w, h);
+  const data = img.data;
+  const visited = new Uint8Array(w * h);
+  let bestComp: number[] = [];
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const start = y * w + x;
+      if (visited[start] || data[start * 4 + 3] === 0) continue;
+      const stack = [start];
+      const comp: number[] = [];
+      visited[start] = 1;
+      while (stack.length > 0) {
+        const idx = stack.pop()!;
+        comp.push(idx);
+        const cx = idx % w;
+        const cy = (idx - cx) / w;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = cx + dx;
+            if (nx < 0 || nx >= w) continue;
+            const nIdx = ny * w + nx;
+            if (!visited[nIdx] && data[nIdx * 4 + 3] > 0) {
+              visited[nIdx] = 1;
+              stack.push(nIdx);
+            }
+          }
+        }
+      }
+      if (comp.length > bestComp.length) {
+        bestComp = comp;
+      }
+    }
+  }
+
+  if (bestComp.length > 0) {
+    const keep = new Uint8Array(w * h);
+    for (let i = 0; i < bestComp.length; i++) keep[bestComp[i]] = 1;
+    for (let i = 0; i < w * h; i++) {
+      if (!keep[i] && data[i * 4 + 3] > 0) {
+        data[i * 4 + 3] = 0;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  return out;
+}
+
+/**
+ * Slices a horizontal leg sprite sheet into individual crisp 28x11 square-pixel
+ * frame bundles using integer nearest-neighbor row sampling (shadow rows excluded).
+ */
+function bakeLegSheetFrames(img: HTMLImageElement, view: HeroView): (HeroPoseBundle | null)[] {
+  const cfg = COMPOSITE_WALK_CONFIG.glitch;
+  const viewCfg = cfg.views[view];
+  const cellW = cfg.rawCellW;
+  const bakedH = viewCfg.sampleRows.length;
+  const frameCount = viewCfg.frames;
+  const out: (HeroPoseBundle | null)[] = [];
+
+  for (let i = 0; i < frameCount; i++) {
+    const sx = i * cellW;
+    const canvas = document.createElement('canvas');
+    canvas.width = cellW;
+    canvas.height = bakedH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = false;
+      for (let dstY = 0; dstY < bakedH; dstY++) {
+        const srcY = viewCfg.sampleRows[dstY];
+        ctx.drawImage(img, sx, srcY, cellW, 1, 0, dstY, cellW, 1);
+      }
+    }
+    out.push(buildBundleFromCanvas(canvas, '#FF4FD8'));
+  }
+
+  return out;
+}
+
 function getPoseDimensions(pose: GlitchPoseKey): { w: number; h: number } {
   if (pose === 'blink-strike' || pose === 'echo') return { w: GLITCH_LUNGE_W, h: GLITCH_FRAME_H };
   if (pose === 'system-crash') return { w: GLITCH_SUPER_W, h: GLITCH_FRAME_H };
@@ -395,8 +642,8 @@ const SIDEARM_PALETTE: Record<string, string> = {
   g: '#4A5568', // gunmetal
   W: '#D7DCE8', // pale silver top slide
   b: '#C9A24A', // brass grip / bolt
-  c: '#3FE0E0', // cyan battery cell
-  C: '#C0FBFF', // cyan muzzle / glint
+  c: '#a78bfa', // silver-violet phase cell
+  C: '#e2e8f0', // silver-white muzzle / glint
 };
 
 function renderAsciiSidearm(
@@ -580,13 +827,34 @@ export function loadGlitchSprites(): void {
       tasks.push(
         loadImage(ARMED_URLS[view][weapon])
           .then((img) => {
-            state.armed[view][weapon] = buildBundle(img, GLITCH_FRAME_W, GLITCH_FRAME_H);
+            const full = buildBundle(img, GLITCH_FRAME_W, GLITCH_FRAME_H);
+            state.armed[view][weapon] = full;
+            if (full.sprite) {
+              const cropped = buildGlitchUpperBodyCanvas(
+                full.sprite,
+                view,
+                COMPOSITE_WALK_CONFIG.glitch.hipLineRow
+              );
+              state.armedUpper[view][weapon] = buildBundleFromCanvas(cropped, '#FF4FD8');
+            }
           })
           .catch(() => {
             // Fallback to idle pose if a single frame fails
           })
       );
     }
+  }
+
+  for (const view of views) {
+    tasks.push(
+      loadImage(GLITCH_LEG_SHEET_URLS[view])
+        .then((img) => {
+          state.legFrames[view] = bakeLegSheetFrames(img, view);
+        })
+        .catch(() => {
+          // Keep falling back to full armed sprite if a leg sheet fails to load
+        })
+    );
   }
 
   Promise.allSettled(tasks).then(() => {
@@ -741,6 +1009,93 @@ export function getGlitchArmedFrame(
   };
 }
 
+export interface GlitchCompositeWalkFrame {
+  upper: HeroPoseBundle;
+  legs: HeroPoseBundle;
+  upperBobArtPx: number;
+  anchorX: number;
+  legAnchorX: number;
+  hipLineRow: number;
+  originY: number;
+  muzzle: { x: number; y: number };
+  legFrameIdx: number;
+}
+
+/**
+ * Returns the composited moving frame (cropped upper body + separate leg frame)
+ * driven by distance travelled. Returns null until both assets finish loading so
+ * callers fall back cleanly to the standing full sprite.
+ */
+export function getGlitchCompositeWalkFrame(
+  weaponPose: HeroWeaponPose,
+  view: HeroView,
+  walkDist: number
+): GlitchCompositeWalkFrame | null {
+  const cfg = COMPOSITE_WALK_CONFIG.glitch;
+  const viewCfg = cfg.views[view];
+  const legList = state.legFrames[view];
+  const upper =
+    state.armedUpper[view][weaponPose] ??
+    state.armedUpper[view].rifle;
+
+  if (!upper?.sprite || !legList || legList.length === 0) return null;
+
+  const frameIdx =
+    ((Math.floor(Math.max(0, walkDist) / cfg.strideDistPx) % viewCfg.frames) +
+      viewCfg.frames) %
+    viewCfg.frames;
+  const legs = legList[frameIdx];
+  if (!legs?.sprite) return null;
+
+  return {
+    upper,
+    legs,
+    upperBobArtPx: viewCfg.bobArtPx[frameIdx] ?? 0,
+    anchorX: GLITCH_VIEW_BODY_ANCHOR_X[view],
+    legAnchorX: cfg.legAnchor.x,
+    hipLineRow: cfg.hipLineRow,
+    originY: GLITCH_ORIGIN_Y,
+    muzzle: GLITCH_WEAPON_MUZZLE[view][weaponPose],
+    legFrameIdx: frameIdx,
+  };
+}
+
+/**
+ * Dev-only crisp integer-pixel seam overlay showing the hip line and leg anchor.
+ */
+export function drawGlitchLegSeamDebug(
+  ctx: CanvasRenderingContext2D,
+  hipLineRow: number,
+  originY: number,
+  scale: number,
+  upperBobArtPx: number
+): void {
+  const seamY = Math.round((hipLineRow - originY) * scale);
+  const bobY = Math.round(upperBobArtPx * scale);
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.shadowBlur = 0;
+  // Horizontal hip line (cyan)
+  ctx.fillStyle = '#0B1020';
+  ctx.fillRect(-20, seamY - 1, 40, 3);
+  ctx.fillStyle = '#22d3ee';
+  ctx.fillRect(-19, seamY, 38, 1);
+  // Bobbed upper-body line indicator when shifted by -1 art px
+  if (bobY !== 0) {
+    ctx.fillStyle = '#ff4fd8';
+    ctx.fillRect(-12, seamY + bobY, 24, 1);
+  }
+  // Leg anchor crosshair (gold)
+  ctx.fillStyle = '#0B1020';
+  ctx.fillRect(-1, seamY - 4, 3, 9);
+  ctx.fillRect(-4, seamY - 1, 9, 3);
+  ctx.fillStyle = '#fde68a';
+  ctx.fillRect(0, seamY - 3, 1, 7);
+  ctx.fillRect(-3, seamY, 7, 1);
+  ctx.restore();
+}
+
 export function getGlitchPortraitUrl(): string {
   return armedFrontPistolUrl;
 }
+

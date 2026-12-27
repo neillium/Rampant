@@ -24,17 +24,18 @@ const LINE_FPS = 12;
 
 export const GLITCH_PALETTE = {
   outline: '#0B1020',
-  navy: '#1C2740',
-  violetDeep: '#2A2342',
-  violetMid: '#5B4B8A',
-  magenta: '#FF4FD8',
-  silver: '#D7DCE8',
+  navy: '#1e1b4b',
+  violetDeep: '#1e1b4b',
+  violetMid: '#a78bfa',
+  violetLight: '#c4b5fd',
+  magenta: '#a78bfa',
+  silver: '#e2e8f0',
   gunmetal: '#4A5568',
   brass: '#C9A24A',
   hazard: '#E8B923',
-  cyan: '#3FE0E0',
-  cyanLight: '#C0FBFF',
-  white: '#FFFFFF',
+  cyan: '#a78bfa',
+  cyanLight: '#e2e8f0',
+  white: '#e2e8f0',
   bleedRed: '#FF334B',
   bleedDark: '#991B1B',
 } as const;
@@ -410,22 +411,22 @@ export class GlitchFxRenderer {
         fxCtx.restore();
       }
 
-      // Slow: a few cyan dither pixels on the enemy stepped at 8 fps
+      // Slow: silver-violet desync dither pixels on the enemy stepped at 8 fps
       if (es.slowActive) {
         const slowStep = Math.floor(worldTime * 8 + es.seed) % 2;
         const offsets =
           slowStep === 0
             ? [
-                [-rad + 2, -rad + 2, GLITCH_PALETTE.cyan],
-                [rad - 2, -2, GLITCH_PALETTE.cyanLight],
-                [-2, rad - 3, GLITCH_PALETTE.cyan],
-                [rad - 4, rad - 2, GLITCH_PALETTE.cyan],
+                [-rad + 2, -rad + 2, GLITCH_PALETTE.violetMid],
+                [rad - 2, -2, GLITCH_PALETTE.silver],
+                [-2, rad - 3, GLITCH_PALETTE.violetLight],
+                [rad - 4, rad - 2, GLITCH_PALETTE.violetMid],
               ]
             : [
-                [-rad + 4, -rad + 4, GLITCH_PALETTE.cyanLight],
-                [rad - 3, -rad + 3, GLITCH_PALETTE.cyan],
-                [-rad + 2, 2, GLITCH_PALETTE.cyan],
-                [2, rad - 2, GLITCH_PALETTE.cyanLight],
+                [-rad + 4, -rad + 4, GLITCH_PALETTE.silver],
+                [rad - 3, -rad + 3, GLITCH_PALETTE.violetMid],
+                [-rad + 2, 2, GLITCH_PALETTE.violetLight],
+                [2, rad - 2, GLITCH_PALETTE.silver],
               ];
         for (const [ox, oy, col] of offsets) {
           fxCtx.fillStyle = col as string;
@@ -449,7 +450,7 @@ export class GlitchFxRenderer {
       }
     }
 
-    // 4. 3-frame Slash Arcs in pale silver (#D7DCE8) with magenta edge (#FF4FD8)
+    // 4. 3-frame Slash Arcs in pale lavender/silver (#e2e8f0) with silver-violet edge (#a78bfa)
     for (const arc of this.slashArcs) {
       const frame = Math.min(2, Math.floor((arc.elapsed / Math.max(0.01, arc.duration)) * 3));
       const cx = Math.round(arc.x / FX_SCALE);
@@ -457,32 +458,31 @@ export class GlitchFxRenderer {
       const baseR = Math.max(6, Math.round(arc.radius / FX_SCALE) + frame * 2);
       const span = frame === 0 ? 1.05 : frame === 1 ? 1.55 : 1.25;
       const startA = arc.angle - span * 0.5 + (frame - 1) * 0.14;
-      const endA = startA + span;
       const samples = Math.max(12, Math.ceil(span * baseR * 2));
 
       for (let s = 0; s <= samples; s++) {
         const a = startA + (s / samples) * span;
         if (frame === 2 && s % 2 === 1) continue; // Broken dissolve on frame 3
-        // Outer magenta edge pixel
+        // Outer silver-violet edge pixel
         const mx = Math.round(cx + Math.cos(a) * (baseR + 1));
         const my = Math.round(cy + Math.sin(a) * (baseR + 1));
-        fxCtx.fillStyle = GLITCH_PALETTE.magenta;
+        fxCtx.fillStyle = GLITCH_PALETTE.violetMid;
         fxCtx.fillRect(mx, my, 1, 1);
-        // Inner pale silver core
+        // Inner pale lavender core
         const sx = Math.round(cx + Math.cos(a) * baseR);
         const sy = Math.round(cy + Math.sin(a) * baseR);
-        fxCtx.fillStyle = GLITCH_PALETTE.silver;
+        fxCtx.fillStyle = GLITCH_PALETTE.violetLight;
         fxCtx.fillRect(sx, sy, 1, 1);
         if (frame === 1 && s > 2 && s < samples - 2) {
           const ix = Math.round(cx + Math.cos(a) * (baseR - 1));
           const iy = Math.round(cy + Math.sin(a) * (baseR - 1));
-          fxCtx.fillStyle = GLITCH_PALETTE.white;
+          fxCtx.fillStyle = GLITCH_PALETTE.silver;
           fxCtx.fillRect(ix, iy, 1, 1);
         }
       }
     }
 
-    // 5. Swap Protocol stepped pixel burst (explosion)
+    // 5. Phase Fracture stepped silver-violet decoy blast
     for (const b of this.decoyBursts) {
       const frame = Math.min(2, Math.floor((b.elapsed / Math.max(0.01, b.duration)) * 3));
       const cx = Math.round(b.x / FX_SCALE);
@@ -490,45 +490,59 @@ export class GlitchFxRenderer {
       const maxR = Math.max(8, Math.round(b.maxRadius / FX_SCALE));
       const ringR = frame === 0 ? Math.floor(maxR * 0.45) : frame === 1 ? Math.floor(maxR * 0.85) : maxR;
 
-      // Stepped cardinal + diagonal bursts
-      for (let i = 0; i < 8; i++) {
-        const ang = (i / 8) * Math.PI * 2;
+      // Stepped cardinal + diagonal silver-violet Phase Fracture shards
+      for (let i = 0; i < 12; i++) {
+        const ang = (i / 12) * Math.PI * 2 + frame * 0.12;
         const px = Math.round(cx + Math.cos(ang) * ringR);
         const py = Math.round(cy + Math.sin(ang) * ringR);
         if (frame < 2) {
           fxCtx.fillStyle = GLITCH_PALETTE.outline;
           fxCtx.fillRect(px - 1, py - 1, 3, 3);
         }
-        fxCtx.fillStyle = i % 2 === 0 ? GLITCH_PALETTE.magenta : GLITCH_PALETTE.cyanLight;
+        fxCtx.fillStyle =
+          i % 3 === 0
+            ? GLITCH_PALETTE.silver
+            : i % 3 === 1
+              ? GLITCH_PALETTE.violetLight
+              : GLITCH_PALETTE.violetMid;
         fxCtx.fillRect(px, py, frame === 0 ? 2 : 1, frame === 0 ? 2 : 1);
       }
 
       if (frame === 0) {
+        fxCtx.fillStyle = GLITCH_PALETTE.silver;
+        fxCtx.fillRect(cx - 3, cy - 3, 6, 6);
         fxCtx.fillStyle = GLITCH_PALETTE.white;
-        fxCtx.fillRect(cx - 2, cy - 2, 4, 4);
+        fxCtx.fillRect(cx - 1, cy - 1, 2, 2);
       } else if (frame === 1) {
         plotBresenham(fxCtx, cx - ringR, cy, cx + ringR, cy, GLITCH_PALETTE.silver);
-        plotBresenham(fxCtx, cx, cy - ringR, cx, cy + ringR, GLITCH_PALETTE.silver);
+        plotBresenham(fxCtx, cx, cy - ringR, cx, cy + ringR, GLITCH_PALETTE.violetLight);
+      } else {
+        const dR = Math.round(ringR * 0.65);
+        plotBresenham(fxCtx, cx - dR, cy - dR, cx + dR, cy + dR, GLITCH_PALETTE.violetMid);
+        plotBresenham(fxCtx, cx - dR, cy + dR, cx + dR, cy - dR, GLITCH_PALETTE.silver);
       }
     }
 
-    // 6. Chain Leak & System Crash Blink-Chain stepped pixel lines (2px magenta core, white center)
+    // 6. Chain Leak & System Crash Blink-Chain stepped pixel lines (dark outline, silver-violet core, silver center)
     for (const ln of this.pixelLines) {
       const lx0 = ln.x0 / FX_SCALE;
       const ly0 = ln.y0 / FX_SCALE;
       const lx1 = ln.x1 / FX_SCALE;
       const ly1 = ln.y1 / FX_SCALE;
-      // 2px magenta core stair-stepped line
-      plotThickPixelLine(fxCtx, lx0, ly0, lx1, ly1, GLITCH_PALETTE.magenta);
-      // 1px (2px screen) crisp white inner center line
-      plotBresenham(fxCtx, lx0, ly0, lx1, ly1, GLITCH_PALETTE.white, 1);
-      // Crisp endpoint anchor pixels
-      fxCtx.fillStyle = GLITCH_PALETTE.cyanLight;
+      // 2px silver-violet stair-stepped core line
+      plotThickPixelLine(fxCtx, lx0, ly0, lx1, ly1, GLITCH_PALETTE.violetMid);
+      // 1px (2px screen) crisp pale lavender/silver inner center line
+      plotBresenham(fxCtx, lx0, ly0, lx1, ly1, GLITCH_PALETTE.silver, 1);
+      // Crisp endpoint anchor pixels with dark indigo backing
+      fxCtx.fillStyle = GLITCH_PALETTE.navy;
+      fxCtx.fillRect(Math.round(lx0) - 2, Math.round(ly0) - 2, 4, 4);
+      fxCtx.fillRect(Math.round(lx1) - 2, Math.round(ly1) - 2, 4, 4);
+      fxCtx.fillStyle = GLITCH_PALETTE.violetLight;
       fxCtx.fillRect(Math.round(lx0) - 1, Math.round(ly0) - 1, 2, 2);
       fxCtx.fillRect(Math.round(lx1) - 1, Math.round(ly1) - 1, 2, 2);
     }
 
-    // 7. Sidearm muzzle flashes on the same low-res FX canvas (zero glow/fade)
+    // 7. Sidearm muzzle flashes on the same low-res FX canvas (zero cyan, zero glow/fade)
     for (const mf of this.muzzleFlashes) {
       const frame = Math.min(1, Math.floor((mf.elapsed / Math.max(0.01, mf.duration)) * 2));
       const mx = Math.round(mf.x / FX_SCALE);
@@ -537,17 +551,17 @@ export class GlitchFxRenderer {
       const dx = Math.round(Math.cos(ang));
       const dy = Math.round(Math.sin(ang));
       if (frame === 0) {
-        fxCtx.fillStyle = GLITCH_PALETTE.white;
+        fxCtx.fillStyle = GLITCH_PALETTE.silver;
         fxCtx.fillRect(mx - 1, my - 1, 2, 2);
-        fxCtx.fillStyle = GLITCH_PALETTE.cyanLight;
+        fxCtx.fillStyle = GLITCH_PALETTE.violetLight;
         fxCtx.fillRect(mx + dx * 2, my + dy * 2, 1, 1);
-        fxCtx.fillStyle = GLITCH_PALETTE.magenta;
+        fxCtx.fillStyle = GLITCH_PALETTE.violetMid;
         fxCtx.fillRect(mx - dy, my + dx, 1, 1);
         fxCtx.fillRect(mx + dy, my - dx, 1, 1);
       } else {
-        fxCtx.fillStyle = GLITCH_PALETTE.cyan;
+        fxCtx.fillStyle = GLITCH_PALETTE.violetLight;
         fxCtx.fillRect(mx + dx * 2, my + dy * 2, 1, 1);
-        fxCtx.fillStyle = GLITCH_PALETTE.magenta;
+        fxCtx.fillStyle = GLITCH_PALETTE.violetMid;
         fxCtx.fillRect(mx + dx, my + dy, 1, 1);
       }
     }
