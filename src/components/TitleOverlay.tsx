@@ -514,7 +514,7 @@ export function TitleOverlay({
                     </span>
                   </div>
 
-                  <div className="-mx-2 grid grid-cols-2 gap-2 px-2 py-2 md:grid-cols-1 md:overflow-y-auto">
+                  <div className="-mx-2 grid grid-cols-1 gap-2 px-2 py-2 sm:grid-cols-3 md:grid-cols-1 md:overflow-y-auto">
                     {CLASS_CARD_DEFS.map((cls) => {
                       const isSelected = cls.id === classId;
                       const isMastered = hud?.masteredClasses?.includes(cls.id) ?? false;
@@ -615,10 +615,11 @@ export function TitleOverlay({
                     <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] font-bold uppercase tracking-wider">
                       <span className="text-neutral-300">Roster Mastery</span>
                       <span className="tabular-nums text-amber-300">
-                        {hud?.masteredClasses?.length ?? 0}/4
+                        {CLASS_MASTERY_ORDER.filter((cid) => hud?.masteredClasses?.includes(cid)).length}/
+                        {CLASS_MASTERY_ORDER.length}
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 gap-1">
+                    <div className="flex flex-col gap-1">
                       {CLASS_MASTERY_ORDER.map((cid) => {
                         const def = CLASS_MASTERY_DEFS[cid];
                         const active = hud?.masteredClasses?.includes(cid) ?? false;
@@ -630,7 +631,7 @@ export function TitleOverlay({
                                 ? `${def.name} Mastered · Active on ALL classes: ${def.bonusLabel}`
                                 : `Clear Lair 3 with ${def.name} to unlock ${def.bonusLabel} for ALL classes`
                             }
-                            className="flex items-center justify-between gap-1 rounded-none border px-1.5 py-1 font-mono text-[10.5px]"
+                            className="flex items-center justify-between gap-2 rounded-none border px-2 py-1 font-mono text-[11px]"
                             style={{
                               borderColor: active ? def.color : 'rgba(64,64,64,0.45)',
                               backgroundColor: active ? 'rgba(15, 23, 42, 0.85)' : '#06090f',

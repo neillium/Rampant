@@ -75,6 +75,12 @@ import {
   type CompilerBeamRender,
 } from './compilerFx';
 import { ArenaRenderer, type ArcAnomalyRenderState } from './arenaRenderer';
+import {
+  isPurgePreviewActive,
+  renderPurgeMinimapBorder,
+  renderPurgeStaticOverlay,
+  renderPurgeStaticVignette,
+} from './purgeStatic';
 import type { HubTargetTab } from './hubObjects';
 import {
   createHubState,
@@ -239,7 +245,19 @@ import {
   SectorRoom,
   unlockAllSectorDoors,
 } from './sectorMap';
-
+import {
+  buildBreakablePropsForRoom,
+  consumeBreakablePropsDevNotification,
+  getBreakablePropsDevRevision,
+  hitBreakablesCircle,
+  hitBreakablesSegment,
+  renderBreakableProps as drawBreakablePropsLayer,
+  ROOM_PROPS_CONFIG,
+  updateBreakableProps,
+  type BreakableBreakEvent,
+  type BreakableHitSource,
+  type BreakableRoomState,
+} from './breakableProps';
 
 interface Vec2 {
   x: number;
@@ -280,6 +298,7 @@ interface Enemy {
   chilledTimer?: number;
   hiveShatterCd?: number;
   crashFxTimer?: number;
+  phaseStunImmuneTimer?: number;
   spawnDelay?: number;
   spawnDelayMax?: number;
 }
@@ -312,6 +331,7 @@ interface Projectile {
   isCryoRound?: boolean;
   isCompilerBolt?: boolean;
   isMolten?: boolean;
+  isSlagRound?: boolean;
   isPiercingBolt?: boolean;
   splitOnHit?: boolean;
   hitIds: Set<number>;
@@ -390,6 +410,7 @@ interface Totem {
   healTimer: number;
   pulse: number; // 0..1 visual ring pulse
   spin: number;
+  resonanceCharge?: number; // 0..3 pips for Conduit Resonance Charge
 }
 
 interface SeekingArcBolt {
@@ -769,6 +790,9 @@ export class GameEngine {
   private lowGravDriftVy = 0;
   private vanguardWaveCd = 0;
   private wardensPulseCd = 0;
+  private brokenPropIds = new Set<string>();
+  private breakablePropsState: BreakableRoomState | null = null;
+  private lastBreakablePropsDevRev = -1;
   private kills = 0;
   private score = 0;
   private runTimeSec = 0;
@@ -844,6 +868,7 @@ export class GameEngine {
   private bossPromptFromRoomId: number | null = null;
   private bossPromptExitDir: Direction | null = null;
   private lastPurgeTierNotified = 0;
+  private bossPurgeBannerShown = false;
   private bossPurgeHazard: {
     cycleTimer: number;
     phase: 'cooldown' | 'telegraph' | 'pulse';
@@ -937,6 +962,7 @@ export class GameEngine {
   private glitchBlinkActive = false;
   private glitchBlinkHitIds = new Set<number>();
   private glitchChainLeakDepth = 0;
+  private glitchPhasePurgeDepth = 0;
   private glitchStealthTimer = 0;
   private readonly GLITCH_STEALTH_DURATION = 1.75;
   private glitchLastDecoyPos: { x: number; y: number } | null = null;
@@ -1074,6 +1100,8 @@ export class GameEngine {
   }
 
   private syncArenaVisuals(animate: boolean): void {
+    const curRoom = this.sectorMap ? this.sectorMap.rooms[this.sectorMap.currentRoomId] : null;
+    const lairIdx: 1 | 2 | 3 = this.sectorMap?.lairIndex ?? 1;
     this.arenaRenderer.syncRoom({
       viewW: this.arenaViewW,
       viewH: this.arenaViewH,
@@ -1084,9 +1112,118 @@ export class GameEngine {
       isBonusRoom: this.isBonusRoom,
       bonusDepth: this.bonusDepth,
       factionId: this.factionId,
-      lairIndex: this.sectorMap?.lairIndex ?? 1,
+      lairIndex: lairIdx,
       animate,
+      dressingContext: curRoom
+        ? {
+            seed: this.sectorMap?.sectorNumber ?? this.rngSeed,
+            lairIndex: lairIdx,
+            roomId: curRoom.id,
+            roomRole: curRoom.role,
+            doors: curRoom.doors,
+            props: curRoom.props,
+            obstacles: curRoom.obstacles,
+          }
+        : undefined,
     });
+    if (curRoom) {
+      this.breakablePropsState = buildBreakablePropsForRoom({
+        arena: this.arena,
+        artPx: this.arenaRenderer.getPixelSize(),
+        ctxData: {
+          seed: this.sectorMap?.sectorNumber ?? this.rngSeed,
+          lairIndex: lairIdx,
+          roomId: curRoom.id,
+          roomRole: curRoom.role,
+          doors: curRoom.doors,
+          props: curRoom.props,
+          obstacles: curRoom.obstacles,
+        },
+        isBonusRoom: this.isBonusRoom,
+        brokenPropIds: this.brokenPropIds,
+      });
+      this.lastBreakablePropsDevRev = getBreakablePropsDevRevision();
+    } else {
+      this.breakablePropsState = null;
+    }
+  }
+
+  private handleBreakableBreakEvents(events: BreakableBreakEvent[]): void {
+    if (events.length === 0) return;
+    const isDevReroll = (this.breakablePropsState?.rerollCount ?? 0) > 0;
+    let persistedChange = false;
+    for (const ev of events) {
+      if (!isDevReroll) {
+        this.brokenPropIds.add(ev.propId);
+        persistedChange = true;
+      }
+      sound.playHit(false);
+      if (ev.drop === 'hp') {
+        // Reuse exact Shard Cache HP pickup orb kind (single orb, same value: 9)
+        this.shardDrops.push({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: -85,
+          value: 9,
+          life: 16,
+          bob: 0,
+          kind: 'hp',
+        });
+        this.floatingTexts.push({
+          x: ev.x,
+          y: ev.y - 16,
+          vy: -36,
+          text: '+HP',
+          life: 0.72,
+          maxLife: 0.72,
+          color: '#4ade80',
+          scale: 0.82,
+        });
+      } else if (ev.drop === 'super') {
+        const superGain = Math.round(SUPER_CHARGE_NEEDED * ROOM_PROPS_CONFIG.superNudgePct);
+        this.addSuperCharge(superGain);
+        this.floatingTexts.push({
+          x: ev.x,
+          y: ev.y - 16,
+          vy: -36,
+          text: '+SUPER',
+          life: 0.72,
+          maxLife: 0.72,
+          color: '#38bdf8',
+          scale: 0.82,
+        });
+      }
+    }
+    if (persistedChange && this.phase === 'playing') {
+      this.persistRunSnapshot('playing');
+    }
+  }
+
+  private notifyBreakablesHit(
+    x: number,
+    y: number,
+    radius: number,
+    source: BreakableHitSource,
+    sourceRef?: object
+  ): void {
+    if (!this.breakablePropsState || this.phase !== 'playing') return;
+    const events = hitBreakablesCircle(this.breakablePropsState, x, y, radius, source, sourceRef);
+    if (events.length > 0) this.handleBreakableBreakEvents(events);
+  }
+
+  private notifyBreakablesSegment(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    radius: number,
+    source: BreakableHitSource,
+    sourceRef?: object
+  ): void {
+    if (!this.breakablePropsState || this.phase !== 'playing') return;
+    const events = hitBreakablesSegment(this.breakablePropsState, x0, y0, x1, y1, radius, source, sourceRef);
+    if (events.length > 0) this.handleBreakableBreakEvents(events);
   }
 
   public setInsets(topPx: number, bottomPx: number): void {
@@ -1677,6 +1814,70 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public salvageLootDraft(): void {
+    if (this.phase !== 'loot') return;
+    if (this.sectorLootSource !== 'crate' && this.sectorLootSource !== 'terminal') return;
+    const draftSource = this.sectorLootSource;
+    const salvageShards = 15;
+    this.shards += salvageShards;
+    this.trackContractProgress('collect_shards', salvageShards);
+
+    this.sectorLootSource = null;
+    this.isWindfallBonus = false;
+    this.lootRerollsLeft = 0;
+    this.savedLootOffers = [];
+    this.lootIsBoss = false;
+    this.isMouseDown = false;
+    this.activePointerId = null;
+    this.keys.clear();
+    this.gamepadWasInMenu = true;
+    this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.5);
+    this.powerSurgeZones = [];
+    if (this.arcAnomaly) {
+      if (this.arcAnomaly.phase === 'telegraph' || this.arcAnomaly.phase === 'surge') {
+        this.arcAnomaly.phase = 'cooldown';
+        this.arcAnomaly.duration = 2.25;
+        this.arcAnomaly.timer = 2.25;
+        this.arcAnomaly.trail = [];
+        this.arcAnomaly.dampened = false;
+      } else if (this.arcAnomaly.phase === 'idle' && this.arcAnomaly.timer < 1.1) {
+        this.arcAnomaly.timer = 1.1;
+      }
+    }
+
+    this.phase = 'playing';
+    this.lastTime = performance.now();
+    sound.playLootPick();
+    this.spawnBurst(this.player.x, this.player.y, '#34d399', 18, 175);
+    this.shockwaves.push({
+      x: this.player.x,
+      y: this.player.y,
+      radius: 10,
+      maxRadius: 96,
+      life: 0.36,
+      maxLife: 0.36,
+      color: '#34d399',
+      lineWidth: 2.2,
+    });
+    this.floatingTexts.push({
+      x: this.player.x,
+      y: this.player.y - 34,
+      vy: -38,
+      text: `+${salvageShards} SHARDS (SALVAGED)`,
+      life: 1.15,
+      maxLife: 1.15,
+      color: '#34d399',
+      scale: 0.96,
+    });
+    this.showBanner(
+      draftSource === 'terminal' ? 'TERMINAL SALVAGED' : 'CRATE SALVAGED',
+      `+${salvageShards} Shards secured · Pool preserved`,
+      1.9
+    );
+    this.persistRunSnapshot('playing');
+    this.emitHud();
+  }
+
   private awardShards(baseAmount: number): number {
     const factionMult = this.factionId === 'brokers' ? 0.15 : 0;
     const mult = 1 + factionMult + this.stats.shardBonus;
@@ -1759,6 +1960,8 @@ export class GameEngine {
     this.savedLootOffers = [];
     this.lootIsBoss = false;
     this.autoSaveAccum = 0;
+    this.brokenPropIds.clear();
+    this.breakablePropsState = null;
 
     this.factionId = this.meta.selectedFactionId;
     this.classId =
@@ -2004,6 +2207,7 @@ export class GameEngine {
       this.rng.setState(snap.rngState >>> 0);
     }
     this.autoSaveAccum = 0;
+    this.brokenPropIds = new Set(Array.isArray(snap.brokenPropIds) ? snap.brokenPropIds : []);
     this.gameMode = snap.gameMode ?? this.meta.gameMode ?? 'boss_lair';
     this.isBonusRoom = Boolean(snap.isBonusRoom);
     this.bonusDepth = Math.max(0, snap.bonusDepth ?? 0);
@@ -2085,14 +2289,12 @@ export class GameEngine {
         ? snap.factionId
         : this.meta.selectedFactionId;
     this.classId =
-      snap.classId === 'firewall' || snap.classId === 'glitch' || snap.classId === 'compiler' || snap.classId === 'conduit'
+      snap.classId === 'firewall' || snap.classId === 'glitch' || snap.classId === 'conduit'
         ? snap.classId
         : this.meta.selectedClassId === 'firewall'
         ? 'firewall'
         : this.meta.selectedClassId === 'glitch'
         ? 'glitch'
-        : this.meta.selectedClassId === 'compiler'
-        ? 'compiler'
         : 'conduit';
     this.kineticStacks = 0;
     this.kineticDecayTimer = 0;
@@ -2774,6 +2976,7 @@ export class GameEngine {
     this.glitchBlinkActive = false;
     this.glitchBlinkHitIds.clear();
     this.glitchChainLeakDepth = 0;
+    this.glitchPhasePurgeDepth = 0;
     this.glitchStealthTimer = 0;
     this.glitchLastDecoyPos = null;
     this.slagMoltenShotsLeft = 0;
@@ -2904,6 +3107,7 @@ export class GameEngine {
   }
 
   private spawnBoss(roomNum: number): Boss {
+    this.bossPurgeBannerShown = false;
     const actNum = getActForRoom(roomNum);
     const kind = getBossKindForAct(actNum);
     const name = getBossDisplayName(kind);
@@ -4061,6 +4265,7 @@ export class GameEngine {
       healTimer: 1.0,
       pulse: 1,
       spin: 0,
+      resonanceCharge: 0,
     });
 
     const wasFull = this.totemAvailableCharges === this.stats.totemCharges;
@@ -4449,6 +4654,10 @@ export class GameEngine {
       this.heroFacingDir = dx >= 0 ? 1 : -1;
     }
 
+    if (this.classId === 'conduit') {
+      this.triggerConduitResonanceDashRelease();
+    }
+
     this.spawnDashAfterimage();
     this.shockwaves.push({
       x: this.player.x,
@@ -4530,6 +4739,7 @@ export class GameEngine {
 
     this.triggerHeroCast('super', 0.72);
     this.executeSuperStorm(1);
+    this.triggerConduitResonanceSuperRelease();
 
     if (this.stats.superHeal > 0) {
       this.healPlayer(this.stats.superHeal);
@@ -4605,6 +4815,12 @@ export class GameEngine {
       color: '#38bdf8',
       lineWidth: 3.5,
     });
+    this.notifyBreakablesHit(
+      this.player.x,
+      this.player.y,
+      Math.max(this.arena.w, this.arena.h) * 0.9,
+      'ability'
+    );
 
     // Clear enemy projectiles caught in the storm
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
@@ -4681,6 +4897,190 @@ export class GameEngine {
       }
       this.spawnBurst(this.boss.x, this.boss.y, '#22d3ee', 20, 240);
       this.damageBoss(bossDmg, false, false, true);
+    }
+  }
+
+  private triggerConduitResonanceDashRelease(): void {
+    const rad = this.stats.totemRadius;
+    for (const t of this.totems) {
+      const pips = Math.floor(t.resonanceCharge ?? 0);
+      if (pips < 1) continue;
+      if (Math.hypot(this.player.x - t.x, this.player.y - t.y) > rad) continue;
+
+      t.resonanceCharge = 0;
+      t.pulse = 1;
+      const pulseRadius = rad * (0.95 + pips * 0.12);
+      const pulseDmg = Math.max(8, this.stats.totemDamage * (0.55 + pips * 0.35));
+      const knockImpulse = 220 + pips * 95;
+      const slowDur = 1.4 + pips * 0.45;
+
+      this.shockwaves.push({
+        x: t.x,
+        y: t.y,
+        radius: 14,
+        maxRadius: pulseRadius,
+        life: 0.32,
+        maxLife: 0.32,
+        color: pips >= 3 ? '#fde68a' : '#38bdf8',
+        lineWidth: 2.8,
+      });
+      this.shockwaves.push({
+        x: t.x,
+        y: t.y,
+        radius: 8,
+        maxRadius: pulseRadius * 0.72,
+        life: 0.24,
+        maxLife: 0.24,
+        color: '#22d3ee',
+        lineWidth: 2.2,
+      });
+      this.spawnBurst(t.x, t.y - 8, pips >= 3 ? '#fde68a' : '#38bdf8', 10 + pips * 3, 185);
+      this.floatingTexts.push({
+        x: t.x,
+        y: t.y - 30,
+        vy: -38,
+        text: `ARC PULSE x${pips}`,
+        life: 0.85,
+        maxLife: 0.85,
+        color: pips >= 3 ? '#fde68a' : '#7dd3fc',
+        scale: 0.92,
+      });
+      this.shakeIntensity = Math.max(this.shakeIntensity, 3.2 + pips * 1.1);
+      this.notifyBreakablesHit(t.x, t.y, pulseRadius, 'ability');
+
+      for (const e of [...this.enemies]) {
+        if (e.hp <= 0) continue;
+        const dx = e.x - t.x;
+        const dy = e.y - t.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= pulseRadius + e.radius) {
+          const nx = dist > 0.01 ? dx / dist : 1;
+          const ny = dist > 0.01 ? dy / dist : 0;
+          e.vx += nx * knockImpulse;
+          e.vy += ny * knockImpulse;
+          e.slowFxTimer = Math.max(e.slowFxTimer ?? 0, slowDur);
+          this.bolts.push({
+            points: this.buildLightningPath(t.x, t.y - 8, e.x, e.y, 4, 14),
+            life: 0.18,
+            maxLife: 0.18,
+            color: '#38bdf8',
+            coreColor: '#e0f2fe',
+            width: 2.1,
+          });
+          this.damageEnemy(e, pulseDmg, false, true, false);
+        }
+      }
+      if (this.boss && this.boss.hp > 0) {
+        const bDist = Math.hypot(this.boss.x - t.x, this.boss.y - t.y);
+        if (bDist <= pulseRadius + this.boss.radius) {
+          this.damageBoss(pulseDmg, false, true, false);
+        }
+      }
+    }
+  }
+
+  private triggerConduitResonanceSuperRelease(): void {
+    let totalPips = 0;
+    const rad = this.stats.totemRadius * 1.15;
+
+    for (const t of this.totems) {
+      const pips = Math.floor(t.resonanceCharge ?? 0);
+      if (pips < 1) continue;
+      t.resonanceCharge = 0;
+      t.pulse = 1;
+      totalPips += pips;
+
+      const strikeDmg = Math.max(18, this.stats.superDamage * (0.28 + pips * 0.16));
+
+      // Dual shockwaves & overhead crackling double-strike across the pylon ring
+      for (let s = 0; s < 2; s++) {
+        this.shockwaves.push({
+          x: t.x,
+          y: t.y,
+          radius: 10 + s * 10,
+          maxRadius: rad * (s === 0 ? 1.0 : 1.18),
+          life: 0.3 + s * 0.12,
+          maxLife: 0.3 + s * 0.12,
+          color: s === 0 ? '#fde68a' : '#38bdf8',
+          lineWidth: s === 0 ? 3.4 : 2.8,
+        });
+      }
+      this.spawnBurst(t.x, t.y - 10, '#fde68a', 14 + pips * 4, 225);
+      this.notifyBreakablesHit(t.x, t.y, rad, 'ability');
+
+      for (const e of [...this.enemies]) {
+        if (e.hp <= 0) continue;
+        if (Math.hypot(e.x - t.x, e.y - t.y) <= rad + e.radius) {
+          for (let strike = 0; strike < 2; strike++) {
+            if (e.hp <= 0) break;
+            this.bolts.push({
+              points: this.buildLightningPath(
+                t.x + (strike === 0 ? -6 : 6),
+                t.y - 14,
+                e.x,
+                e.y,
+                5,
+                18
+              ),
+              life: 0.24 + strike * 0.08,
+              maxLife: 0.24 + strike * 0.08,
+              color: strike === 0 ? '#fde68a' : '#38bdf8',
+              coreColor: '#ffffff',
+              width: 3.0,
+            });
+            this.damageEnemy(e, strikeDmg, strike === 1, false, true);
+          }
+        }
+      }
+
+      if (
+        this.boss &&
+        this.boss.hp > 0 &&
+        this.boss.invulnTimer <= 0 &&
+        this.superBossCapRemaining > 0 &&
+        Math.hypot(this.boss.x - t.x, this.boss.y - t.y) <= rad + this.boss.radius
+      ) {
+        const doubleBossDmg = Math.min(strikeDmg * 2, this.superBossCapRemaining);
+        this.superBossCapRemaining = Math.max(0, this.superBossCapRemaining - doubleBossDmg);
+        for (let strike = 0; strike < 2; strike++) {
+          this.bolts.push({
+            points: this.buildLightningPath(
+              t.x + (strike === 0 ? -8 : 8),
+              t.y - 14,
+              this.boss.x,
+              this.boss.y,
+              6,
+              22
+            ),
+            life: 0.28 + strike * 0.08,
+            maxLife: 0.28 + strike * 0.08,
+            color: strike === 0 ? '#fde68a' : '#38bdf8',
+            coreColor: '#ffffff',
+            width: 3.4,
+          });
+        }
+        this.damageBoss(doubleBossDmg, true, false, true);
+      }
+    }
+
+    if (totalPips > 0) {
+      const bonusHeal = Math.max(
+        6,
+        Math.round(this.stats.totemHeal * (0.85 + Math.min(totalPips, 6) * 0.4))
+      );
+      this.healPlayer(bonusHeal, 'totem');
+      sound.playTotemHeal();
+      this.shakeIntensity = Math.max(this.shakeIntensity, 10 + Math.min(6, totalPips * 1.5));
+      this.floatingTexts.push({
+        x: this.player.x,
+        y: this.player.y - 44,
+        vy: -42,
+        text: `RESONANCE OVERLOAD x${totalPips}`,
+        life: 1.15,
+        maxLife: 1.15,
+        color: '#fde68a',
+        scale: 1.0,
+      });
     }
   }
 
@@ -5486,6 +5886,7 @@ export class GameEngine {
         sectorRoomEnemies: serializedRoomEnemies,
         sectorRoomShards: serializedRoomShards,
         shardDrops: serializedShardDrops,
+        brokenPropIds: this.brokenPropIds.size > 0 ? Array.from(this.brokenPropIds) : undefined,
         activeAnomaly:
           this.sectorMap && this.sectorMap.rooms[this.sectorMap.currentRoomId]?.role === 'boss'
             ? null
@@ -5751,9 +6152,19 @@ export class GameEngine {
 
     if (this.dashTimer > 0) {
       const stepDt = Math.min(dt, this.dashTimer);
+      const dashStartX = this.player.x;
+      const dashStartY = this.player.y;
       this.player.x += this.dashVx * stepDt;
       this.player.y += this.dashVy * stepDt;
       this.clampPlayer();
+      this.notifyBreakablesSegment(
+        dashStartX,
+        dashStartY,
+        this.player.x,
+        this.player.y,
+        this.player.radius + 8,
+        'dash'
+      );
       this.idleTime = 0;
       this.dashTimer = Math.max(0, this.dashTimer - dt);
       this.player.invulnTimer = Math.max(this.player.invulnTimer, this.dashTimer + 0.03);
@@ -5942,6 +6353,44 @@ export class GameEngine {
     this.updateEffects(dt);
     this.glitchFx.update(dt);
     this.compilerFx.update(dt);
+    if (import.meta.env.DEV) {
+      const devRev = getBreakablePropsDevRevision();
+      if (devRev !== this.lastBreakablePropsDevRev) {
+        this.lastBreakablePropsDevRev = devRev;
+        const curRoom = this.sectorMap ? this.sectorMap.rooms[this.sectorMap.currentRoomId] : null;
+        if (curRoom) {
+          this.breakablePropsState = buildBreakablePropsForRoom({
+            arena: this.arena,
+            artPx: this.arenaRenderer.getPixelSize(),
+            ctxData: {
+              seed: this.sectorMap?.sectorNumber ?? this.rngSeed,
+              lairIndex: this.sectorMap?.lairIndex ?? 1,
+              roomId: curRoom.id,
+              roomRole: curRoom.role,
+              doors: curRoom.doors,
+              props: curRoom.props,
+              obstacles: curRoom.obstacles,
+            },
+            isBonusRoom: this.isBonusRoom,
+            brokenPropIds: this.brokenPropIds,
+          });
+        }
+      }
+      const devMsg = consumeBreakablePropsDevNotification();
+      if (devMsg) {
+        this.floatingTexts.push({
+          x: this.player.x,
+          y: this.player.y - 34,
+          vy: -28,
+          text: devMsg,
+          life: 1.0,
+          maxLife: 1.0,
+          color: '#E8BE63',
+          scale: 0.78,
+        });
+      }
+    }
+    updateBreakableProps(this.breakablePropsState, dt, this.arenaRenderer.getReducedMotion());
 
     // Emit HUD at ~20Hz to keep React ultra-smooth
     this.hudEmitAccum += dt;
@@ -6130,6 +6579,7 @@ export class GameEngine {
               : null;
 
           if (hitTarget) {
+            this.notifyBreakablesSegment(this.player.x, this.player.y, hitTarget.x, hitTarget.y, 8, 'bullet');
             if (hitTarget.isBoss) {
               this.damageBoss(tickDmg, isCrit, false, false);
             } else if (hitTarget.enemy) {
@@ -6673,7 +7123,21 @@ export class GameEngine {
       this.showBanner('Boss Enraged', 'Attack speed +30%', 1.8);
     }
 
+    // Keep Sector Purge countdown ticking during active Boss fights (paused on doorway prompt)
+    this.tickSectorPurgeCountdown(dt);
+
     if (this.isBossPurgeOverclocked()) {
+      if (!this.bossPurgeBannerShown) {
+        this.bossPurgeBannerShown = true;
+        this.resetBossPurgeHazard();
+        sound.playBossSummon();
+        this.shakeIntensity = Math.max(this.shakeIntensity, 8);
+        this.showBanner(
+          'PURGE OVERCLOCK',
+          `${boss.name} · +18% speed & perimeter hazard`,
+          2.8
+        );
+      }
       this.updateBossPurgeHazard(dt);
     }
 
@@ -8196,13 +8660,38 @@ export class GameEngine {
         continue;
       }
 
+      const lifeRatio = Math.max(0, t.life / Math.max(0.01, t.maxLife));
+      const distToPlayer = Math.hypot(this.player.x - t.x, this.player.y - t.y);
+      const conduitInsideRing =
+        this.classId === 'conduit' && distToPlayer <= this.stats.totemRadius;
+
+      // Build Conduit Resonance Charge (0 -> 3 pips) while holding the line inside the ring
+      if (conduitInsideRing) {
+        const prevPips = Math.floor(t.resonanceCharge ?? 0);
+        t.resonanceCharge = Math.min(3, (t.resonanceCharge ?? 0) + dt * 0.35);
+        const nextPips = Math.floor(t.resonanceCharge);
+        if (nextPips > prevPips) {
+          this.spawnBurst(t.x, t.y - 10, nextPips >= 3 ? '#fde68a' : '#38bdf8', 7, 115);
+        }
+      }
+
       // Zap nearby enemies
       t.tickTimer -= dt;
       if (t.tickTimer <= 0) {
         t.tickTimer = 1 / this.stats.totemTickRate;
         t.pulse = 1;
 
+        if (conduitInsideRing) {
+          const prevPips = Math.floor(t.resonanceCharge ?? 0);
+          t.resonanceCharge = Math.min(3, (t.resonanceCharge ?? 0) + 0.35);
+          const nextPips = Math.floor(t.resonanceCharge);
+          if (nextPips > prevPips) {
+            this.spawnBurst(t.x, t.y - 10, nextPips >= 3 ? '#fde68a' : '#38bdf8', 7, 115);
+          }
+        }
+
         const rSq = this.stats.totemRadius * this.stats.totemRadius;
+        this.notifyBreakablesHit(t.x, t.y, this.stats.totemRadius, 'ability');
         const nearby = this.enemies
           .filter((e) => e.hp > 0 && (e.x - t.x) ** 2 + (e.y - t.y) ** 2 <= rSq)
           .slice(0, 3);
@@ -8252,15 +8741,16 @@ export class GameEngine {
         }
       }
 
-      // Heal player when near sanctuary tether
+      // Heal player when near sanctuary tether (periodic pulses decay with remaining totem life)
       t.healTimer -= dt;
       if (t.healTimer <= 0) {
         t.healTimer = 1.0;
-        const dist = Math.hypot(this.player.x - t.x, this.player.y - t.y);
-        if (dist <= this.stats.totemRadius * 1.18 && this.player.hp < this.stats.maxHp) {
-          this.healPlayer(this.stats.totemHeal, 'totem');
+        if (distToPlayer <= this.stats.totemRadius * 1.18 && this.player.hp < this.stats.maxHp) {
+          const decayMult = Math.max(0.2, lifeRatio);
+          const decayedHeal = Math.max(1, Math.round(this.stats.totemHeal * decayMult));
+          this.healPlayer(decayedHeal, 'totem');
           sound.playTotemHeal();
-          this.spawnBurst(this.player.x, this.player.y, '#fde68a', 6, 80);
+          this.spawnBurst(this.player.x, this.player.y, '#fde68a', Math.max(3, Math.round(6 * decayMult)), 80);
         }
       }
     }
@@ -8317,6 +8807,7 @@ export class GameEngine {
         });
         this.spawnBurst(bolt.targetX, bolt.targetY, '#38bdf8', 12, 175);
         this.spawnBurst(bolt.targetX, bolt.targetY, '#bae6fd', 8, 140);
+        this.notifyBreakablesHit(bolt.targetX, bolt.targetY, bolt.spikeRadius, 'ability');
         sound.playHit(false);
         this.spawnStormSpikePatch(
           bolt.targetX,
@@ -8486,6 +8977,9 @@ export class GameEngine {
       }
       if (e.crashFxTimer && e.crashFxTimer > 0) {
         e.crashFxTimer = Math.max(0, e.crashFxTimer - dt);
+      }
+      if (e.phaseStunImmuneTimer && e.phaseStunImmuneTimer > 0) {
+        e.phaseStunImmuneTimer = Math.max(0, e.phaseStunImmuneTimer - dt);
       }
       e.angle += dt * (e.kind === 'mite' ? 2.4 : e.kind === 'wisp' ? -1.4 : 0.7);
 
@@ -8827,7 +9321,9 @@ export class GameEngine {
           }
         }
       } else {
-        // Amplified Aperture: friendly shots passing through an Aegis Barricade gain +15% speed & +10% dmg
+        this.notifyBreakablesHit(p.x, p.y, p.radius + 4, 'bullet', p);
+        // Amplified Aperture: friendly shots passing through an Aegis Barricade gain +15% speed & +10% dmg.
+        // Firewall Baseline Loop (Kinetic Fuel): spend 1 Kinetic stack to upgrade into a heavier amber-gold Slag Round.
         if (!p.amplified && !p.isSpall && this.barricades.length > 0) {
           for (const b of this.barricades) {
             if (this.isPointOnBarricadeArc(p.x, p.y, b, 10)) {
@@ -8835,8 +9331,20 @@ export class GameEngine {
               p.vx *= 1.15;
               p.vy *= 1.15;
               p.damage *= 1.1 + this.stats.apertureDamageBonus;
-              p.color = '#fde68a';
-              this.spawnBurst(p.x, p.y, '#fde68a', 3, 75);
+              if (this.classId === 'firewall' && this.kineticStacks > 0) {
+                this.kineticStacks = Math.max(0, this.kineticStacks - 1);
+                p.isSlagRound = true;
+                p.pierceLeft += 1;
+                p.isPiercingBolt = true;
+                p.radius += 1.25;
+                p.color = '#C9A24A';
+                this.spawnBurst(p.x, p.y, '#C9A24A', 5, 110);
+                this.spawnBurst(p.x, p.y, '#ECE6D4', 3, 85);
+                this.emitHud();
+              } else {
+                p.color = '#fde68a';
+                this.spawnBurst(p.x, p.y, '#fde68a', 3, 75);
+              }
               break;
             }
           }
@@ -8918,11 +9426,26 @@ export class GameEngine {
             const dist = Math.hypot(p.x - e.x, p.y - e.y);
             if (dist < p.radius + e.radius + 3) {
               p.hitIds.add(e.id);
-              this.damageEnemy(e, p.damage, p.isCrit, false, false);
+              this.damageEnemy(e, p.damage, p.isCrit, false, false, Boolean(p.isMolten && !p.isSpall));
+
+              if (p.isSlagRound && e.hp > 0) {
+                const spd = Math.hypot(p.vx, p.vy) || 1;
+                const kb = (e.kind === 'brute' ? 12 : 24) * this.getKnockbackScale();
+                e.x = Math.max(
+                  this.arena.x + e.radius,
+                  Math.min(this.arena.x + this.arena.w - e.radius, e.x + (p.vx / spd) * kb)
+                );
+                e.y = Math.max(
+                  this.arena.y + e.radius,
+                  Math.min(this.arena.y + this.arena.h - e.radius, e.y + (p.vy / spd) * kb)
+                );
+                this.spawnBurst(e.x, e.y, '#C9A24A', 4, 105);
+              }
 
               if (p.isMolten) {
                 e.burnFxTimer = Math.max(e.burnFxTimer ?? 0, 2.0);
-                this.spawnBurst(e.x, e.y, '#fbbf24', 5, 130);
+                this.spawnBurst(e.x, e.y, '#C9A24A', 4, 130);
+                this.spawnBurst(e.x, e.y, '#ECE6D4', 2, 95);
               }
               if (p.isCryoRound || p.isCompilerBolt) {
                 e.slowFxTimer = Math.max(e.slowFxTimer ?? 0, 1.4);
@@ -9200,7 +9723,8 @@ export class GameEngine {
     amount: number,
     isCrit: boolean,
     fromEffect: boolean,
-    fromSuper: boolean
+    fromSuper: boolean,
+    fromMolten = false
   ): void {
     if (enemy.hp <= 0 || (enemy.spawnDelay ?? 0) > 0) return;
 
@@ -9352,27 +9876,38 @@ export class GameEngine {
         );
       }
 
-      // Firewall Shatter Spall: kills spray 3 tungsten shrapnel shards in a 60° forward cone
+      // Firewall Shatter Spall: kills spray 3 shrapnel shards in a 60° forward cone.
+      // Slag & Shrapnel upgrade: killing a Fractured enemy with a molten round sprays molten amber shrapnel.
       if (this.classId === 'firewall' && !fromSuper) {
         const coneAng = Math.atan2(enemy.y - this.player.y, enemy.x - this.player.x);
-        const spallDmg = Math.max(4, this.stats.damage * 0.55);
+        const isMoltenSpall = fromMolten && (enemy.fracturedTimer ?? 0) > 0;
+        const spallDmg = Math.max(
+          isMoltenSpall ? 7 : 4,
+          this.stats.damage * (isMoltenSpall ? 0.85 : 0.55)
+        );
+        if (isMoltenSpall) {
+          sound.playSynergyProc('slag-and-shrapnel');
+          this.spawnBurst(enemy.x, enemy.y, '#C9A24A', 10, 175);
+          this.spawnBurst(enemy.x, enemy.y, '#ECE6D4', 5, 135);
+        }
         for (let s = -1; s <= 1; s++) {
           const sa = coneAng + s * 0.52;
           this.projectiles.push({
             x: enemy.x,
             y: enemy.y,
-            vx: Math.cos(sa) * 440,
-            vy: Math.sin(sa) * 440,
-            radius: 3.5,
+            vx: Math.cos(sa) * (isMoltenSpall ? 480 : 440),
+            vy: Math.sin(sa) * (isMoltenSpall ? 480 : 440),
+            radius: isMoltenSpall ? 4.5 : 3.5,
             damage: spallDmg,
             isEnemy: false,
-            isCrit: false,
+            isCrit: isMoltenSpall,
             pierceLeft: 0,
             chainCount: 0,
             isSpall: true,
+            isMolten: isMoltenSpall,
             hitIds: new Set([enemy.id]),
-            life: 0.24,
-            color: '#FDE68A',
+            life: isMoltenSpall ? 0.3 : 0.24,
+            color: isMoltenSpall ? '#C9A24A' : '#FDE68A',
           });
         }
       }
@@ -10192,14 +10727,66 @@ export class GameEngine {
     // Procedural pixel-art machine sector arena (pre-rendered offscreen, nearest-neighbor)
     this.arenaRenderer.render(ctx, this.worldTime);
 
-    // Apply decaying screen shake
+    // Compute decaying screen shake once so floor/props and entities share identical offset
+    let shakeX = 0;
+    let shakeY = 0;
     if (this.shakeIntensity > 0.2) {
-      const sx = (Math.random() - 0.5) * 2 * this.shakeIntensity;
-      const sy = (Math.random() - 0.5) * 2 * this.shakeIntensity;
-      ctx.translate(sx, sy);
+      shakeX = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+      shakeY = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+      ctx.translate(shakeX, shakeY);
     }
 
-    // Clip gameplay inside arena (with slight overflow margin for entry sparks)
+    // Clip arena pass for doors, interactable props & wall obstacles (drawn beneath Purge static vignette)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(this.arena.x - 10, this.arena.y - 36, this.arena.w + 20, this.arena.h + 56);
+    ctx.clip();
+
+    if (this.sectorMap) {
+      const curRoom = this.sectorMap.rooms[this.sectorMap.currentRoomId];
+      // Ambient dressing emitters strictly between static floor/decals and props/obstacles/purge/sprites
+      this.arenaRenderer.renderDressingEmitters(ctx, this.worldTime);
+      // Breakable scrap props and their debris strictly above emitters and below existing props/obstacles/purge/sprites
+      drawBreakablePropsLayer(
+        ctx,
+        this.breakablePropsState,
+        this.worldTime,
+        this.arenaRenderer.getActiveDressingPalette(),
+        this.arenaRenderer.getReducedMotion()
+      );
+      this.renderSectorDoors(ctx);
+      this.renderSectorProps(ctx);
+      this.arenaRenderer.renderObstacles(ctx, this.arena, curRoom.obstacles);
+    }
+
+    ctx.restore(); // end floor/props clip
+    ctx.restore(); // end camera transform -> viewport space for full-viewport static vignette
+
+    // Purely cosmetic creeping Purge static vignette (full viewport, beneath entities & ability FX)
+    if (this.sectorMap && this.phase === 'playing') {
+      renderPurgeStaticVignette(ctx, {
+        purgeActive: this.sectorMap.purgeActive,
+        purgeTimeLeft: this.sectorMap.purgeTimeLeft,
+        purgeTier: this.sectorMap.purgeActive
+          ? this.getPurgeEscalationParams(this.sectorMap.purgeElapsedSec ?? 0).tier
+          : 0,
+        worldTime: this.worldTime,
+        viewW: this.viewW,
+        viewH: this.viewH,
+        viewArenaY: this.viewArena.y,
+        dpr: this.dpr,
+        roomId: this.sectorMap.currentRoomId,
+      });
+    }
+
+    // Re-apply camera offset, screen shake & arena clip for entities, projectiles, and ability effects
+    ctx.save();
+    if (this.sectorMap) {
+      ctx.translate(-Math.round(this.camX), -Math.round(this.camY));
+    }
+    if (shakeX !== 0 || shakeY !== 0) {
+      ctx.translate(shakeX, shakeY);
+    }
     ctx.save();
     ctx.beginPath();
     ctx.rect(this.arena.x - 10, this.arena.y - 36, this.arena.w + 20, this.arena.h + 56);
@@ -10237,15 +10824,11 @@ export class GameEngine {
     // Salvage Beacon node
     this.renderSalvageBeacon(ctx);
 
-    // Sector 1 2x2 connected doorways, interactable props & cover obstacles
+    // Active sector anomaly FX (drawn over static vignette so gameplay hazards stay crisp)
     if (this.sectorMap) {
-      const curRoom = this.sectorMap.rooms[this.sectorMap.currentRoomId];
       this.arenaRenderer.renderCoolantLeakPuddles(ctx, this.coolantPuddles, this.worldTime);
       this.arenaRenderer.renderPowerSurgeZones(ctx, this.powerSurgeZones, this.worldTime);
       this.arenaRenderer.renderArcAnomaly(ctx, this.arcAnomaly, this.worldTime);
-      this.renderSectorDoors(ctx);
-      this.renderSectorProps(ctx);
-      this.arenaRenderer.renderObstacles(ctx, this.arena, curRoom.obstacles);
     }
 
     // Subtle low-opacity weapon range indicator centered on player
@@ -10444,9 +11027,12 @@ export class GameEngine {
     };
 
     for (const t of this.totems) {
-      const lifeRatio = Math.max(0, t.life / t.maxLife);
+      const lifeRatio = Math.max(0, t.life / Math.max(0.01, t.maxLife));
       const age = Math.max(0, t.maxLife - t.life);
       const rad = this.stats.totemRadius;
+      const resCharge = Math.max(0, Math.min(3, t.resonanceCharge ?? 0));
+      const resRatio = resCharge / 3;
+      const resPips = Math.floor(resCharge);
 
       // Grounded drop-in squash/settle + fast sprouting wire-root reveal (0..0.38s)
       const sprout = Math.min(1, age / 0.38);
@@ -10458,7 +11044,7 @@ export class GameEngine {
 
       ctx.save();
       // Subtle sanctuary pixel field fill (flat inner halo + pixel-stepped border)
-      ctx.fillStyle = `rgba(${theme.ringRgba}, ${(0.055 + t.pulse * 0.03).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${theme.ringRgba}, ${(0.055 + t.pulse * 0.03 + resRatio * 0.03).toFixed(3)})`;
       const tile = 8;
       const rad2 = rad * rad;
       const startY = Math.floor((t.y - rad) / tile) * tile;
@@ -10473,11 +11059,11 @@ export class GameEngine {
         if (rw > 0) ctx.fillRect(rx, gy, rw, tile);
       }
 
-      // Crisp pixel-stepped dashed outer range ring
-      ctx.fillStyle = `rgba(${theme.ringRgba}, ${(0.24 + t.pulse * 0.14).toFixed(3)})`;
+      // Crisp pixel-stepped dashed outer range ring (brightens subtly with Resonance Charge)
+      ctx.fillStyle = `rgba(${theme.ringRgba}, ${(0.24 + t.pulse * 0.14 + resRatio * 0.18).toFixed(3)})`;
       drawPixelArcDots(ctx, t.x, t.y, rad, 0, Math.PI * 2, 12, 2);
 
-      // Twin-strand stepped pixel healing tether when player is inside sanctuary
+      // Twin-strand stepped pixel healing tether when player is inside sanctuary (opacity scales with lifeRatio)
       const distToPlayer = Math.hypot(this.player.x - t.x, this.player.y - t.y);
       if (distToPlayer <= rad * 1.18 && this.player.hp < this.stats.maxHp) {
         const dx = this.player.x - t.x;
@@ -10488,9 +11074,10 @@ export class GameEngine {
         const wave = Math.sin(this.worldTime * 8) * 5;
         const midX = (t.x + this.player.x) * 0.5;
         const midY = (t.y + this.player.y) * 0.5;
+        const tetherAlphaScale = Math.max(0.18, lifeRatio);
 
         ctx.fillStyle = theme.tether;
-        ctx.globalAlpha = 0.52;
+        ctx.globalAlpha = 0.56 * tetherAlphaScale;
         drawPixelQuadCurve(
           ctx,
           t.x,
@@ -10506,7 +11093,7 @@ export class GameEngine {
         );
 
         ctx.fillStyle = theme.spark;
-        ctx.globalAlpha = 0.45;
+        ctx.globalAlpha = 0.48 * tetherAlphaScale;
         drawPixelQuadCurve(
           ctx,
           t.x,
@@ -10549,6 +11136,29 @@ export class GameEngine {
         4.5,
         2
       );
+
+      // Conduit Resonance Charge pips (0..3) around the pylon base
+      if (this.classId === 'conduit' || resCharge > 0.05) {
+        const pipStartX = Math.round(t.x) - 10;
+        const pipY = Math.round(t.y + 18);
+        for (let p = 0; p < 3; p++) {
+          const px = pipStartX + p * 8;
+          ctx.fillStyle = '#0b1020';
+          ctx.fillRect(px - 1, pipY - 1, 6, 6);
+          if (p < resPips) {
+            ctx.fillStyle = resPips >= 3 ? '#fde68a' : '#38bdf8';
+            ctx.fillRect(px, pipY, 4, 4);
+            ctx.fillStyle = '#e0f2fe';
+            ctx.fillRect(px, pipY, 2, 2);
+          } else if (p === resPips && resCharge > p + 0.08) {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.42)';
+            ctx.fillRect(px, pipY, 4, 4);
+          } else {
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(px, pipY, 4, 4);
+          }
+        }
+      }
 
       // Deterministic pixel-stepped floor-root wires sprouting outward on drop
       const rootCount = 7;
@@ -13019,6 +13629,7 @@ export class GameEngine {
       lineWidth: 2.8,
     });
     this.spawnBurst(bx, by, '#fb923c', 14, 150);
+    this.notifyBreakablesHit(bx, by, 56, 'ability');
     this.shakeIntensity = Math.max(this.shakeIntensity, 4.5);
     this.emitHud();
     return true;
@@ -13103,6 +13714,7 @@ export class GameEngine {
     }
 
     this.spawnFirewallSlamFx(this.player.x, this.player.y, slamRadius, 'ram', consumed > 0);
+    this.notifyBreakablesHit(this.player.x, this.player.y, slamRadius, 'ability');
     this.spawnBurst(this.player.x, this.player.y, consumed > 0 ? '#E0B64A' : '#fde68a', 16, 210);
     this.shockwaves.push({
       x: this.player.x,
@@ -13127,9 +13739,7 @@ export class GameEngine {
         e.x = Math.max(this.arena.x + e.radius, Math.min(this.arena.x + this.arena.w - e.radius, e.x + nx * push));
         e.y = Math.max(this.arena.y + e.radius, Math.min(this.arena.y + this.arena.h - e.radius, e.y + ny * push));
         e.stunTimer = Math.max(e.stunTimer, e.kind === 'brute' ? 0.85 : 1.2);
-        if (e.kind === 'brute') {
-          e.fracturedTimer = Math.max(e.fracturedTimer ?? 0, 4.0);
-        }
+        e.fracturedTimer = Math.max(e.fracturedTimer ?? 0, 4.0);
         this.damageEnemy(e, slamDmg, consumed >= 3, true, false);
       }
     }
@@ -13163,6 +13773,7 @@ export class GameEngine {
 
     const pulseR = 190;
     this.spawnFirewallSlamFx(this.player.x, this.player.y, pulseR, 'meteor', true);
+    this.notifyBreakablesHit(this.player.x, this.player.y, pulseR, 'ability');
 
     // Clear enemy projectiles in radial pulse & convert into Kinetic Capacitance stacks
     let cleared = 0;
@@ -13349,6 +13960,7 @@ export class GameEngine {
             e.x = Math.max(this.arena.x + e.radius, Math.min(this.arena.x + this.arena.w - e.radius, e.x + this.breachRamDirX * 26));
             e.y = Math.max(this.arena.y + e.radius, Math.min(this.arena.y + this.arena.h - e.radius, e.y + this.breachRamDirY * 26));
             e.stunTimer = Math.max(e.stunTimer, 0.5);
+            e.fracturedTimer = Math.max(e.fracturedTimer ?? 0, 4.0);
           }
         }
       }
@@ -13528,6 +14140,7 @@ export class GameEngine {
     sound.playTotemDeploy();
     this.shakeIntensity = Math.max(this.shakeIntensity, 6.5);
     this.glitchFx.addDecoyBurst(mine.x, mine.y, blastRadius);
+    this.notifyBreakablesHit(mine.x, mine.y, blastRadius, 'ability');
 
     for (const e of [...this.enemies]) {
       if (e.hp <= 0) continue;
@@ -13558,19 +14171,29 @@ export class GameEngine {
       this.glitchLastDecoyPos = null;
     }
 
-    // Active Echo Blink-Strike dashes slice through enemies with Slow + Bleed
+    // Active Echo Blink-Strike dashes slice through enemies with Slow + Bleed + Phase Purge cleanup
     if (this.dashTimer > 0 && this.glitchBlinkActive) {
       const dashAng = Math.atan2(this.dashVy, this.dashVx);
-      const slashDmg = Math.max(18, this.stats.damage * 1.45);
+      const baseSlashDmg = Math.max(24, this.stats.damage * 1.8);
       for (const e of [...this.enemies]) {
         if (e.hp <= 0 || this.glitchBlinkHitIds.has(e.id)) continue;
         const dist = Math.hypot(e.x - this.player.x, e.y - this.player.y);
         if (dist <= this.player.radius + e.radius + 26) {
           this.glitchBlinkHitIds.add(e.id);
-          this.glitchFx.addSlashArc(e.x, e.y, dashAng, e.radius + 20);
+          const isCorrupted = (e.crashFxTimer ?? 0) > 0 || (e.fracturedTimer ?? 0) > 0;
+          const slashDmg = isCorrupted ? baseSlashDmg * 1.6 : baseSlashDmg;
+          this.glitchFx.addSlashArc(e.x, e.y, dashAng, e.radius + (isCorrupted ? 26 : 20));
           e.slowFxTimer = Math.max(e.slowFxTimer ?? 0, 2.5);
           e.bleedFxTimer = Math.max(e.bleedFxTimer ?? 0, 3.0);
+          if (isCorrupted) {
+            this.spawnBurst(e.x, e.y, '#c4b5fd', 12, 195);
+            this.spawnBurst(e.x, e.y, '#e2e8f0', 7, 155);
+            this.shakeIntensity = Math.max(this.shakeIntensity, 5.5);
+          }
           this.damageEnemy(e, slashDmg, true, true, false);
+          if (isCorrupted && this.glitchPhasePurgeDepth === 0) {
+            this.triggerGlitchPhaseShockwave(e.x, e.y, e.id);
+          }
         }
       }
       if (
@@ -13581,8 +14204,23 @@ export class GameEngine {
           this.player.radius + this.boss.radius + 24
       ) {
         this.glitchBlinkHitIds.add(BOSS_ID);
-        this.glitchFx.addSlashArc(this.boss.x, this.boss.y, dashAng, this.boss.radius * 0.65);
-        this.damageBoss(slashDmg, true, true, false);
+        const bossCorrupted = (this.boss.fracturedTimer ?? 0) > 0;
+        const bossSlashDmg = bossCorrupted ? baseSlashDmg * 1.6 : baseSlashDmg;
+        this.glitchFx.addSlashArc(
+          this.boss.x,
+          this.boss.y,
+          dashAng,
+          this.boss.radius * (bossCorrupted ? 0.78 : 0.65)
+        );
+        if (bossCorrupted) {
+          this.spawnBurst(this.boss.x, this.boss.y, '#c4b5fd', 14, 210);
+          this.spawnBurst(this.boss.x, this.boss.y, '#e2e8f0', 8, 165);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 6.0);
+        }
+        this.damageBoss(bossSlashDmg, true, true, false);
+        if (bossCorrupted && this.glitchPhasePurgeDepth === 0) {
+          this.triggerGlitchPhaseShockwave(this.boss.x, this.boss.y, BOSS_ID);
+        }
       }
     } else if (this.dashTimer <= 0 && this.glitchBlinkActive) {
       this.glitchBlinkActive = false;
@@ -13655,6 +14293,60 @@ export class GameEngine {
     }
   }
 
+  private triggerGlitchPhaseShockwave(
+    originX: number,
+    originY: number,
+    sourceId: number
+  ): void {
+    if (this.glitchPhasePurgeDepth > 0) return;
+    const radius = 75;
+    const spreadCrashDur = 2.5;
+    const stunDur = 0.65;
+    const postStunImmuneDur = 2.5;
+
+    this.glitchPhasePurgeDepth = 1;
+    try {
+      this.shockwaves.push({
+        x: originX,
+        y: originY,
+        radius: 10,
+        maxRadius: radius,
+        life: 0.28,
+        maxLife: 0.28,
+        color: '#a78bfa',
+        lineWidth: 2.8,
+      });
+      this.shockwaves.push({
+        x: originX,
+        y: originY,
+        radius: 6,
+        maxRadius: radius * 0.72,
+        life: 0.2,
+        maxLife: 0.2,
+        color: '#e2e8f0',
+        lineWidth: 2.0,
+      });
+      this.glitchFx.addDecoyBurst(originX, originY, radius * 0.65);
+      this.notifyBreakablesHit(originX, originY, radius, 'ability');
+      this.spawnBurst(originX, originY, '#ddd6fe', 10, 170);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 5.0);
+
+      for (const other of this.enemies) {
+        if (other.hp <= 0 || other.id === sourceId) continue;
+        if (Math.hypot(other.x - originX, other.y - originY) <= radius + other.radius) {
+          other.crashFxTimer = Math.max(other.crashFxTimer ?? 0, spreadCrashDur);
+          this.glitchFx.addChainLeakLine(originX, originY, other.x, other.y);
+          if ((other.phaseStunImmuneTimer ?? 0) <= 0) {
+            other.stunTimer = Math.max(other.stunTimer, stunDur);
+            other.phaseStunImmuneTimer = stunDur + postStunImmuneDur;
+          }
+        }
+      }
+    } finally {
+      this.glitchPhasePurgeDepth = 0;
+    }
+  }
+
   private executeSystemCrash(powerMult: number): void {
     sound.playSuperBlast();
     this.hitStopTimer = powerMult >= 1 ? 0.045 : 0.02;
@@ -13663,6 +14355,7 @@ export class GameEngine {
 
     // Delete nearby enemy projectiles with crisp low-res pixel bursts
     const clearRadius = powerMult >= 1 ? 230 : 150;
+    this.notifyBreakablesHit(this.player.x, this.player.y, clearRadius, 'ability');
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       if (!p.isEnemy) continue;
@@ -13689,6 +14382,7 @@ export class GameEngine {
     for (const e of targets) {
       if (e.hp <= 0) continue;
       this.glitchFx.addCrashBlinkLine(prevX, prevY, e.x, e.y);
+      this.notifyBreakablesSegment(prevX, prevY, e.x, e.y, 18, 'ability');
       this.glitchFx.addSlashArc(e.x, e.y, Math.atan2(e.y - prevY, e.x - prevX), e.radius + 22);
       e.crashFxTimer = 3.5;
       e.slowFxTimer = Math.max(e.slowFxTimer ?? 0, 2.5);
@@ -13896,6 +14590,8 @@ export class GameEngine {
           const y1End = barY + Math.sin(steppedAng1) * beamLength;
           const x2End = barX + Math.cos(steppedAng2) * beamLength;
           const y2End = barY + Math.sin(steppedAng2) * beamLength;
+          this.notifyBreakablesSegment(barX, barY, x1End, y1End, 12, 'ability');
+          this.notifyBreakablesSegment(barX, barY, x2End, y2End, 12, 'ability');
 
           for (const enemy of this.enemies) {
             if (enemy.hp <= 0) continue;
@@ -14697,19 +15393,19 @@ export class GameEngine {
       ctx.globalAlpha = 1;
     }
 
-    // Slag & Shrapnel persistent amber-gold barrel shimmer while empowered shots are primed
+    // Slag & Shrapnel persistent brass/amber muzzle glow while empowered molten shots are loaded
     if (this.classId === 'firewall' && this.slagMoltenShotsLeft > 0) {
       const flicker = Math.floor(this.worldTime * 18) % 2;
       const heatStep = flicker === 0 ? 2 : 0;
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = '#C9A24A';
       ctx.fillRect(mx - 4, my - 4, 8, 8);
       ctx.fillStyle = '#fbbf24';
       ctx.fillRect(mx - 2, my - 2 - heatStep, 6, 4);
-      ctx.fillStyle = '#fde68a';
+      ctx.fillStyle = '#ECE6D4';
       ctx.fillRect(mx, my - 1, 4, 2);
       // Tiny pip ticks above muzzle showing remaining molten charges (1..3)
       for (let i = 0; i < this.slagMoltenShotsLeft; i++) {
-        ctx.fillStyle = '#fde68a';
+        ctx.fillStyle = '#ECE6D4';
         ctx.fillRect(mx - 4 + i * 4, my - 8, 2, 2);
       }
     }
@@ -15049,8 +15745,8 @@ export class GameEngine {
         }
         ctx.restore();
       } else {
-        const boltMain = p.isMolten ? '#f59e0b' : cp.projectile;
-        const boltAccent = p.isMolten ? '#fde68a' : cp.projectileAccent;
+        const boltMain = p.isMolten || p.isSlagRound ? '#C9A24A' : cp.projectile;
+        const boltAccent = p.isMolten || p.isSlagRound ? '#ECE6D4' : cp.projectileAccent;
         const spr = getPlayerBoltSprite(boltMain, boltAccent);
         const dw = spr.width * FX_PIXEL_SCALE;
         const dh = spr.height * FX_PIXEL_SCALE;
@@ -15608,28 +16304,8 @@ export class GameEngine {
       }
     }
 
-    // Sector Purge countdown timer (paused during boss fight / pre-boss prompt)
-    if (!map.purgeActive && !this.boss && !this.bossPromptActive) {
-      map.purgeTimeLeft = Math.max(0, map.purgeTimeLeft - dt);
-      if (map.purgeTimeLeft <= 0) {
-        map.purgeActive = true;
-        map.purgeElapsedSec = 0;
-        map.purgeSpawnTimer = 1.2;
-        this.lastPurgeTierNotified = 1;
-        unlockAllSectorDoors(map);
-        // Ensure Extraction Beacon is always accessible & unlocked
-        for (const r of map.rooms) {
-          for (const p of r.props) {
-            if (p.kind === 'extraction_beacon') {
-              p.completed = false;
-            }
-          }
-        }
-        sound.playBossSummon();
-        this.shakeIntensity = Math.max(this.shakeIntensity, 6);
-        this.showBanner('PURGE ACTIVE — EXTRACT NOW', 'Reach the Extraction Beacon!', 3.0);
-      }
-    }
+    // Sector Purge countdown timer (ticks during active Boss fights; paused on pre-boss prompt)
+    this.tickSectorPurgeCountdown(dt);
 
     // Escalating Purge Tiers in exploration rooms (suppressed during boss fight/prompt)
     if (map.purgeActive && !this.boss && !this.bossPromptActive) {
@@ -15783,6 +16459,7 @@ export class GameEngine {
 
     this.resetBossPurgeHazard();
     const boss = this.spawnBoss(map.lairIndex * ROOMS_PER_ACT);
+    this.bossPurgeBannerShown = map.purgeActive;
     sound.playBossSummon();
     this.shakeIntensity = Math.max(this.shakeIntensity, 8);
     this.showBanner(
@@ -16499,6 +17176,8 @@ export class GameEngine {
   private enterNextBossLair(nextLair: LairIndex): void {
     const cfg = LAIR_CONFIGS[nextLair];
     this.sectorMap = buildBossLair(nextLair, this.rng);
+    this.brokenPropIds.clear();
+    this.breakablePropsState = null;
     this.lastPurgeTierNotified = 0;
     this.bossDefeatedThisRun = false;
     this.bossPromptActive = false;
@@ -17308,28 +17987,56 @@ export class GameEngine {
     }
   }
 
+  private tickSectorPurgeCountdown(dt: number): void {
+    const map = this.sectorMap;
+    if (!map || map.purgeActive || this.bossPromptActive) return;
+
+    map.purgeTimeLeft = Math.max(0, map.purgeTimeLeft - dt);
+    if (map.purgeTimeLeft <= 0) {
+      map.purgeActive = true;
+      map.purgeElapsedSec = 0;
+      map.purgeSpawnTimer = 1.2;
+      this.lastPurgeTierNotified = 1;
+      const inLiveBossFight = Boolean(this.boss && this.boss.hp > 0);
+      unlockAllSectorDoors(map);
+      if (inLiveBossFight && map.rooms[map.bossRoomId]) {
+        map.rooms[map.bossRoomId].locked = true;
+      }
+      // Ensure Extraction Beacon is always accessible & unlocked
+      for (const r of map.rooms) {
+        for (const p of r.props) {
+          if (p.kind === 'extraction_beacon') {
+            p.completed = false;
+          }
+        }
+      }
+      if (!inLiveBossFight) {
+        sound.playBossSummon();
+        this.shakeIntensity = Math.max(this.shakeIntensity, 6);
+        this.showBanner('PURGE ACTIVE — EXTRACT NOW', 'Reach the Extraction Beacon!', 3.0);
+      }
+    }
+  }
+
   private renderSectorPurgeAndTransition(ctx: CanvasRenderingContext2D): void {
     const map = this.sectorMap;
     if (!map) return;
     const va = this.viewArena;
 
-    // Red/glitch pulse frame when Purge Active is triggered
-    if (map.purgeActive) {
-      const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 8);
-      ctx.save();
-      ctx.strokeStyle = `rgba(244, 63, 94, ${0.35 + pulse * 0.45})`;
-      ctx.lineWidth = 4;
-      ctx.strokeRect(va.x + 2, va.y + 2, va.w - 4, va.h - 4);
-
-      ctx.fillStyle = `rgba(244, 63, 94, ${0.04 + pulse * 0.05})`;
-      ctx.fillRect(va.x, va.y, va.w, va.h);
-
-      ctx.fillStyle = '#fda4af';
-      ctx.font = 'bold 13px monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText('! PURGE ACTIVE — EXTRACT NOW !', va.x + va.w - 12, va.y + 22);
-      ctx.restore();
-    }
+    // AURA instruction plate & looping broadcast line above entities (visual-only)
+    renderPurgeStaticOverlay(ctx, {
+      purgeActive: map.purgeActive,
+      purgeTimeLeft: map.purgeTimeLeft,
+      purgeTier: map.purgeActive
+        ? this.getPurgeEscalationParams(map.purgeElapsedSec ?? 0).tier
+        : 0,
+      worldTime: this.worldTime,
+      viewW: this.viewW,
+      viewH: this.viewH,
+      viewArenaY: va.y,
+      dpr: this.dpr,
+      roomId: map.currentRoomId,
+    });
 
     // Brief directional wipe on doorway room transitions
     if (map.transitionTimer > 0 && map.transitionDuration > 0) {
@@ -17343,17 +18050,38 @@ export class GameEngine {
 
   private renderSectorMinimap(ctx: CanvasRenderingContext2D): void {
     const map = this.sectorMap;
-    if (!map) return;
+    if (!map || map.rooms.length === 0) return;
 
-    const maxCol = map.rooms.reduce((m, r) => Math.max(m, r.col), 1);
-    const maxRow = map.rooms.reduce((m, r) => Math.max(m, r.row), 1);
-    const rw = 28;
-    const rh = 20;
-    const gap = 7;
-    const cols = maxCol + 1;
-    const rows = maxRow + 1;
-    const panelW = Math.max(128, rw * cols + gap * (cols - 1) + 16);
-    const panelH = rh * rows + gap * (rows - 1) + 28;
+    let minCol = Infinity;
+    let maxCol = -Infinity;
+    let minRow = Infinity;
+    let maxRow = -Infinity;
+    for (const r of map.rooms) {
+      if (r.col < minCol) minCol = r.col;
+      if (r.col > maxCol) maxCol = r.col;
+      if (r.row < minRow) minRow = r.row;
+      if (r.row > maxRow) maxRow = r.row;
+    }
+
+    const cols = Math.max(1, maxCol - minCol + 1);
+    const rows = Math.max(1, maxRow - minRow + 1);
+    const baseRw = 28;
+    const baseRh = 20;
+    const baseGap = 7;
+    const rawGridW = baseRw * cols + baseGap * (cols - 1);
+    const rawGridH = baseRh * rows + baseGap * (rows - 1);
+    const maxGridW = Math.max(108, Math.min(188, Math.floor(this.viewW * 0.34)));
+    const maxGridH = Math.max(88, Math.min(144, Math.floor(this.viewH * 0.28)));
+    const fitScale = Math.min(1, maxGridW / Math.max(1, rawGridW), maxGridH / Math.max(1, rawGridH));
+
+    const rw = Math.max(12, Math.round(baseRw * fitScale));
+    const rh = Math.max(9, Math.round(baseRh * fitScale));
+    const gap = Math.max(4, Math.round(baseGap * fitScale));
+    const gridW = rw * cols + gap * (cols - 1);
+    const gridH = rh * rows + gap * (rows - 1);
+
+    const panelW = Math.max(128, gridW + 16);
+    const panelH = gridH + 28;
     // Anchor minimap cleanly in the top-right corner of the landscape viewport
     const ox = Math.max(8, this.viewW - panelW - 12);
     const oy = this.viewArena.y + 8;
@@ -17362,40 +18090,68 @@ export class GameEngine {
     ctx.save();
     ctx.fillStyle = 'rgba(6, 10, 18, 0.86)';
     ctx.fillRect(ox, oy, panelW, panelH);
-    ctx.strokeStyle = map.purgeActive
-      ? `rgba(244, 63, 94, ${0.6 + pulse * 0.4})`
-      : 'rgba(148, 163, 184, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(ox, oy, panelW, panelH);
+    const minimapPurgeBorder = map.purgeActive || (import.meta.env.DEV && isPurgePreviewActive());
+    if (minimapPurgeBorder) {
+      renderPurgeMinimapBorder(ctx, ox, oy, panelW, panelH, this.worldTime);
+    } else {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(ox, oy, panelW, panelH);
+    }
 
-    const gridX = ox + 6;
+    const gridX = ox + Math.round((panelW - gridW) / 2);
     const gridY = oy + 6;
 
-    // Draw corridor connectors dynamically from room.doors
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.5)';
+    const getRoomDrawRect = (room: (typeof map.rooms)[number]) => {
+      const baseRx = gridX + (room.col - minCol) * (rw + gap);
+      const baseRy = gridY + (room.row - minRow) * (rh + gap);
+      const drawW = room.scale && room.scale < 1 ? Math.round(rw * Math.max(0.65, room.scale)) : rw;
+      const drawH = room.scale && room.scale < 1 ? Math.round(rh * Math.max(0.65, room.scale)) : rh;
+      return {
+        rx: baseRx + Math.round((rw - drawW) / 2),
+        ry: baseRy + Math.round((rh - drawH) / 2),
+        drawW,
+        drawH,
+      };
+    };
+
+    const rectById = new Map<number, ReturnType<typeof getRoomDrawRect>>();
     for (const room of map.rooms) {
-      const rx = gridX + room.col * (rw + gap);
-      const ry = gridY + room.row * (rh + gap);
-      if (room.doors.east !== undefined) {
-        ctx.fillRect(rx + rw, ry + rh / 2 - 1, gap, 2);
-      }
-      if (room.doors.south !== undefined) {
-        ctx.fillRect(rx + rw / 2 - 1, ry + rh, 2, gap);
-      }
-      if (room.doors.north !== undefined && room.scale && room.scale < 1) {
-        const srH = Math.round(rh * room.scale);
-        const sry = ry + Math.round((rh - srH) / 2);
-        ctx.fillRect(rx + rw / 2 - 1, ry - gap, 2, sry - (ry - gap));
+      rectById.set(room.id, getRoomDrawRect(room));
+    }
+
+    // Draw corridor connectors cleanly between actual scaled edges of linked rooms
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+    for (const room of map.rooms) {
+      const a = rectById.get(room.id);
+      if (!a) continue;
+      for (const dir of ['north', 'south', 'east', 'west'] as const) {
+        const targetId = room.doors[dir];
+        if (targetId === undefined || targetId <= room.id) continue;
+        const b = rectById.get(targetId);
+        if (!b) continue;
+        if (dir === 'east' || dir === 'west') {
+          const left = a.rx < b.rx ? a.rx + a.drawW : b.rx + b.drawW;
+          const right = a.rx < b.rx ? b.rx : a.rx;
+          const cy = Math.round((a.ry + a.drawH / 2 + (b.ry + b.drawH / 2)) / 2) - 1;
+          if (right > left) {
+            ctx.fillRect(left, cy, right - left, 2);
+          }
+        } else {
+          const top = a.ry < b.ry ? a.ry + a.drawH : b.ry + b.drawH;
+          const bottom = a.ry < b.ry ? b.ry : a.ry;
+          const cx = Math.round((a.rx + a.drawW / 2 + (b.rx + b.drawW / 2)) / 2) - 1;
+          if (bottom > top) {
+            ctx.fillRect(cx, top, 2, bottom - top);
+          }
+        }
       }
     }
 
     for (const room of map.rooms) {
-      const baseRx = gridX + room.col * (rw + gap);
-      const baseRy = gridY + room.row * (rh + gap);
-      const drawW = room.scale && room.scale < 1 ? Math.round(rw * Math.max(0.65, room.scale)) : rw;
-      const drawH = room.scale && room.scale < 1 ? Math.round(rh * Math.max(0.65, room.scale)) : rh;
-      const rx = baseRx + Math.round((rw - drawW) / 2);
-      const ry = baseRy + Math.round((rh - drawH) / 2);
+      const rect = rectById.get(room.id);
+      if (!rect) continue;
+      const { rx, ry, drawW, drawH } = rect;
       const isCurrent = room.id === map.currentRoomId;
       const hasExtractBeacon =
         room.role === 'extract' || room.props.some((p) => p.kind === 'extraction_beacon');
@@ -17456,7 +18212,7 @@ export class GameEngine {
       if (hasExtractBeacon) {
         const bx = rx + drawW - 6;
         const by = ry + 5;
-        ctx.fillStyle = map.purgeActive ? '#f43f5e' : '#34d399';
+        ctx.fillStyle = map.purgeActive ? '#f59e0b' : '#34d399';
         ctx.fillRect(bx - 2, by - 2, 4, 4);
       }
 

@@ -12,6 +12,15 @@
 import type { FactionId } from './factions';
 import { getObstacleWorldPos, type SectorObstacle } from './sectorMap';
 import { getFactionTheme, type ArenaTrimStyle } from './theme';
+import {
+  bakeRoomDressing,
+  getDressingDevRevision,
+  isRoomDressingEnabled,
+  renderRoomDressingEmitters,
+  type DressingPaletteInput,
+  type RoomDressingContext,
+  type RoomDressingState,
+} from './roomDressing';
 
 // ==================== CONFIGURABLE CONSTANTS ====================
 export type ArenaBiomeStrategy = 'perRoom' | 'perRun';
@@ -117,6 +126,8 @@ export interface ArenaBuildParams {
   factionId?: FactionId;
   lairIndex?: 1 | 2 | 3;
   animate: boolean;
+  /** Optional read-only room geometry used by the isolated visual dressing pass. */
+  dressingContext?: RoomDressingContext;
 }
 
 interface FloorTileMeta {
@@ -400,6 +411,16 @@ export class ArenaRenderer {
   private lastKey = '';
   private lastIsThreat = false;
   private lairIndex: 1 | 2 | 3 = 1;
+  private dressingState: RoomDressingState | null = null;
+  private lastDressingPalette: DressingPaletteInput = {
+    outline: PAL.outline,
+    floorDark: '#131926',
+    floorMid: '#1F2B40',
+    floorLit: '#2E405E',
+    trimDark: '#4D3C1D',
+  };
+  private lastBuildParams: ArenaBuildParams | null = null;
+  private lastDressingRev = -1;
 
   // Purely cosmetic assembly timer
   private animElapsed = ARENA_ASSEMBLY_DURATION;
@@ -436,6 +457,8 @@ export class ArenaRenderer {
     const deg = computeDegradationLevel(params.roomNum, params.isBonusRoom, params.bonusDepth);
     const factionId: FactionId = params.factionId ?? 'vanguard';
     const lairIdx: 1 | 2 | 3 = params.lairIndex === 3 ? 3 : params.lairIndex === 2 ? 2 : 1;
+    const dressingRev = import.meta.env.DEV ? getDressingDevRevision() : 0;
+    const dressingOn = isRoomDressingEnabled() ? 1 : 0;
     const key = [
       px,
       Math.round(params.viewW),
@@ -451,6 +474,11 @@ export class ArenaRenderer {
       lairIdx,
       deg.toFixed(3),
       ARENA_BIOME_STRATEGY,
+      params.dressingContext?.roomId ?? -1,
+      params.dressingContext?.obstacles.length ?? 0,
+      params.dressingContext?.props.length ?? 0,
+      dressingOn,
+      dressingRev,
     ].join('|');
 
     if (key === this.lastKey && this.combinedStaticCanvas) {
@@ -466,6 +494,8 @@ export class ArenaRenderer {
     this.lastKey = key;
     this.lastIsThreat = isThreat;
     this.lairIndex = lairIdx;
+    this.lastBuildParams = params;
+    this.lastDressingRev = dressingRev;
     this.reducedMotion = this.detectReducedMotion();
 
     this.build(params, px, roomIndex, isThreat);
@@ -501,6 +531,14 @@ export class ArenaRenderer {
   }
 
   public render(ctx: CanvasRenderingContext2D, worldTime: number): void {
+    // Dev-only instant re-bake when F7 (toggle) or F8 (reroll) is pressed
+    if (import.meta.env.DEV && this.lastBuildParams) {
+      const rev = getDressingDevRevision();
+      if (rev !== this.lastDressingRev) {
+        this.syncRoom({ ...this.lastBuildParams, animate: false });
+      }
+    }
+
     if (!this.combinedStaticCanvas || !this.backdropCanvas) return;
 
     ctx.save();
@@ -528,6 +566,21 @@ export class ArenaRenderer {
     }
 
     ctx.restore();
+  }
+
+  /** Renders tiny stepped ambient emitters strictly beneath props, obstacles, Purge static, and sprites. */
+  public renderDressingEmitters(ctx: CanvasRenderingContext2D, worldTime: number): void {
+    if (!this.dressingState) return;
+    renderRoomDressingEmitters(ctx, this.dressingState, worldTime, this.lairIndex, this.reducedMotion);
+  }
+
+  /** Read-only active arena palette subset shared with breakable scrap props. */
+  public getActiveDressingPalette(): DressingPaletteInput {
+    return this.lastDressingPalette;
+  }
+
+  public getReducedMotion(): boolean {
+    return this.reducedMotion;
   }
 
   /** Minimalist retro cover obstacles (boxes, barrels, short walls) matching sector palette. */
@@ -1598,7 +1651,8 @@ export class ArenaRenderer {
       degRng,
       pal,
       quietRect,
-      d
+      d,
+      params.dressingContext
     );
 
     // 3. Thin exterior wall bands + brass trim drawn EXACTLY at real play bounds (with degradation gaps/misalignment)
@@ -1690,7 +1744,8 @@ export class ArenaRenderer {
     degRng: MiniRng,
     pal: ActivePalette,
     quietRect: { x0: number; y0: number; x1: number; y1: number },
-    d: number
+    d: number,
+    dressingContext?: RoomDressingContext
   ): void {
     // Clip both floor and conduit layers strictly to real play bounds
     fctx.save();
@@ -1988,6 +2043,32 @@ export class ArenaRenderer {
         cctx.globalAlpha = 0.16;
         cctx.fillRect(x, y, 1, 1);
       }
+    }
+
+    const dressingPalette: DressingPaletteInput = {
+      outline: PAL.outline,
+      floorDark: pal.floorBase,
+      floorMid: pal.wallFace,
+      floorLit: pal.wallTopBevel,
+      trimDark: pal.trimDark,
+    };
+    this.lastDressingPalette = dressingPalette;
+
+    // Isolated visual-only floor decals baked directly into the static floor layer (zero per-frame cost)
+    if (dressingContext) {
+      this.dressingState = bakeRoomDressing(
+        fctx,
+        this.arena,
+        this.artPx,
+        this.playX,
+        this.playY,
+        this.playW,
+        this.playH,
+        dressingPalette,
+        dressingContext
+      );
+    } else {
+      this.dressingState = null;
     }
 
     cctx.globalAlpha = 1;

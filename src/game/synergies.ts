@@ -16,6 +16,8 @@ export interface SynergyDef {
   classId?: ClassId;
 }
 
+export const HIVE_BARRAGE_ENABLED = false;
+
 export const SYNERGY_DEFS: readonly SynergyDef[] = [
   {
     id: 'stormfront',
@@ -48,14 +50,18 @@ export const SYNERGY_DEFS: readonly SynergyDef[] = [
     color: '#a78bfa',
     classId: 'glitch',
   },
-  {
-    id: 'hive-barrage',
-    name: 'Hive Barrage',
-    perks: ['cp-extra-drone', 'cp-killswitch-amp'],
-    toast: 'Jade gravity drones lock & compress during Super',
-    color: '#10b981',
-    classId: 'compiler',
-  },
+  ...(HIVE_BARRAGE_ENABLED
+    ? [
+        {
+          id: 'hive-barrage' as const,
+          name: 'Hive Barrage',
+          perks: ['cp-extra-drone', 'cp-killswitch-amp'] as const,
+          toast: 'Jade gravity drones lock & compress during Super',
+          color: '#10b981',
+          classId: 'compiler' as const,
+        },
+      ]
+    : []),
 ] as const;
 
 export const SYNERGY_PERK_NAMES: Record<string, string> = {

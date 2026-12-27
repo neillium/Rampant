@@ -1621,6 +1621,7 @@ function isBlueprintEligibleForClass(
   _faction?: { id: FactionId; rank: number },
   startingPerkBaseId?: string | null
 ): boolean {
+  if (isCompilerPerk(bp)) return false;
   if (startingPerkBaseId && bp.baseId === startingPerkBaseId) return false;
   if (bp.excludeFromMidRunCrates || bp.factionId) return false;
   if (bp.classId && bp.classId !== classId) return false;
@@ -1835,7 +1836,7 @@ export interface VaultPerkCatalogEntry {
 }
 
 export function getBasePerkCatalog(): BasePerkCatalogEntry[] {
-  return BLUEPRINTS.filter((bp) => !bp.factionId).map((bp) => {
+  return BLUEPRINTS.filter((bp) => !bp.factionId && !isCompilerPerk(bp)).map((bp) => {
     const defaultTier = getDefaultPerkTier(bp.baseId);
     const sampleRarity = clampRarity(tierToRarity(defaultTier), bp.minRarity, bp.maxRarity);
     const { summary, detail } = describeBlueprintWithBonus(bp, sampleRarity, RARITY_SCALE[sampleRarity]);
@@ -1859,7 +1860,7 @@ export function getBasePerkCatalog(): BasePerkCatalogEntry[] {
 export function getVaultPerkCatalog(): VaultPerkCatalogEntry[] {
   const entries: VaultPerkCatalogEntry[] = [];
   for (const bp of BLUEPRINTS) {
-    if (bp.factionId) continue;
+    if (bp.factionId || isCompilerPerk(bp)) continue;
     const defaultTier = getDefaultPerkTier(bp.baseId);
     const r = clampRarity(tierToRarity(defaultTier), bp.minRarity, bp.maxRarity);
     const { summary, detail } = describeBlueprintWithBonus(bp, r, RARITY_SCALE[r]);
@@ -1906,7 +1907,7 @@ export function getUnlockedStartingPerks(
 
   const cards: LootCard[] = [];
   for (const bp of BLUEPRINTS) {
-    if (bp.factionId) continue;
+    if (bp.factionId || isCompilerPerk(bp)) continue;
     if (classId && bp.classId && bp.classId !== classId) continue;
     if (!unlockedBaseIds.has(bp.baseId)) continue;
 
@@ -1944,6 +1945,7 @@ export function rollSupplyCachePerk(
 ): LootCard {
   const rareIdx = RARITY_ORDER.indexOf('rare');
   const pool = BLUEPRINTS.filter((bp) => {
+    if (isCompilerPerk(bp)) return false;
     if (bp.factionId || bp.excludeFromMidRunCrates) return false;
     if (bp.classId && bp.classId !== classId) return false;
     if (classId === 'compiler' && bp.category === 'totem') return false;

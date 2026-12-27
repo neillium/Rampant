@@ -518,6 +518,7 @@ export interface SavedRunSnapshot {
   sectorRoomEnemies?: Record<number, SavedEnemyState[]>;
   sectorRoomShards?: Record<number, SavedShardDropState[]>;
   shardDrops?: SavedShardDropState[];
+  brokenPropIds?: string[];
   activeAnomaly?: SectorAnomalyKind | null;
   overclockBuff?: SavedOverclockBuffState | null;
   corruptedAnomaly?: {

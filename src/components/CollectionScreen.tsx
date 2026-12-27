@@ -99,9 +99,7 @@ export function CollectionScreen({
         <div
           role="tablist"
           aria-label="Filter perks by class"
-          className={`px-panel-inner mt-3 grid shrink-0 gap-1 rounded-none border border-neutral-800 bg-[#070a12] p-1 ${
-            embedded ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-3'
-          }`}
+          className="px-panel-inner mt-3 flex shrink-0 flex-wrap gap-1 rounded-none border border-neutral-800 bg-[#070a12] p-1 sm:grid sm:grid-cols-5"
         >
           {FILTER_TABS.map((tab) => {
             const active = filter === tab.id;
@@ -113,7 +111,7 @@ export function CollectionScreen({
                 aria-selected={active}
                 onClick={() => setFilter(tab.id)}
                 style={active ? { borderColor: 'var(--fx-primary)', color: '#ECE6D4' } : undefined}
-                className={`ms-header h-8 rounded-none border px-1 text-[12px] font-bold uppercase tracking-wide transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
+                className={`ms-header h-8 min-w-[68px] flex-1 rounded-none border px-2 text-[12px] font-bold uppercase tracking-wide transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] sm:min-w-0 sm:px-1 ${
                   active
                     ? 'bg-[#101726]'
                     : 'border-transparent bg-transparent text-neutral-400 hover:text-neutral-200'

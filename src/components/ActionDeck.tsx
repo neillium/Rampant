@@ -1,11 +1,22 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   getPerkTierMeta,
+  getTierProgressView,
   rarityToPerkTier,
 } from '../game/perkLevels';
 import { getActiveSynergies, type SynergyDef } from '../game/synergies';
 import { HudSnapshot } from '../game/types';
 import { PixelIcon } from './PixelIcon';
+import {
+  AnchorBadgeGlyph,
+  ChargePipGlyph,
+  KineticPipGlyph,
+  LockdownBadgeGlyph,
+  MoltenPipGlyph,
+  SLOT_ICON_COLORS,
+  SlotIcon,
+  type SlotIconKind,
+} from './SlotIcon';
 import { WeaponIcon } from './WeaponIcon';
 
 interface ActionDeckProps {
@@ -16,12 +27,43 @@ interface ActionDeckProps {
   onHeightChange?: (heightPx: number) => void;
 }
 
+const SLOT_SIZE = 64;
+const SLOT_INNER_HEIGHT = 60; // 64px slot minus 2px top + 2px bottom border
+const SUPER_INNER_CHARGING = 62; // 64px minus 1px top + 1px bottom border
+const FILL_STEP_PX = 4; // 2 art pixels at 2x integer scale
+
+function quantizeFillPx(pct: number, ready: boolean, innerH = SLOT_INNER_HEIGHT): number {
+  if (ready) return innerH;
+  if (pct <= 0) return 0;
+  const steps = Math.floor(innerH / FILL_STEP_PX);
+  return Math.min(innerH, Math.floor((pct / 100) * steps) * FILL_STEP_PX);
+}
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setReduced(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return reduced;
+}
+
 function SynergyTooltip({ synergies }: { synergies: SynergyDef[] }) {
   if (synergies.length === 0) return null;
   return (
     <div
       role="tooltip"
-      className="pointer-events-none absolute right-0 bottom-full z-40 mb-2 w-56 rounded-none border-2 bg-[#060910]/96 px-2.5 py-2 text-left font-mono opacity-0 shadow-[0_3px_0_#050811] transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100"
+      className="pointer-events-none invisible absolute bottom-full left-1/2 z-40 mb-3 w-56 -translate-x-1/2 rounded-none border-2 bg-[#060910] px-2.5 py-2 text-left font-mono shadow-[2px_2px_0_#0B1020] group-hover:visible group-hover:animate-hud-step-reveal group-focus-within:visible group-focus-within:animate-hud-step-reveal"
       style={{ borderColor: synergies[0].color }}
     >
       <div className="space-y-1.5">
@@ -44,8 +86,314 @@ function SynergyTooltip({ synergies }: { synergies: SynergyDef[] }) {
   );
 }
 
+function Keycap({ label, inverted = false }: { label: string; inverted?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute top-[3px] left-[3px] z-20 rounded-none border border-[#0B1020] px-[3px] py-[1px] font-mono text-[9px] font-bold leading-none shadow-[1px_1px_0_#050811]"
+      style={{
+        backgroundColor: inverted ? '#ECE6D4' : '#0B1020',
+        color: inverted ? '#0B1020' : '#ECE6D4',
+      }}
+    >
+      {label}
+    </span>
+  );
+}
+
+/**
+ * Bounded 640x276 pixel-style Super-Ready glow (320x138 grid rendered at 2x integer scale).
+ * Pure stepped concentric bands with Bayer/checkerboard ordered-dither SVG patterns.
+ * No gradients, no blur, no box-shadow glow. Brightest band capped at 35% opacity.
+ */
+function SuperReadyPixelGlow({
+  color,
+  strong,
+  reducedMotion,
+}: {
+  color: string;
+  strong: boolean;
+  reducedMotion: boolean;
+}) {
+  const showStrong = strong && !reducedMotion;
+  const glowAnimClass = showStrong
+    ? 'animate-super-glow-strong'
+    : !reducedMotion
+    ? 'animate-super-glow-soft'
+    : '';
+  const patternIdPrefix = `sr-dither-${color.replace('#', '')}`;
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`pointer-events-none absolute bottom-0 left-1/2 z-10 h-[276px] w-[640px] max-w-[96vw] -translate-x-1/2 overflow-hidden select-none ${glowAnimClass}`}
+    >
+      <svg
+        width="640"
+        height="276"
+        viewBox="0 0 320 138"
+        shapeRendering="crispEdges"
+        className="px-pixelated absolute bottom-0 left-1/2 block h-[276px] w-[640px] max-w-none -translate-x-1/2"
+        style={{ imageRendering: 'pixelated' }}
+      >
+        <defs>
+          {/* 75% Bayer-style dither (innermost band) */}
+          <pattern id={`${patternIdPrefix}-75`} width="2" height="2" patternUnits="userSpaceOnUse">
+            <rect x="0" y="0" width="2" height="1" fill={color} />
+            <rect x="0" y="1" width="1" height="1" fill={color} />
+          </pattern>
+          {/* 50% checkerboard dither */}
+          <pattern id={`${patternIdPrefix}-50`} width="2" height="2" patternUnits="userSpaceOnUse">
+            <rect x="0" y="0" width="1" height="1" fill={color} />
+            <rect x="1" y="1" width="1" height="1" fill={color} />
+          </pattern>
+          {/* 25% Bayer dither */}
+          <pattern id={`${patternIdPrefix}-25`} width="2" height="2" patternUnits="userSpaceOnUse">
+            <rect x="0" y="0" width="1" height="1" fill={color} />
+          </pattern>
+          {/* 12.5% sparse ordered dither */}
+          <pattern id={`${patternIdPrefix}-12`} width="4" height="2" patternUnits="userSpaceOnUse">
+            <rect x="0" y="0" width="1" height="1" fill={color} />
+            <rect x="2" y="1" width="1" height="1" fill={color} />
+          </pattern>
+          {/* 6.25% outermost scattered pixel dither */}
+          <pattern id={`${patternIdPrefix}-06`} width="4" height="4" patternUnits="userSpaceOnUse">
+            <rect x="1" y="0" width="1" height="1" fill={color} />
+          </pattern>
+        </defs>
+
+        {/* Outer bands 5 & 4: lit only during the 2-second strong reveal phase */}
+        {showStrong && (
+          <>
+            <ellipse cx="160" cy="138" rx="156" ry="132" fill={`url(#${patternIdPrefix}-06)`} opacity="0.24" />
+            <ellipse cx="160" cy="138" rx="136" ry="114" fill={`url(#${patternIdPrefix}-12)`} opacity="0.28" />
+          </>
+        )}
+
+        {/* Inner steady bands 3, 2, 1 (sit cleanly above the ~114px cluster; capped <= 0.35) */}
+        <ellipse
+          cx="160"
+          cy="138"
+          rx="116"
+          ry="98"
+          fill={`url(#${patternIdPrefix}-25)`}
+          opacity={showStrong ? 0.30 : 0.24}
+        />
+        <ellipse
+          cx="160"
+          cy="138"
+          rx="92"
+          ry="78"
+          fill={`url(#${patternIdPrefix}-50)`}
+          opacity={showStrong ? 0.33 : 0.28}
+        />
+        <ellipse
+          cx="160"
+          cy="138"
+          rx="68"
+          ry="60"
+          fill={`url(#${patternIdPrefix}-75)`}
+          opacity={showStrong ? 0.35 : 0.32}
+        />
+      </svg>
+    </div>
+  );
+}
+
+/**
+ * One-shot 4-step pixel charged burst (0.4s total, expanding ring + 6 upward sparkle pixels).
+ * Hard pixels only — no blur, no soft glow, never loops.
+ */
+function SuperChargedBurst({ step, color }: { step: number; color: string }) {
+  // Coordinates centered inside a 108x108 viewBox (3x? No: 1px = 1 CSS px crisp rects around 64x64 slot)
+  // Using 54x54 integer grid rendered at 108x108px (exact 2x integer scale = 2px game pixels!)
+  const ringInsets = [10, 6, 3, 0];
+  const inset = ringInsets[Math.min(3, step)];
+  const span = 54 - inset * 2;
+  const max = 54 - inset - 1;
+
+  // 6 sparkle pixels stepping cleanly upward across frames 0..3
+  const sparkles: Array<[x: number, y: number, hi: boolean]> = [
+    [12, 10 - step * 2, true],
+    [40, 12 - step * 3, false],
+    [22, 6 - step * 2, step % 2 === 0],
+    [32, 8 - step * 2, true],
+    [8, 22 - step * 3, false],
+    [44, 20 - step * 2, step % 2 === 1],
+  ];
+
+  return (
+    <svg
+      aria-hidden="true"
+      width="108"
+      height="108"
+      viewBox="0 0 54 54"
+      shapeRendering="crispEdges"
+      className="px-pixelated pointer-events-none absolute top-1/2 left-1/2 z-30 h-[108px] w-[108px] -translate-x-1/2 -translate-y-1/2"
+      style={{ imageRendering: 'pixelated' }}
+    >
+      {/* Stepped expanding ring */}
+      {step < 2 ? (
+        <>
+          <rect x={inset} y={inset} width={span} height="1" fill={step === 0 ? '#ECE6D4' : color} />
+          <rect x={inset} y={max} width={span} height="1" fill={step === 0 ? '#ECE6D4' : color} />
+          <rect x={inset} y={inset} width="1" height={span} fill={color} />
+          <rect x={max} y={inset} width="1" height={span} fill={color} />
+          {/* Bright corner pixels */}
+          <rect x={inset} y={inset} width="2" height="2" fill="#ECE6D4" />
+          <rect x={max - 1} y={inset} width="2" height="2" fill="#ECE6D4" />
+          <rect x={inset} y={max - 1} width="2" height="2" fill="#ECE6D4" />
+          <rect x={max - 1} y={max - 1} width="2" height="2" fill="#ECE6D4" />
+        </>
+      ) : (
+        <>
+          {/* Dashed outer ring frames 2 & 3 */}
+          <rect x={inset} y={inset} width="4" height="1" fill={color} />
+          <rect x={25} y={inset} width="4" height="1" fill="#ECE6D4" />
+          <rect x={max - 3} y={inset} width="4" height="1" fill={color} />
+          <rect x={inset} y={max} width="4" height="1" fill={color} />
+          <rect x={25} y={max} width="4" height="1" fill="#ECE6D4" />
+          <rect x={max - 3} y={max} width="4" height="1" fill={color} />
+          <rect x={inset} y={inset} width="1" height="4" fill={color} />
+          <rect x={inset} y={25} width="1" height="4" fill="#ECE6D4" />
+          <rect x={inset} y={max - 3} width="1" height="4" fill={color} />
+          <rect x={max} y={inset} width="1" height="4" fill={color} />
+          <rect x={max} y={25} width="1" height="4" fill="#ECE6D4" />
+          <rect x={max} y={max - 3} width="1" height="4" fill={color} />
+        </>
+      )}
+
+      {/* 6 upward-drifting pixel sparkles */}
+      {sparkles.map(([sx, sy, hi], idx) =>
+        sy >= 0 ? (
+          <g key={idx}>
+            <rect
+              x={sx}
+              y={sy}
+              width={step < 2 ? 2 : 1}
+              height={step < 2 ? 2 : 1}
+              fill={hi ? '#ECE6D4' : color}
+            />
+          </g>
+        ) : null
+      )}
+    </svg>
+  );
+}
+
 export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: ActionDeckProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const reducedMotion = usePrefersReducedMotion();
+
+  const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
+  const isAmberHp = hpPct < 50;
+  const isCriticalHp = hpPct < 35;
+
+  const superPct = Math.max(0, Math.min(100, hud.superCharge * 100));
+  const superReady = hud.superReady;
+
+  // One-shot charged burst (4 stepped frames over 0.4s) + 2s strong glow phase on false -> true flip
+  const prevSuperReadyRef = useRef<boolean>(superReady);
+  const [burstStep, setBurstStep] = useState<number | null>(null);
+  const [glowStrong, setGlowStrong] = useState<boolean>(false);
+
+  useEffect(() => {
+    const wasReady = prevSuperReadyRef.current;
+    prevSuperReadyRef.current = superReady;
+
+    if (!superReady) {
+      setBurstStep(null);
+      setGlowStrong(false);
+      return;
+    }
+
+    if (!wasReady && superReady) {
+      if (reducedMotion) {
+        setBurstStep(null);
+        setGlowStrong(false);
+        return;
+      }
+
+      setGlowStrong(true);
+      setBurstStep(0);
+
+      const timers = [
+        window.setTimeout(() => setBurstStep(1), 100),
+        window.setTimeout(() => setBurstStep(2), 200),
+        window.setTimeout(() => setBurstStep(3), 300),
+        window.setTimeout(() => setBurstStep(null), 400),
+        window.setTimeout(() => setGlowStrong(false), 2000),
+      ];
+
+      return () => {
+        timers.forEach((id) => window.clearTimeout(id));
+      };
+    }
+  }, [superReady, reducedMotion]);
+
+  const dashTotal = Math.max(0.1, hud.dashCooldownTotal || 3.5);
+  const dashLeft = Math.max(0, hud.dashCooldownLeft || 0);
+  const dashReady = dashLeft <= 0.02;
+  const dashProgressPct = dashReady
+    ? 100
+    : Math.max(0, Math.min(100, (1 - dashLeft / dashTotal) * 100));
+
+  const abilityTotal = Math.max(0.1, hud.totemCooldownTotal || 6);
+  const abilityLeft = Math.max(0, hud.totemCooldownLeft || 0);
+  const abilityMaxCharges = Math.max(1, hud.totemMaxCharges || 1);
+  const abilityCharges = Math.max(0, hud.totemAvailableCharges || 0);
+  const abilityReady = abilityCharges > 0;
+  const abilityProgressPct = abilityReady
+    ? 100
+    : Math.max(0, Math.min(100, (1 - abilityLeft / abilityTotal) * 100));
+
+  // Compiler is suppressed: map its slots to Conduit versions so nothing breaks
+  const iconClassKey: 'conduit' | 'firewall' | 'glitch' =
+    hud.classId === 'firewall'
+      ? 'firewall'
+      : hud.classId === 'glitch'
+      ? 'glitch'
+      : 'conduit';
+
+  const abilityIconKind: SlotIconKind = `ability-${iconClassKey}`;
+  const superIconKind: SlotIconKind = `super-${iconClassKey}`;
+  const dashIconKind: SlotIconKind = `dash-${iconClassKey}`;
+
+  const classColors = SLOT_ICON_COLORS[iconClassKey];
+
+  const abilityLabel =
+    hud.classId === 'firewall' ? 'Barricade' : hud.classId === 'glitch' ? 'Decoy' : 'Totem';
+  const dashLabel =
+    hud.classId === 'firewall'
+      ? 'Breach Ram'
+      : hud.classId === 'glitch'
+      ? 'Blink-Strike'
+      : 'Dash';
+
+  const activeSynergies = getActiveSynergies(hud.perks.map((p) => p.baseId));
+  const synById = new Map(activeSynergies.map((s) => [s.id, s]));
+
+  const thermalShockSyn = hud.classId === 'conduit' ? synById.get('thermal-shock') : undefined;
+  const slagSyn = hud.classId === 'firewall' ? synById.get('slag-and-shrapnel') : undefined;
+  const recursiveSyn = hud.classId === 'glitch' ? synById.get('recursive-crash') : undefined;
+  const hiveSyn = hud.classId === 'compiler' ? synById.get('hive-barrage') : undefined;
+  const stormfrontSyn = synById.get('stormfront');
+
+  const moltenShotsLeft = hud.classId === 'firewall' ? (hud.slagMoltenShotsLeft ?? 0) : 0;
+  const moltenPrimed = Boolean(slagSyn) && moltenShotsLeft > 0;
+
+  const kineticMax = hud.classId === 'firewall' ? Math.max(1, hud.kineticMaxStacks || 5) : 0;
+  const kineticStacks =
+    hud.classId === 'firewall' ? Math.max(0, Math.min(kineticMax, hud.kineticStacks || 0)) : 0;
+
+  const showWeaponSlot = Boolean(hud.weapon);
+  const showAbilitySlot = Boolean(onAbility && hud.classId !== 'compiler');
+  const showSuperSlot = Boolean(onSuper);
+
+  const showWeaponRail = showWeaponSlot && moltenPrimed;
+  const showAbilityRail = showAbilitySlot && abilityMaxCharges >= 1;
+  const showDashRail = hud.classId === 'firewall' && kineticMax > 0;
+  const hasAnyRail = showWeaponRail || showAbilityRail || showDashRail;
 
   useLayoutEffect(() => {
     if (!onHeightChange) return;
@@ -53,7 +401,7 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
     if (!el) return;
 
     const measure = () => {
-      // .safe-bottom applies env(safe-area-inset-bottom) as padding-bottom, so rect.height already includes it.
+      // .safe-bottom applies env(safe-area-inset-bottom) as padding-bottom, so rect.height includes it.
       const h = Math.ceil(el.getBoundingClientRect().height);
       if (h > 0) onHeightChange(h);
     };
@@ -74,42 +422,7 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
       window.removeEventListener('orientationchange', measure);
       vv?.removeEventListener('resize', measure);
     };
-  }, [onHeightChange]);
-
-  const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
-  const isLowHp = hpPct <= 35;
-
-  const superPct = Math.max(0, Math.min(100, hud.superCharge * 100));
-  const superReady = hud.superReady;
-
-  const dashTotal = Math.max(0.1, hud.dashCooldownTotal || 3.5);
-  const dashLeft = Math.max(0, hud.dashCooldownLeft || 0);
-  const dashReady = dashLeft <= 0.02;
-  const dashProgressPct = dashReady
-    ? 100
-    : Math.max(0, Math.min(100, (1 - dashLeft / dashTotal) * 100));
-
-  const abilityTotal = Math.max(0.1, hud.totemCooldownTotal || 6);
-  const abilityLeft = Math.max(0, hud.totemCooldownLeft || 0);
-  const abilityReady = hud.totemAvailableCharges > 0;
-  const abilityProgressPct = abilityReady
-    ? 100
-    : Math.max(0, Math.min(100, (1 - abilityLeft / abilityTotal) * 100));
-
-  const abilityName =
-    hud.classId === 'firewall' ? 'BARRIER' : hud.classId === 'glitch' ? 'DECOY' : 'TOTEM';
-
-  const activeSynergies = getActiveSynergies(hud.perks.map((p) => p.baseId));
-  const synById = new Map(activeSynergies.map((s) => [s.id, s]));
-
-  const thermalShockSyn = hud.classId === 'conduit' ? synById.get('thermal-shock') : undefined;
-  const slagSyn = hud.classId === 'firewall' ? synById.get('slag-and-shrapnel') : undefined;
-  const recursiveSyn = hud.classId === 'glitch' ? synById.get('recursive-crash') : undefined;
-  const hiveSyn = hud.classId === 'compiler' ? synById.get('hive-barrage') : undefined;
-  const stormfrontSyn = synById.get('stormfront');
-
-  const moltenShotsLeft = hud.classId === 'firewall' ? (hud.slagMoltenShotsLeft ?? 0) : 0;
-  const moltenPrimed = Boolean(slagSyn) && moltenShotsLeft > 0;
+  }, [onHeightChange, hasAnyRail, showWeaponRail, showAbilityRail, showDashRail, showAbilitySlot]);
 
   const weaponSynergies: SynergyDef[] = [
     ...(stormfrontSyn ? [stormfrontSyn] : []),
@@ -122,7 +435,17 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
   ];
   const dashSynergies: SynergyDef[] = slagSyn ? [slagSyn] : [];
 
+  const weaponProg = hud.weapon
+    ? getTierProgressView(rarityToPerkTier(hud.weapon.rarity), hud.weapon.xp ?? 0)
+    : null;
   const weaponMeta = hud.weapon ? getPerkTierMeta(rarityToPerkTier(hud.weapon.rarity)) : null;
+  const weaponNextMeta = weaponProg?.nextTierMeta ?? null;
+  const weaponDetailTitle =
+    hud.weapon && weaponMeta && weaponProg
+      ? weaponProg.xpRequired !== null && weaponNextMeta
+        ? `${hud.weapon.name} (${weaponMeta.label}) · ${Math.floor(weaponProg.currentXp)}/${weaponProg.xpRequired} XP (${Math.round(weaponProg.pct)}% to ${weaponNextMeta.label})`
+        : `${hud.weapon.name} (${weaponMeta.label}) · Max tier`
+      : hud.weapon?.name ?? '';
 
   const weaponRimClass = moltenPrimed
     ? 'syn-rim-slag-primed'
@@ -146,441 +469,441 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
     ? 'syn-rim-slag-idle'
     : '';
 
+  const abilityFillPx = quantizeFillPx(abilityProgressPct, abilityReady);
+  const superFillPx = quantizeFillPx(superPct, superReady, SUPER_INNER_CHARGING);
+  const dashFillPx = quantizeFillPx(dashProgressPct, dashReady);
+
+  const hpTitle = `HP ${Math.ceil(hud.hp)}/${hud.maxHp}`;
+  const slotCount =
+    (showWeaponSlot ? 1 : 0) + (showAbilitySlot ? 1 : 0) + (showSuperSlot ? 1 : 0) + 1;
+
+  // Color swap (no opacity dimming for cooling states)
+  const abilityGlyphColor = abilityReady
+    ? thermalShockSyn
+      ? '#7DD3FC'
+      : classColors.ready
+    : classColors.cooling;
+
+  // Super ready uses full solid class fill, so icon switches to #ECE6D4 with baked #0B1020 outline for crisp contrast
+  const superGlyphColor = superReady ? '#ECE6D4' : classColors.cooling;
+
+  const superRimPulseClass =
+    superReady && !superRimClass && !reducedMotion
+      ? iconClassKey === 'firewall'
+        ? 'animate-super-rim-firewall'
+        : iconClassKey === 'glitch'
+        ? 'animate-super-rim-glitch'
+        : 'animate-super-rim-conduit'
+      : '';
+
+  const dashGlyphColor = dashReady
+    ? moltenPrimed
+      ? '#FDE68A'
+      : classColors.ready
+    : classColors.cooling;
+
+  const superKeyLabel = hud.gamepadConnected ? 'Y' : 'Q';
+
   return (
-    <div
-      ref={rootRef}
-      className="pointer-events-none absolute right-4 bottom-3 z-20 flex justify-end"
-    >
-      <div className="flex w-[495px] max-w-[78vw] min-w-[300px] items-end gap-3 pb-0.5">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          {/* Slim Player Health bar at bottom of arena (distinct green/red vs hot boss bar) */}
-          <div>
-            <div className="mb-0.5 flex items-center justify-between text-[13.5px] font-semibold">
-              <span
-                className={`flex items-center gap-1 font-mono ${
-                  isLowHp ? 'text-red-300' : 'text-emerald-300'
-                }`}
-              >
-                <PixelIcon name="heart" className="h-3 w-3" />
-                HP
-              </span>
-              <span
-                className={`font-mono tabular-nums ${
-                  isLowHp ? 'text-red-300' : 'text-emerald-200'
-                }`}
-              >
-                {hud.hp}/{hud.maxHp}
-              </span>
-            </div>
+    <>
+      {/* Bounded Super-Ready pixel glow radiating UP behind the bottom cluster (sibling so it never inflates onHeightChange) */}
+      {showSuperSlot && superReady && (
+        <SuperReadyPixelGlow
+          color={classColors.ready}
+          strong={glowStrong}
+          reducedMotion={reducedMotion}
+        />
+      )}
+
+      <div
+        ref={rootRef}
+        className="safe-bottom pointer-events-none absolute bottom-0 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center pt-1"
+      >
+        <div className="flex flex-col items-stretch">
+          {/* ROW 1: HP bar — exact width of the slot row, green -> amber <50% -> hard 2-frame pulse <35% (no red) */}
+          <div
+            className="hud-bar-flat pointer-events-auto relative mb-[8px] h-[12px] w-full overflow-hidden"
+            role="progressbar"
+            title={hpTitle}
+            aria-label={`Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}`}
+            aria-valuemin={0}
+            aria-valuemax={hud.maxHp}
+            aria-valuenow={Math.ceil(hud.hp)}
+            style={{
+              borderColor: isCriticalHp ? '#F59E0B' : '#0B1020',
+            }}
+          >
             <div
-              className="px-bar relative h-2.5 w-full overflow-hidden rounded-none border border-white/25 bg-[#060910]"
-              role="progressbar"
-              aria-label="Player health"
-              aria-valuemin={0}
-              aria-valuemax={hud.maxHp}
-              aria-valuenow={hud.hp}
-            >
-              <div
-                className={`px-bar-fill h-full transition-[width] duration-150 ease-out ${
-                  isLowHp ? 'bg-[#FF334B]' : 'bg-[#34d399]'
-                }`}
-                style={{ width: `${hpPct}%` }}
-              />
-            </div>
+              className={`h-full ${isCriticalHp ? 'animate-hp-low-pulse' : ''}`}
+              style={{
+                width: `${hud.hp > 0 ? Math.max(2, Math.round(hpPct / 2) * 2) : 0}%`,
+                backgroundColor: isAmberHp ? '#F59E0B' : '#34D399',
+              }}
+            />
+            {/* Crisp 2px pixel segment notches at 25%, 50%, 75% */}
+            <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/4 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
+            <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
+            <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3/4 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
           </div>
 
-          {/* Thinner Super bar tinted to active faction accent */}
-          <div>
-            {hud.classId === 'firewall' && (
-              <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold tracking-wider font-mono">
-                <div className="flex items-center gap-1">
-                  <span className="text-amber-300">KINETIC</span>
-                  <div className="flex items-center gap-0.5" aria-label={`Kinetic stacks ${hud.kineticStacks} of ${hud.kineticMaxStacks}`}>
-                    {Array.from({ length: Math.max(1, hud.kineticMaxStacks || 5) }).map((_, idx) => (
-                      <span
-                        key={idx}
-                        className={`inline-block h-2 w-2 border border-[#0B1020] ${
-                          idx < hud.kineticStacks
-                            ? hud.kineticStacks >= (hud.kineticMaxStacks || 5)
-                              ? 'bg-[#FEF08A]'
-                              : 'bg-amber-400'
-                            : 'bg-white/15'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {hud.firewallAnchorActive && (
-                    <span className="text-amber-300">ANCHOR</span>
+          {/* ROW 2: Equal 64x64 SQUARE slots — [ Weapon ] [ Ability ] [ Super ] [ Dash ] */}
+          <div
+            className="grid gap-[8px]"
+            style={{ gridTemplateColumns: `repeat(${slotCount}, ${SLOT_SIZE}px)` }}
+          >
+            {/* Weapon Slot (non-clickable, no cooldown, 3x = 48px integer-scaled baked-outline WeaponIcon) */}
+            {showWeaponSlot && hud.weapon && (
+              <div
+                className="group pointer-events-auto relative h-[64px] w-[64px]"
+                tabIndex={weaponSynergies.length > 0 ? 0 : -1}
+                title={
+                  weaponSynergies.length > 0
+                    ? `${weaponDetailTitle} — ${weaponSynergies.map((s) => `${s.name}: ${s.toast}`).join('; ')}`
+                    : weaponDetailTitle
+                }
+                aria-label={
+                  weaponSynergies.length > 0
+                    ? `${weaponDetailTitle} — ${weaponSynergies.map((s) => `${s.name}: ${s.toast}`).join('; ')}`
+                    : weaponDetailTitle
+                }
+              >
+                <SynergyTooltip synergies={weaponSynergies} />
+                <div
+                  className={`px-slot hud-slot-frame relative flex h-[64px] w-[64px] select-none items-center justify-center overflow-hidden rounded-none border-2 bg-[#090E1A] ${weaponRimClass}`}
+                  style={{
+                    borderColor: weaponRimClass
+                      ? undefined
+                      : weaponMeta?.border ?? '#334155',
+                  }}
+                >
+                  {moltenPrimed && (
+                    <div
+                      className="pointer-events-none absolute inset-0 bg-[#F59E0B]/20"
+                      aria-hidden="true"
+                    />
                   )}
-                  {hud.lockdownDomeActive && (
-                    <span className="text-cyan-300">LOCKDOWN</span>
+                  {stormfrontSyn && slagSyn && (
+                    <div
+                      className="pointer-events-none absolute inset-[2px] border border-[#38BDF8]"
+                      aria-hidden="true"
+                    />
                   )}
+                  <WeaponIcon
+                    weaponId={hud.weapon.id}
+                    className="px-pixelated relative z-10 h-12 w-12"
+                    color={
+                      moltenPrimed
+                        ? '#FDE68A'
+                        : stormfrontSyn
+                        ? '#E0F2FE'
+                        : weaponMeta?.color ?? '#ECE6D4'
+                    }
+                  />
                 </div>
               </div>
             )}
-            <div className="mb-0.5 flex items-center justify-between text-[12.5px] font-semibold">
-              <div className="flex items-center gap-1">
-                <PixelIcon
-                  name="zap"
-                  className="h-3.5 w-3.5"
-                  style={{ color: superReady ? 'var(--fx-tertiary)' : 'var(--fx-primary)' }}
-                />
-                <span className="font-mono" style={{ color: superReady ? 'var(--fx-tertiary)' : '#cbd5e1' }}>
-                  SUPER
-                </span>
-              </div>
 
-              {superReady ? (
-                <span
-                  className="font-mono text-[12px] font-bold tracking-wider"
-                  style={{ color: 'var(--fx-primary)' }}
-                >
-                  READY · {hud.gamepadConnected ? '[Y]' : '[Q]'}
-                </span>
-              ) : (
-                <span className="font-mono tabular-nums" style={{ color: 'var(--fx-primary)' }}>
-                  {Math.floor(superPct)}%
-                </span>
-              )}
-            </div>
-
-            <div
-              className={`px-bar relative h-2.5 w-full overflow-hidden rounded-none border bg-[#060910] ${
-                superReady ? 'animate-ready-pulse' : ''
-              }`}
-              style={{
-                borderColor: superReady ? 'var(--fx-primary)' : 'rgba(255,255,255,0.22)',
-              }}
-              role="progressbar"
-              aria-label="Super charge"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.floor(superPct)}
-            >
+            {/* Ability Slot (Barricade / Decoy / Totem) */}
+            {showAbilitySlot && onAbility && (
               <div
-                className="px-bar-fill h-full transition-[width] duration-100 ease-linear"
-                style={{
-                  width: `${superPct}%`,
-                  backgroundColor: superReady ? 'var(--fx-tertiary)' : 'var(--fx-primary)',
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Desktop action buttons + Primary weapon indicator with synergy rim feedback */}
-        <div className="flex shrink-0 items-end gap-2">
-          {/* Primary Weapon / Attack Indicator */}
-          {hud.weapon && (
-            <div
-              className="group pointer-events-auto relative"
-              tabIndex={weaponSynergies.length > 0 ? 0 : -1}
-              aria-label={
-                weaponSynergies.length > 0
-                  ? `${hud.weapon.name} — ${weaponSynergies.map((s) => `${s.name}: ${s.toast}`).join('; ')}`
-                  : hud.weapon.name
-              }
-            >
-              <SynergyTooltip synergies={weaponSynergies} />
-              <div
-                className={`px-slot relative flex h-[64px] w-[62px] shrink-0 select-none flex-col items-center justify-between overflow-hidden rounded-none border-2 bg-[#060910]/92 px-1.5 py-1.5 ${weaponRimClass}`}
-                style={{
-                  borderColor:
-                    weaponRimClass
+                className="group pointer-events-auto relative h-[64px] w-[64px]"
+                tabIndex={abilitySynergies.length > 0 ? 0 : undefined}
+              >
+                <SynergyTooltip synergies={abilitySynergies} />
+                {hud.classId === 'firewall' && hud.firewallAnchorActive && (
+                  <span
+                    title="Firewall Anchor active"
+                    aria-label="Firewall Anchor active"
+                    className="pointer-events-none absolute -top-[7px] right-[2px] z-30 flex items-center justify-center rounded-none border border-[#0B1020] bg-[#0B1020] p-[1px] shadow-[1px_1px_0_#050811]"
+                  >
+                    <AnchorBadgeGlyph className="h-[10px] w-[10px]" />
+                  </span>
+                )}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={!abilityReady || hud.phase !== 'playing'}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onAbility();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                  }}
+                  title={
+                    abilityReady
+                      ? `${abilityLabel} ready (${hud.gamepadConnected ? 'B' : 'E'}) · ${abilityCharges}/${abilityMaxCharges} charges`
+                      : `${abilityLabel} recharging (${abilityLeft.toFixed(1)}s) · ${abilityCharges}/${abilityMaxCharges} charges`
+                  }
+                  aria-label={
+                    abilityReady
+                      ? `${abilityLabel} ready (${hud.gamepadConnected ? 'B' : 'E'}), ${abilityCharges} of ${abilityMaxCharges} charges`
+                      : `${abilityLabel} recharging, ${abilityLeft.toFixed(1)} seconds remaining, ${abilityCharges} of ${abilityMaxCharges} charges`
+                  }
+                  className={`px-btn hud-slot-frame relative flex h-[64px] w-[64px] touch-manipulation select-none items-center justify-center overflow-hidden rounded-none border-2 ${
+                    abilityReady ? 'cursor-pointer bg-[#090E1A]' : 'cursor-default bg-[#060911]'
+                  } ${abilityRimClass}`}
+                  style={{
+                    borderColor: abilityRimClass
                       ? undefined
-                      : weaponMeta?.border ?? 'rgba(255,255,255,0.2)',
-                }}
-              >
-                {moltenPrimed && (
-                  <div
-                    className="pointer-events-none absolute inset-0 bg-amber-400/18"
-                    aria-hidden="true"
-                  />
-                )}
-                {stormfrontSyn && slagSyn && (
-                  <div
-                    className="pointer-events-none absolute inset-[2px] border border-[#38bdf8]"
-                    aria-hidden="true"
-                  />
-                )}
-                <div className="relative z-10 flex w-full items-center justify-between font-mono text-[9.5px] font-bold">
-                  <span className="border border-white/20 bg-black/70 px-1 leading-[12px] text-slate-300">
-                    ATK
-                  </span>
-                  {moltenPrimed ? (
-                    <span className="font-bold text-amber-200 tabular-nums">
-                      x{moltenShotsLeft}
-                    </span>
-                  ) : stormfrontSyn ? (
-                    <PixelIcon name="sparkles" className="h-2.5 w-2.5 text-sky-300" />
-                  ) : null}
-                </div>
-                <WeaponIcon
-                  weaponId={hud.weapon.id}
-                  className="relative z-10 h-5 w-5"
-                  color={moltenPrimed ? '#fde68a' : stormfrontSyn ? '#e0f2fe' : weaponMeta?.color ?? '#e2e8f0'}
-                />
-                <div
-                  className="relative z-10 w-full truncate text-center font-mono text-[9px] font-bold tracking-wider uppercase"
-                  style={{
-                    color: moltenPrimed
-                      ? '#fde68a'
-                      : stormfrontSyn
-                      ? '#bae6fd'
-                      : weaponMeta?.color ?? '#cbd5e1',
+                      : abilityReady
+                      ? classColors.ready
+                      : '#1E293B',
                   }}
                 >
-                  {moltenPrimed ? 'MOLTEN' : stormfrontSyn ? 'STORM' : 'ARMED'}
-                </div>
+                  {/* Stepped vertical fill-up */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-0 bottom-0 left-0"
+                    style={{
+                      height: `${abilityFillPx}px`,
+                      backgroundColor: thermalShockSyn
+                        ? abilityReady
+                          ? 'rgba(125, 211, 252, 0.28)'
+                          : 'rgba(125, 211, 252, 0.14)'
+                        : abilityReady
+                        ? hud.classId === 'firewall'
+                          ? 'rgba(245, 158, 11, 0.22)'
+                          : hud.classId === 'glitch'
+                          ? 'rgba(255, 79, 216, 0.20)'
+                          : 'rgba(63, 224, 224, 0.20)'
+                        : 'rgba(100, 116, 139, 0.18)',
+                    }}
+                  />
+                  <Keycap label={hud.gamepadConnected ? 'B' : 'E'} />
+                  <SlotIcon
+                    kind={abilityIconKind}
+                    color={abilityGlyphColor}
+                    className="relative z-10 h-12 w-12"
+                  />
+                </button>
               </div>
-            </div>
-          )}
+            )}
 
-          {onAbility && hud.classId !== 'compiler' && (
+            {/* Super Slot (the slot IS the Super meter; solid class fill + 3px pulsing rim + inverted keycap when ready) */}
+            {showSuperSlot && onSuper && (
+              <div
+                className="group pointer-events-auto relative h-[64px] w-[64px]"
+                tabIndex={superSynergies.length > 0 ? 0 : undefined}
+              >
+                <SynergyTooltip synergies={superSynergies} />
+                {/* One-shot 4-step pixel burst on false -> true */}
+                {burstStep !== null && !reducedMotion && (
+                  <SuperChargedBurst step={burstStep} color={classColors.ready} />
+                )}
+                {hud.classId === 'firewall' && hud.lockdownDomeActive && (
+                  <span
+                    title="Lockdown Dome active"
+                    aria-label="Lockdown Dome active"
+                    className="pointer-events-none absolute -top-[7px] right-[2px] z-30 flex items-center justify-center rounded-none border border-[#0B1020] bg-[#0B1020] p-[1px] shadow-[1px_1px_0_#050811]"
+                  >
+                    <LockdownBadgeGlyph className="h-[10px] w-[10px]" />
+                  </span>
+                )}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={!superReady || hud.phase !== 'playing'}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onSuper();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                  }}
+                  title={
+                    superReady
+                      ? `Activate Super (${superKeyLabel}) · 100%`
+                      : `Super charging ${Math.floor(superPct)}%`
+                  }
+                  aria-label={
+                    superReady
+                      ? `Activate Super (${superKeyLabel})`
+                      : `Super charging ${Math.floor(superPct)}%`
+                  }
+                  className={`px-btn hud-slot-frame relative flex h-[64px] w-[64px] touch-manipulation select-none items-center justify-center overflow-hidden rounded-none border-solid ${
+                    superReady ? 'cursor-pointer' : 'cursor-default bg-[#060911]'
+                  } ${superRimClass} ${superRimPulseClass}`}
+                  style={{
+                    borderWidth: superReady ? 3 : 1,
+                    borderColor: superRimClass
+                      ? undefined
+                      : superReady
+                      ? classColors.ready
+                      : '#1E293B',
+                    backgroundColor: superReady
+                      ? recursiveSyn
+                        ? '#A78BFA'
+                        : hiveSyn
+                        ? '#22D3EE'
+                        : classColors.ready
+                      : '#060911',
+                  }}
+                >
+                  {/* Partial stepped vertical fill while charging (solid full fill when ready via button background) */}
+                  {!superReady && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-0 bottom-0 left-0"
+                      style={{
+                        height: `${superFillPx}px`,
+                        backgroundColor: classColors.cooling,
+                        opacity: 0.35,
+                      }}
+                    />
+                  )}
+                  <Keycap label={superKeyLabel} inverted={superReady} />
+                  <SlotIcon
+                    kind={superIconKind}
+                    color={superGlyphColor}
+                    className="relative z-10 h-12 w-12"
+                  />
+                </button>
+              </div>
+            )}
+
+            {/* Dash Slot (Dash / Breach Ram / Blink-Strike) */}
             <div
-              className="group pointer-events-auto relative"
-              tabIndex={abilitySynergies.length > 0 ? 0 : undefined}
+              className="group pointer-events-auto relative h-[64px] w-[64px]"
+              tabIndex={dashSynergies.length > 0 ? 0 : undefined}
             >
-              <SynergyTooltip synergies={abilitySynergies} />
+              <SynergyTooltip synergies={dashSynergies} />
               <button
                 type="button"
                 tabIndex={-1}
-                disabled={!abilityReady || hud.phase !== 'playing'}
+                disabled={!dashReady || hud.phase !== 'playing'}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
-                  onAbility();
+                  onDash();
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
                   e.currentTarget.blur();
                 }}
-                aria-label={
-                  abilityReady
-                    ? `${abilityName} ready (E)`
-                    : `${abilityName} recharging, ${abilityLeft.toFixed(1)} seconds remaining`
+                title={
+                  dashReady
+                    ? `${dashLabel} ready (${hud.gamepadConnected ? 'A' : 'Space/Shift'})`
+                    : `${dashLabel} recharging · ${dashLeft.toFixed(1)}s`
                 }
-                className={`px-btn relative flex h-[64px] w-[78px] shrink-0 touch-manipulation select-none flex-col items-center justify-between overflow-hidden rounded-none border-2 bg-[#060910]/90 px-1.5 py-1.5 ${
-                  abilityReady ? 'cursor-pointer' : 'cursor-default opacity-80'
-                } ${abilityRimClass}`}
+                aria-label={
+                  dashReady
+                    ? `${dashLabel} ready (${hud.gamepadConnected ? 'A' : 'Space or Shift'})`
+                    : `${dashLabel} recharging, ${dashLeft.toFixed(1)} seconds remaining`
+                }
+                className={`px-btn hud-slot-frame relative flex h-[64px] w-[64px] touch-manipulation select-none items-center justify-center overflow-hidden rounded-none border-2 ${
+                  dashReady ? 'cursor-pointer bg-[#090E1A]' : 'cursor-default bg-[#060911]'
+                } ${dashRimClass}`}
                 style={{
-                  borderColor: abilityRimClass
+                  borderColor: dashRimClass
                     ? undefined
-                    : abilityReady
-                    ? 'var(--fx-primary)'
-                    : 'rgba(255,255,255,0.2)',
+                    : dashReady
+                    ? classColors.ready
+                    : '#1E293B',
                 }}
               >
+                {/* Stepped vertical fill-up */}
                 <div
-                  className="pointer-events-none absolute bottom-0 left-0 right-0 transition-[height] duration-75 ease-linear"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-0 bottom-0 left-0"
                   style={{
-                    height: `${abilityProgressPct}%`,
-                    backgroundColor: thermalShockSyn
-                      ? 'rgba(125, 211, 252, 0.2)'
-                      : abilityReady
-                      ? 'rgba(34, 211, 238, 0.14)'
-                      : 'rgba(148, 163, 184, 0.1)',
+                    height: `${dashFillPx}px`,
+                    backgroundColor: moltenPrimed
+                      ? 'rgba(251, 191, 36, 0.28)'
+                      : slagSyn
+                      ? 'rgba(245, 158, 11, 0.18)'
+                      : dashReady
+                      ? hud.classId === 'firewall'
+                        ? 'rgba(245, 158, 11, 0.22)'
+                        : hud.classId === 'glitch'
+                        ? 'rgba(255, 79, 216, 0.20)'
+                        : 'rgba(63, 224, 224, 0.20)'
+                      : 'rgba(100, 116, 139, 0.18)',
                   }}
                 />
-                <div className="relative z-10 flex w-full items-center justify-between font-mono text-[10.5px] font-bold">
-                  <span className="border border-white/25 bg-black/70 px-1 leading-[13px] text-slate-200">
-                    {hud.gamepadConnected ? 'B' : 'E'}
-                  </span>
-                  <span className="tabular-nums text-slate-200">
-                    {hud.totemAvailableCharges}/{Math.max(1, hud.totemMaxCharges || 1)}
-                  </span>
-                </div>
-                <div className="relative z-10 font-mono text-[11px] font-bold tracking-wider" style={{ color: abilityReady ? '#e0f2fe' : '#cbd5e1' }}>
-                  {abilityName}
-                </div>
-                <div className="relative z-10 h-1 w-full overflow-hidden rounded-none border border-[#0B1020] bg-white/10">
-                  <div
-                    className="h-full transition-[width] duration-75 ease-linear"
-                    style={{
-                      width: `${abilityProgressPct}%`,
-                      backgroundColor: thermalShockSyn
-                        ? '#7dd3fc'
-                        : abilityReady
-                        ? 'var(--fx-primary)'
-                        : '#64748b',
-                    }}
-                  />
-                </div>
+                <Keycap label={hud.gamepadConnected ? 'A' : 'SPC'} />
+                <SlotIcon
+                  kind={dashIconKind}
+                  color={dashGlyphColor}
+                  className="relative z-10 h-12 w-12"
+                />
               </button>
             </div>
-          )}
+          </div>
 
-          {onSuper && (
+          {/* ROW 3: Pip Rails (outside & 6px below slots; only renders when at least one rail has content) */}
+          {hasAnyRail && (
             <div
-              className="group pointer-events-auto relative"
-              tabIndex={superSynergies.length > 0 ? 0 : undefined}
+              className="mt-[6px] grid items-center gap-[8px]"
+              style={{ gridTemplateColumns: `repeat(${slotCount}, ${SLOT_SIZE}px)` }}
             >
-              <SynergyTooltip synergies={superSynergies} />
-              <button
-                type="button"
-                tabIndex={-1}
-                disabled={!superReady || hud.phase !== 'playing'}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  onSuper();
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.currentTarget.blur();
-                }}
-                aria-label={superReady ? 'Activate Super (Q)' : `Super charging ${Math.floor(superPct)}%`}
-                className={`px-btn relative flex h-[64px] w-[78px] shrink-0 touch-manipulation select-none flex-col items-center justify-between overflow-hidden rounded-none border-2 bg-[#060910]/90 px-1.5 py-1.5 ${
-                  superReady ? 'animate-ready-pulse cursor-pointer' : 'cursor-default opacity-75'
-                } ${superRimClass}`}
-                style={{
-                  borderColor: superRimClass
-                    ? undefined
-                    : superReady
-                    ? 'var(--fx-tertiary)'
-                    : 'rgba(255,255,255,0.18)',
-                  color: superReady ? 'var(--fx-tertiary)' : '#cbd5e1',
-                }}
-              >
-                <div className="relative z-10 flex w-full items-center justify-between font-mono text-[10.5px] font-bold">
-                  <span className="border border-white/25 bg-black/70 px-1 leading-[13px] text-slate-200">
-                    {hud.gamepadConnected ? 'Y' : 'Q'}
-                  </span>
-                  <PixelIcon name="zap" className="h-3 w-3 shrink-0" />
+              {/* Weapon Rail: Molten flame pips (only when Slag synergy active and shots > 0) */}
+              {showWeaponSlot && (
+                <div className="flex min-h-[10px] w-[64px] items-center justify-center">
+                  {showWeaponRail && (
+                    <div
+                      className="flex items-center justify-center gap-[2px]"
+                      title={`Molten shots: ${moltenShotsLeft}`}
+                      aria-label={`Molten shots ${moltenShotsLeft}`}
+                    >
+                      {Array.from({ length: Math.min(moltenShotsLeft, 5) }).map((_, idx) => (
+                        <MoltenPipGlyph key={idx} filled />
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="relative z-10 font-mono text-[11px] font-bold tracking-wider">
-                  {superReady ? 'SUPER' : `${Math.floor(superPct)}%`}
+              )}
+
+              {/* Ability Rail: Charges (all classes) as 8x8 square pips */}
+              {showAbilitySlot && (
+                <div className="flex min-h-[10px] w-[64px] items-center justify-center">
+                  {showAbilityRail && (
+                    <div
+                      className="flex items-center justify-center gap-[2px]"
+                      title={`${abilityLabel} charges: ${abilityCharges}/${abilityMaxCharges}`}
+                      aria-label={`${abilityLabel} charges ${abilityCharges} of ${abilityMaxCharges}`}
+                    >
+                      {Array.from({ length: abilityMaxCharges }).map((_, idx) => (
+                        <ChargePipGlyph
+                          key={idx}
+                          filled={idx < abilityCharges}
+                          color={classColors.ready}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="relative z-10 h-1 w-full overflow-hidden rounded-none border border-[#0B1020] bg-white/10">
+              )}
+
+              {/* Super Rail: empty spacer */}
+              {showSuperSlot && <div className="min-h-[10px] w-[64px]" aria-hidden="true" />}
+
+              {/* Dash Rail: Firewall Kinetic stacks (5 tall narrow 6x10 bar pips) */}
+              <div className="flex min-h-[10px] w-[64px] items-center justify-center">
+                {showDashRail && (
                   <div
-                    className="h-full transition-[width] duration-100 ease-linear"
-                    style={{
-                      width: `${superPct}%`,
-                      backgroundColor: recursiveSyn
-                        ? '#a78bfa'
-                        : hiveSyn
-                        ? '#22d3ee'
-                        : superReady
-                        ? 'var(--fx-tertiary)'
-                        : 'var(--fx-primary)',
-                    }}
-                  />
-                </div>
-              </button>
-            </div>
-          )}
-
-          {/* Compact Dash cooldown indicator & clickable button */}
-          <div
-            className="group pointer-events-auto relative"
-            tabIndex={dashSynergies.length > 0 ? 0 : undefined}
-          >
-            <SynergyTooltip synergies={dashSynergies} />
-            <button
-              type="button"
-              tabIndex={-1}
-              disabled={!dashReady || hud.phase !== 'playing'}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                onDash();
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                e.currentTarget.blur();
-              }}
-              aria-label={
-                dashReady
-                  ? 'Dash ready (Space or Shift)'
-                  : `Dash recharging, ${dashLeft.toFixed(1)} seconds remaining`
-              }
-              className={`px-btn relative flex h-[64px] w-[82px] shrink-0 touch-manipulation select-none flex-col items-center justify-between overflow-hidden rounded-none border-2 bg-[#060910]/90 px-1.5 py-1.5 ${
-                dashReady ? 'cursor-pointer' : 'cursor-default opacity-80'
-              } ${dashRimClass}`}
-              style={{
-                borderColor: dashRimClass
-                  ? undefined
-                  : dashReady
-                  ? 'var(--fx-primary)'
-                  : 'rgba(255,255,255,0.2)',
-              }}
-            >
-              {/* Cooldown fill sweep */}
-              <div
-                className="pointer-events-none absolute bottom-0 left-0 right-0 transition-[height] duration-75 ease-linear"
-                style={{
-                  height: `${dashProgressPct}%`,
-                  backgroundColor: moltenPrimed
-                    ? 'rgba(251, 191, 36, 0.24)'
-                    : slagSyn
-                    ? 'rgba(245, 158, 11, 0.16)'
-                    : dashReady
-                    ? 'rgba(34, 211, 238, 0.16)'
-                    : 'rgba(148, 163, 184, 0.12)',
-                }}
-              />
-
-              <div className="relative z-10 flex w-full items-center justify-between font-mono text-[10.5px] font-bold">
-                <span className="border border-white/25 bg-black/70 px-1 leading-[13px] text-slate-200">
-                  {hud.gamepadConnected ? 'A' : 'SPC'}
-                </span>
-                {moltenPrimed ? (
-                  <span className="font-mono text-[10px] font-bold text-amber-200 tabular-nums">
-                    🔥x{moltenShotsLeft}
-                  </span>
-                ) : (
-                  <PixelIcon
-                    name={hud.classId === 'firewall' ? 'shield' : hud.classId === 'glitch' ? 'swords' : 'wind'}
-                    className="h-3 w-3"
-                    style={{
-                      color: dashReady
-                        ? hud.classId === 'firewall'
-                          ? '#F59E0B'
-                          : hud.classId === 'glitch'
-                          ? '#FF4FD8'
-                          : '#67e8f9'
-                        : '#64748b',
-                    }}
-                  />
+                    className="flex items-center justify-center gap-[2px]"
+                    title={`Kinetic stacks: ${kineticStacks}/${kineticMax}`}
+                    aria-label={`Kinetic stacks ${kineticStacks} of ${kineticMax}`}
+                  >
+                    {Array.from({ length: kineticMax }).map((_, idx) => (
+                      <KineticPipGlyph
+                        key={idx}
+                        filled={idx < kineticStacks}
+                        full={kineticStacks >= kineticMax}
+                      />
+                    ))}
+                  </div>
                 )}
               </div>
-
-              <div
-                className="relative z-10 font-mono text-[11px] font-bold tracking-wider"
-                style={{
-                  color: moltenPrimed ? '#fde68a' : dashReady ? '#e0f2fe' : '#cbd5e1',
-                }}
-              >
-                {dashReady
-                  ? hud.classId === 'firewall'
-                    ? 'RAM'
-                    : hud.classId === 'glitch'
-                    ? 'BLINK'
-                    : 'DASH'
-                  : `${dashLeft.toFixed(1)}s`}
-              </div>
-
-              <div className="relative z-10 h-1 w-full overflow-hidden rounded-none border border-[#0B1020] bg-white/10">
-                <div
-                  className="h-full transition-[width] duration-75 ease-linear"
-                  style={{
-                    width: `${dashProgressPct}%`,
-                    backgroundColor: moltenPrimed
-                      ? '#fde68a'
-                      : slagSyn
-                      ? '#f59e0b'
-                      : dashReady
-                      ? '#22d3ee'
-                      : '#64748b',
-                  }}
-                />
-              </div>
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       </div>
-    </div>
+    </>
   );
 }

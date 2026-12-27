@@ -33,6 +33,7 @@ interface LootScreenProps {
   bailoutAvailable?: boolean;
   onSelect: (card: LootCard) => void;
   onReroll?: () => void;
+  onSalvage?: () => void;
   onEmergencyExtract?: () => void;
 }
 
@@ -49,12 +50,15 @@ export function LootScreen({
   bailoutAvailable = false,
   onSelect,
   onReroll,
+  onSalvage,
   onEmergencyExtract,
 }: LootScreenProps) {
   const [confirmExtract, setConfirmExtract] = useState(false);
   const act = getActForRoom(roomCleared);
   const roundInAct = Math.min(ROUNDS_PER_ACT, getRoundInAct(roomCleared));
   const nextIsBoss = isBossRoomNumber(roomCleared + 1);
+  const showSalvageSlot =
+    (sectorLootSource === 'crate' || sectorLootSource === 'terminal') && Boolean(onSalvage);
   const showBailoutSlot = !sectorLootSource && roomCleared >= 2 && !isBossReward && !isWindfallBonus;
   const canEmergencyExtract =
     showBailoutSlot && bailoutAvailable && Boolean(onEmergencyExtract);
@@ -255,6 +259,25 @@ export function LootScreen({
             );
           })}
         </div>
+
+        {showSalvageSlot && onSalvage && (
+          <div className="mt-3.5 border-t border-neutral-800/80 pt-3">
+            <button
+              type="button"
+              data-modal-cancel="true"
+              onClick={onSalvage}
+              className="px-btn flex w-full items-center justify-between gap-2 rounded-none border-2 border-emerald-500/55 bg-[#091315] px-3.5 py-2.5 text-left transition hover:border-emerald-400 hover:bg-emerald-950/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            >
+              <span className="inline-flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wide text-emerald-300">
+                <PixelIcon name="refresh" className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                Salvage (+15 Shards)
+              </span>
+              <span className="font-mono text-[12px] text-neutral-300">
+                Skip mod · Keep pool odds
+              </span>
+            </button>
+          </div>
+        )}
 
         {showBailoutSlot && (
           <div className="mt-4 flex flex-col items-center gap-1.5 border-t border-neutral-800/80 pt-3">

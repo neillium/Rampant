@@ -358,6 +358,10 @@ export default function App() {
     engineRef.current?.applyLootAndContinue(card);
   }, []);
 
+  const handleSalvageLoot = useCallback(() => {
+    engineRef.current?.salvageLootDraft();
+  }, []);
+
   const handleSelectSector = useCallback((sector: SectorModifier) => {
     engineRef.current?.selectSectorAndEnter(sector);
   }, []);
@@ -846,6 +850,7 @@ export default function App() {
             bailoutAvailable={hud.bailoutAvailable}
             onSelect={handleSelectLoot}
             onReroll={handleRerollLoot}
+            onSalvage={handleSalvageLoot}
             onEmergencyExtract={handleEmergencyExtract}
           />
         )}
