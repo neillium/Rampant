@@ -113,21 +113,53 @@ interface TearBar {
   accentColor: string;
 }
 
-const MAX_TEAR_HEIGHT_CSS = 24;
-
 // Lazily baked offscreen caches (small grid resolution: ~214x120 for 1280x720 at 6px blocks)
 let cachedGridW = 0;
 let cachedGridH = 0;
 let noiseFrames: HTMLCanvasElement[] | null = null;
 let maskCanvas: HTMLCanvasElement | null = null;
+let maskCtx: CanvasRenderingContext2D | null = null;
+let maskImgData: ImageData | null = null;
+let maskU32: Uint32Array | null = null;
 let darkenCanvas: HTMLCanvasElement | null = null;
+let darkenCtx: CanvasRenderingContext2D | null = null;
+let darkenImgData: ImageData | null = null;
+let darkenU32: Uint32Array | null = null;
 let composedCanvas: HTMLCanvasElement | null = null;
 let composedCtx: CanvasRenderingContext2D | null = null;
 let bakedReachKey = -1;
 let bakedFrameIdx = -1;
 
-let tearStripCanvas: HTMLCanvasElement | null = null;
-let tearStripCtx: CanvasRenderingContext2D | null = null;
+// Cached text metrics for AURA broadcast HUD (avoids per-frame layout/measureText)
+let cachedInstW = -1;
+let cachedBcastText = '';
+let cachedBcastW = 120;
+
+const IS_LITTLE_ENDIAN =
+  typeof Uint32Array !== 'undefined' &&
+  typeof Uint8Array !== 'undefined' &&
+  new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 4;
+
+function packRgba(r: number, g: number, b: number, a: number): number {
+  if (IS_LITTLE_ENDIAN) {
+    return (((a & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
+  }
+  return (((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255)) >>> 0;
+}
+
+function packHexOpaque(hex: string): number {
+  const clean = hex.charCodeAt(0) === 35 ? hex.slice(1) : hex;
+  const n = parseInt(clean, 16);
+  return packRgba((n >> 16) & 255, (n >> 8) & 255, n & 255, 255);
+}
+
+const STATIC_PALETTE_U32 = [
+  packHexOpaque(STATIC_PALETTE[0]),
+  packHexOpaque(STATIC_PALETTE[1]),
+  packHexOpaque(STATIC_PALETTE[2]),
+  packHexOpaque(STATIC_PALETTE[3]),
+  packHexOpaque(STATIC_PALETTE[4]),
+] as const;
 
 // Ephemeral visual-only state
 let lastRoomId = -1;
@@ -335,34 +367,35 @@ function bakeNoiseFrame(gridW: number, gridH: number, seed: number): HTMLCanvasE
   if (!ctx) return canvas;
 
   ctx.imageSmoothingEnabled = false;
+  const imgData = ctx.createImageData(gridW, gridH);
+  const u32 = new Uint32Array(imgData.data.buffer);
+  const total = gridW * gridH;
+
+  const c0 = STATIC_PALETTE_U32[0];
+  const c1 = STATIC_PALETTE_U32[1];
+  const c2 = STATIC_PALETTE_U32[2];
+  const c3 = STATIC_PALETTE_U32[3];
+  const c4 = STATIC_PALETTE_U32[4];
+
   let local = seed | 0;
-  const rand = (): number => {
+  for (let i = 0; i < total; i++) {
     local ^= local << 13;
     local ^= local >>> 17;
     local ^= local << 5;
-    return (local >>> 0) / 4294967296;
-  };
-
-  for (let y = 0; y < gridH; y++) {
-    for (let x = 0; x < gridW; x++) {
-      const pick = rand();
-      let color: string;
-      if (pick < 0.30) {
-        color = STATIC_PALETTE[0]; // #0B1020 near-black
-      } else if (pick < 0.56) {
-        color = STATIC_PALETTE[1]; // #334155 dark grey
-      } else if (pick < 0.78) {
-        color = STATIC_PALETTE[2]; // #64748B light grey
-      } else if (pick < 0.92) {
-        color = STATIC_PALETTE[3]; // #ECE6D4 near-white
-      } else {
-        color = STATIC_PALETTE[4]; // #9FD8E8 ice-blue accent
-      }
-      ctx.fillStyle = color;
-      ctx.fillRect(x, y, 1, 1);
-    }
+    const pick = (local >>> 0) / 4294967296;
+    u32[i] =
+      pick < 0.30
+        ? c0
+        : pick < 0.56
+        ? c1
+        : pick < 0.78
+        ? c2
+        : pick < 0.92
+        ? c3
+        : c4;
   }
 
+  ctx.putImageData(imgData, 0, 0);
   return canvas;
 }
 
@@ -372,7 +405,13 @@ function ensureGridCaches(gridW: number, gridH: number): void {
     cachedGridH === gridH &&
     noiseFrames &&
     maskCanvas &&
+    maskCtx &&
+    maskImgData &&
+    maskU32 &&
     darkenCanvas &&
+    darkenCtx &&
+    darkenImgData &&
+    darkenU32 &&
     composedCanvas &&
     composedCtx
   ) {
@@ -392,10 +431,26 @@ function ensureGridCaches(gridW: number, gridH: number): void {
   maskCanvas = document.createElement('canvas');
   maskCanvas.width = gridW;
   maskCanvas.height = gridH;
+  maskCtx = maskCanvas.getContext('2d');
+  if (maskCtx) {
+    maskImgData = maskCtx.createImageData(gridW, gridH);
+    maskU32 = new Uint32Array(maskImgData.data.buffer);
+  } else {
+    maskImgData = null;
+    maskU32 = null;
+  }
 
   darkenCanvas = document.createElement('canvas');
   darkenCanvas.width = gridW;
   darkenCanvas.height = gridH;
+  darkenCtx = darkenCanvas.getContext('2d');
+  if (darkenCtx) {
+    darkenImgData = darkenCtx.createImageData(gridW, gridH);
+    darkenU32 = new Uint32Array(darkenImgData.data.buffer);
+  } else {
+    darkenImgData = null;
+    darkenU32 = null;
+  }
 
   composedCanvas = document.createElement('canvas');
   composedCanvas.width = gridW;
@@ -408,17 +463,20 @@ function ensureGridCaches(gridW: number, gridH: number): void {
 
 /**
  * Bakes the 8x8 Bayer ordered-dither alpha mask and #0B1020 edge-darkening veil
- * once per discrete reach step change (never per frame).
+ * once per discrete reach step change directly into reusable Uint32Array ImageData
+ * buffers (zero Canvas2D fillStyle string parsing or per-pixel fillRect calls).
  */
 function bakeBayerMasksForReach(reach: number, gridW: number, gridH: number): void {
-  if (!maskCanvas || !darkenCanvas) return;
-  const mCtx = maskCanvas.getContext('2d');
-  const dCtx = darkenCanvas.getContext('2d');
-  if (!mCtx || !dCtx) return;
+  if (!maskCtx || !darkenCtx || !maskImgData || !darkenImgData || !maskU32 || !darkenU32) return;
 
-  mCtx.clearRect(0, 0, gridW, gridH);
-  dCtx.clearRect(0, 0, gridW, gridH);
-  if (reach <= 0.001) return;
+  maskU32.fill(0);
+  darkenU32.fill(0);
+
+  if (reach <= 0.001) {
+    maskCtx.putImageData(maskImgData, 0, 0);
+    darkenCtx.putImageData(darkenImgData, 0, 0);
+    return;
+  }
 
   const { depthX, depthY } = getEdgeDepths(reach);
   const halfW = gridW * 0.5;
@@ -426,10 +484,19 @@ function bakeBayerMasksForReach(reach: number, gridW: number, gridH: number): vo
   const innerX = 1 - depthX;
   const innerY = 1 - depthY;
 
+  const darkHi = packRgba(11, 16, 32, Math.round(PURGE_STATIC_CONFIG.edgeDarkening * 255));
+  const darkMid = packRgba(11, 16, 32, Math.round(PURGE_STATIC_CONFIG.edgeDarkening * 0.7 * 255));
+  const darkLo = packRgba(11, 16, 32, Math.round(PURGE_STATIC_CONFIG.edgeDarkening * 0.4 * 255));
+
+  const maskHi = packRgba(255, 255, 255, Math.round(PURGE_STATIC_CONFIG.edgeOpacity * 255));
+  const maskMid = packRgba(255, 255, 255, Math.round(PURGE_STATIC_CONFIG.edgeOpacity * 0.78 * 255));
+  const maskLo = packRgba(255, 255, 255, Math.round(PURGE_STATIC_CONFIG.edgeOpacity * 0.55 * 255));
+
   for (let y = 0; y < gridH; y++) {
     const ny = Math.abs((y + 0.5 - halfH) / halfH);
     const ty = depthY > 0 ? Math.max(0, (ny - innerY) / depthY) : 0;
     const bayerRow = BAYER_8X8[y & 7];
+    const rowOffset = y * gridW;
 
     for (let x = 0; x < gridW; x++) {
       const nx = Math.abs((x + 0.5 - halfW) / halfW);
@@ -439,56 +506,31 @@ function bakeBayerMasksForReach(reach: number, gridW: number, gridH: number): vo
       // Rectangular vignette with gentle corner tuck (stays 0 strictly inside clear center)
       const edgeT = Math.min(1, Math.max(tx, ty) + 0.22 * Math.min(tx, ty));
       const threshold = bayerRow[x & 7] / 64;
+      const idx = rowOffset + x;
 
       // Stepped #0B1020 base darkening toward the very edge (capped at edgeDarkening)
       if (edgeT > threshold * 0.92 + 0.08) {
-        const darkAlpha =
-          edgeT > 0.72
-            ? PURGE_STATIC_CONFIG.edgeDarkening
-            : edgeT > 0.42
-            ? PURGE_STATIC_CONFIG.edgeDarkening * 0.7
-            : PURGE_STATIC_CONFIG.edgeDarkening * 0.4;
-        dCtx.fillStyle = `rgba(11, 16, 32, ${darkAlpha.toFixed(3)})`;
-        dCtx.fillRect(x, y, 1, 1);
+        darkenU32[idx] = edgeT > 0.72 ? darkHi : edgeT > 0.42 ? darkMid : darkLo;
       }
 
       // Stepped Bayer-dithered static noise mask (peak edgeOpacity right at the screen edge)
       if (edgeT > threshold) {
-        const blockAlpha =
-          edgeT > 0.75
-            ? PURGE_STATIC_CONFIG.edgeOpacity
-            : edgeT > 0.45
-            ? PURGE_STATIC_CONFIG.edgeOpacity * 0.78
-            : PURGE_STATIC_CONFIG.edgeOpacity * 0.55;
-        mCtx.fillStyle = `rgba(255, 255, 255, ${blockAlpha.toFixed(3)})`;
-        mCtx.fillRect(x, y, 1, 1);
+        maskU32[idx] = edgeT > 0.75 ? maskHi : edgeT > 0.45 ? maskMid : maskLo;
       }
     }
   }
-}
 
-function ensureTearStripCanvas(backingWidth: number, dpr: number): CanvasRenderingContext2D | null {
-  const targetH = Math.ceil(MAX_TEAR_HEIGHT_CSS * dpr) + 4;
-  if (!tearStripCanvas) {
-    tearStripCanvas = document.createElement('canvas');
-    tearStripCtx = tearStripCanvas.getContext('2d');
-  }
-  if (tearStripCanvas.width !== backingWidth || tearStripCanvas.height < targetH) {
-    tearStripCanvas.width = Math.max(1, backingWidth);
-    tearStripCanvas.height = targetH;
-    tearStripCtx = tearStripCanvas.getContext('2d');
-  }
-  if (tearStripCtx) {
-    tearStripCtx.imageSmoothingEnabled = false;
-  }
-  return tearStripCtx;
+  maskCtx.putImageData(maskImgData, 0, 0);
+  darkenCtx.putImageData(darkenImgData, 0, 0);
 }
 
 function updateAndDrawEdgeTearBars(
   ctx: CanvasRenderingContext2D,
   viewW: number,
   viewH: number,
-  dpr: number,
+  gridW: number,
+  gridH: number,
+  blockPx: number,
   worldTime: number,
   reach: number
 ): void {
@@ -522,39 +564,49 @@ function updateAndDrawEdgeTearBars(
     nextTearAt = worldTime + PURGE_STATIC_CONFIG.tearMinGapSec + nextRand() * 0.85;
   }
 
-  if (tearBars.length === 0) return;
-
-  const canvas = ctx.canvas;
-  const stripCtx = ensureTearStripCanvas(canvas.width, dpr);
-  const effectiveDpr = canvas.width / Math.max(1, viewW);
+  if (tearBars.length === 0 || !darkenCanvas || !composedCanvas) return;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
   for (const bar of tearBars) {
-    const srcY = Math.max(0, Math.round(bar.y * effectiveDpr));
-    const srcH = Math.max(1, Math.min(canvas.height - srcY, Math.round(bar.h * effectiveDpr)));
-    const drawH = srcH / effectiveDpr;
-    const drawY = srcY / effectiveDpr;
+    const drawY = Math.max(0, Math.round(bar.y));
+    const drawH = Math.max(blockPx, Math.min(viewH - drawY, Math.round(bar.h)));
+    const srcGridY = Math.max(0, Math.min(gridH - 1, Math.floor(drawY / blockPx)));
+    const srcGridH = Math.max(1, Math.min(gridH - srcGridY, Math.ceil(drawH / blockPx)));
 
-    if (stripCtx && tearStripCanvas) {
-      stripCtx.clearRect(0, 0, tearStripCanvas.width, srcH);
-      stripCtx.drawImage(canvas, 0, srcY, canvas.width, srcH, 0, 0, canvas.width, srcH);
-      ctx.drawImage(
-        tearStripCanvas,
-        0,
-        0,
-        canvas.width,
-        srcH,
-        bar.shiftX,
-        drawY,
-        viewW,
-        drawH
-      );
-    }
+    // Draw the tear offset directly from the already-baked offscreen static/darken
+    // grid canvases (avoids copying from live ctx.canvas and eliminates GPU pipeline stalls).
+    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(0, drawY, viewW, drawH);
+
+    ctx.globalAlpha = 1;
+    ctx.drawImage(
+      darkenCanvas,
+      0,
+      srcGridY,
+      gridW,
+      srcGridH,
+      bar.shiftX,
+      drawY,
+      gridW * blockPx,
+      drawH
+    );
+    ctx.drawImage(
+      composedCanvas,
+      0,
+      srcGridY,
+      gridW,
+      srcGridH,
+      bar.shiftX,
+      drawY,
+      gridW * blockPx,
+      drawH
+    );
 
     ctx.fillStyle = '#0B1020';
-    ctx.globalAlpha = 0.65;
+    ctx.globalAlpha = 0.75;
     if (bar.shiftX > 0) {
       ctx.fillRect(0, drawY, bar.shiftX, drawH);
     } else {
@@ -650,8 +702,10 @@ function drawAuraTransmission(
   ctx.textBaseline = 'middle';
 
   ctx.font = 'bold 12px "Silkscreen", "DotGothic16", monospace';
-  const instW = Math.ceil(ctx.measureText(instructionText).width);
-  const plateW = Math.min(viewW - 24, instW + 30);
+  if (cachedInstW < 0) {
+    cachedInstW = Math.ceil(ctx.measureText(instructionText).width);
+  }
+  const plateW = Math.min(viewW - 24, cachedInstW + 30);
   const plateH = 24;
   const plateX = Math.round(centerX - plateW / 2);
 
@@ -674,8 +728,11 @@ function drawAuraTransmission(
 
   const bcast = buildAuraBroadcastText(worldTime, reducedMotion);
   ctx.font = 'bold 11px "DotGothic16", "Silkscreen", monospace';
-  const bcastMaxW = Math.ceil(ctx.measureText(bcast.text).width);
-  const bcastBoxW = Math.min(viewW - 24, Math.max(120, bcastMaxW + 18));
+  if (bcast.text !== cachedBcastText) {
+    cachedBcastText = bcast.text;
+    cachedBcastW = Math.ceil(ctx.measureText(bcast.text).width);
+  }
+  const bcastBoxW = Math.min(viewW - 24, Math.max(120, cachedBcastW + 18));
   const bcastBoxH = 19;
   const bcastX = Math.round(centerX - bcastBoxW / 2);
   const bcastY = plateTop + plateH + 4;
@@ -747,7 +804,7 @@ export function renderPurgeStaticVignette(
     initDevPreview();
   }
 
-  const { viewW, viewH, worldTime, dpr, roomId } = params;
+  const { viewW, viewH, worldTime, roomId } = params;
   const resolved = resolvePurgeState(params);
 
   // Detect room change or clock rewind -> kick off quick 4-step retreat instead of lingering
@@ -792,13 +849,15 @@ export function renderPurgeStaticVignette(
     }
   }
 
-  lastDisplayReach = displayReach;
-  if (displayReach <= 0.001) return;
-
   const blockPx = Math.max(2, PURGE_STATIC_CONFIG.blockSizeArtPx);
   const gridW = Math.max(8, Math.ceil(viewW / blockPx));
   const gridH = Math.max(8, Math.ceil(viewH / blockPx));
+  // Pre-warm grid caches even while displayReach === 0 so static activation never causes a first-frame spike
   ensureGridCaches(gridW, gridH);
+
+  lastDisplayReach = displayReach;
+  if (displayReach <= 0.001) return;
+
   if (!noiseFrames || !maskCanvas || !darkenCanvas || !composedCanvas || !composedCtx) return;
 
   const reachKey = Math.round(displayReach * 1000);
@@ -832,7 +891,7 @@ export function renderPurgeStaticVignette(
 
   // Edge-only narrow tear bars (disabled in reduced motion and during retreat)
   if (!prefersReducedMotion && !isRetreating) {
-    updateAndDrawEdgeTearBars(ctx, viewW, viewH, dpr, worldTime, displayReach);
+    updateAndDrawEdgeTearBars(ctx, viewW, viewH, gridW, gridH, blockPx, worldTime, displayReach);
   }
 }
 

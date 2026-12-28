@@ -104,25 +104,396 @@ class SoundEngine {
     osc.stop(now + 0.13);
   }
 
-  public playTotemDeploy(): void {
+  /**
+   * Tuning Spear drop audio for The Conduit.
+   * Full/deeper harmonic thump + chime when the instant burst heal fires (`burstReady = true`),
+   * or a lighter muted chime when `totemBurstHealCd > 0` (`burstReady = false`).
+   */
+  public playTotemDeploy(burstReady = true): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    const freqs = [330, 495, 660];
+    // Tuning Spear landing thump (deeper & fuller when burst heal is ready)
+    const thump = ctx.createOscillator();
+    const thumpGain = ctx.createGain();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(burstReady ? 142 : 178, now);
+    thump.frequency.exponentialRampToValueAtTime(burstReady ? 44 : 76, now + (burstReady ? 0.24 : 0.14));
+    thumpGain.gain.setValueAtTime(burstReady ? 0.22 : 0.095, now);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + (burstReady ? 0.26 : 0.16));
+    thump.connect(thumpGain);
+    thumpGain.connect(ctx.destination);
+    thump.start(now);
+    thump.stop(now + (burstReady ? 0.28 : 0.18));
+
+    if (burstReady) {
+      // Warm lower harmonic foundation underneath the chime
+      const harm = ctx.createOscillator();
+      const harmGain = ctx.createGain();
+      harm.type = 'sine';
+      harm.frequency.setValueAtTime(165, now);
+      harm.frequency.exponentialRampToValueAtTime(165 * 1.04, now + 0.38);
+      harmGain.gain.setValueAtTime(0.1, now);
+      harmGain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+      harm.connect(harmGain);
+      harmGain.connect(ctx.destination);
+      harm.start(now);
+      harm.stop(now + 0.42);
+    }
+
+    // Brass-gold / cyan harmonic tuning chime (softer & lighter when burst heal is on CD)
+    const freqs = burstReady ? [330, 495, 660] : [392, 587.33];
+    const chimeGainPeak = burstReady ? 0.08 : 0.042;
+    const chimeDur = burstReady ? 0.32 : 0.19;
     freqs.forEach((f, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, now + idx * 0.045);
-      osc.frequency.exponentialRampToValueAtTime(f * 1.15, now + idx * 0.045 + 0.24);
-      gain.gain.setValueAtTime(0.07, now + idx * 0.045);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.045 + 0.26);
+      osc.frequency.setValueAtTime(f, now + idx * 0.042);
+      osc.frequency.exponentialRampToValueAtTime(f * (burstReady ? 1.12 : 1.04), now + idx * 0.042 + chimeDur);
+      gain.gain.setValueAtTime(chimeGainPeak, now + idx * 0.042);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.042 + chimeDur + 0.04);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now + idx * 0.045);
-      osc.stop(now + idx * 0.045 + 0.28);
+      osc.start(now + idx * 0.042);
+      osc.stop(now + idx * 0.042 + chimeDur + 0.06);
     });
+  }
+
+  /** Crisp rising electric harmonic chime when Conduit's Sanctuary Totem reaches max (3) Resonance Charge pips. */
+  public playConduitChargeMax(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 1046.5];
+    notes.forEach((freq, i) => {
+      const start = now + i * 0.045;
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i === 2 ? 'triangle' : 'sine';
+      overtone.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.035, start + 0.18);
+      overtone.frequency.setValueAtTime(freq * 2, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(i === 2 ? 0.09 : 0.072, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      const oGain = ctx.createGain();
+      oGain.gain.setValueAtTime(0.028, start);
+      oGain.gain.exponentialRampToValueAtTime(0.001, start + 0.15);
+      osc.connect(gain);
+      overtone.connect(oGain);
+      gain.connect(ctx.destination);
+      oGain.connect(ctx.destination);
+      osc.start(start);
+      overtone.start(start);
+      osc.stop(start + 0.26);
+      overtone.stop(start + 0.17);
+    });
+  }
+
+  /** Snappy high-voltage railgun crack (white-core electric snap + quick pitch drop) for empowered Arc Rail shots. */
+  public playConduitArcRail(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. White-core electric crackle snap
+    const dur = 0.065;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.0);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const bpf = ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(4200, now);
+    bpf.frequency.exponentialRampToValueAtTime(1400, now + dur);
+    bpf.Q.value = 2.4;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.11, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bpf);
+    bpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + dur + 0.01);
+
+    // 2. Quick high-voltage railgun pitch drop
+    const zap = ctx.createOscillator();
+    const lpf = ctx.createBiquadFilter();
+    const zGain = ctx.createGain();
+    zap.type = 'sawtooth';
+    zap.frequency.setValueAtTime(2200, now);
+    zap.frequency.exponentialRampToValueAtTime(420, now + 0.095);
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(4800, now);
+    zGain.gain.setValueAtTime(0.085, now);
+    zGain.gain.exponentialRampToValueAtTime(0.001, now + 0.105);
+    zap.connect(lpf);
+    lpf.connect(zGain);
+    zGain.connect(ctx.destination);
+    zap.start(now);
+    zap.stop(now + 0.11);
+
+    // 3. Punchy low rail body kick
+    const kick = ctx.createOscillator();
+    const kGain = ctx.createGain();
+    kick.type = 'triangle';
+    kick.frequency.setValueAtTime(310, now);
+    kick.frequency.exponentialRampToValueAtTime(85, now + 0.06);
+    kGain.gain.setValueAtTime(0.09, now);
+    kGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    kick.connect(kGain);
+    kGain.connect(ctx.destination);
+    kick.start(now);
+    kick.stop(now + 0.07);
+  }
+
+  /** Deep resonant bass thoom layered with a bright cyan electric crackle for Cataclysm Arc totem cooldown reset. */
+  public playConduitSuperReset(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Deep resonant bass thoom
+    const bass = ctx.createOscillator();
+    const bGain = ctx.createGain();
+    bass.type = 'sine';
+    bass.frequency.setValueAtTime(118, now);
+    bass.frequency.exponentialRampToValueAtTime(30, now + 0.38);
+    bGain.gain.setValueAtTime(0.28, now);
+    bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    bass.connect(bGain);
+    bGain.connect(ctx.destination);
+    bass.start(now);
+    bass.stop(now + 0.44);
+
+    // 2. Resonant cyan fifth shimmer
+    const chime = ctx.createOscillator();
+    const cGain = ctx.createGain();
+    chime.type = 'triangle';
+    chime.frequency.setValueAtTime(660, now);
+    chime.frequency.exponentialRampToValueAtTime(880, now + 0.18);
+    cGain.gain.setValueAtTime(0.001, now);
+    cGain.gain.linearRampToValueAtTime(0.07, now + 0.015);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    chime.connect(cGain);
+    cGain.connect(ctx.destination);
+    chime.start(now);
+    chime.stop(now + 0.3);
+
+    // 3. Bright cyan electric crackle
+    const dur = 0.22;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.65);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const bpf = ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(2800, now);
+    bpf.frequency.exponentialRampToValueAtTime(680, now + dur);
+    bpf.Q.value = 1.9;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.16, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bpf);
+    bpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + dur + 0.01);
+  }
+
+  private lastMoltenImpactAt = 0;
+
+  /** Weighty low-mid metallic thump-bang for Firewall's empowered Slag Rounds and post-Ram molten rounds. */
+  public playFirewallSlagShot(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Heavy low-mid slug thump
+    const slug = ctx.createOscillator();
+    const lpf = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    slug.type = 'sawtooth';
+    slug.frequency.setValueAtTime(190, now);
+    slug.frequency.exponentialRampToValueAtTime(52, now + 0.13);
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(680, now);
+    gain.gain.setValueAtTime(0.17, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    slug.connect(lpf);
+    lpf.connect(gain);
+    gain.connect(ctx.destination);
+    slug.start(now);
+    slug.stop(now + 0.15);
+
+    // 2. Metallic brass chamber bang
+    const metal = ctx.createOscillator();
+    const mBpf = ctx.createBiquadFilter();
+    const mGain = ctx.createGain();
+    metal.type = 'square';
+    metal.frequency.setValueAtTime(420, now);
+    metal.frequency.exponentialRampToValueAtTime(185, now + 0.055);
+    mBpf.type = 'bandpass';
+    mBpf.frequency.setValueAtTime(920, now);
+    mBpf.Q.value = 3.2;
+    mGain.gain.setValueAtTime(0.07, now);
+    mGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    metal.connect(mBpf);
+    mBpf.connect(mGain);
+    mGain.connect(ctx.destination);
+    metal.start(now);
+    metal.stop(now + 0.065);
+
+    // 3. Punchy mid-range powder crack
+    const dur = 0.075;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.9);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const bpf = ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(860, now);
+    bpf.Q.value = 1.4;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.11, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bpf);
+    bpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + dur + 0.01);
+  }
+
+  /** Short crisp brass-spark clink/zip when a bolt punches through an Aegis Barricade to consume a Kinetic stack. */
+  public playFirewallApertureCharge(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Crisp metallic brass clink
+    const clink = ctx.createOscillator();
+    const cGain = ctx.createGain();
+    clink.type = 'triangle';
+    clink.frequency.setValueAtTime(1680, now);
+    clink.frequency.exponentialRampToValueAtTime(2480, now + 0.042);
+    cGain.gain.setValueAtTime(0.001, now);
+    cGain.gain.linearRampToValueAtTime(0.09, now + 0.004);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    clink.connect(cGain);
+    cGain.connect(ctx.destination);
+    clink.start(now);
+    clink.stop(now + 0.08);
+
+    // 2. Quick spark zip
+    const dur = 0.048;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.3);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.setValueAtTime(2600, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.085, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(hpf);
+    hpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + dur + 0.01);
+  }
+
+  /** Crunchy sizzling burst + metallic scatter for Firewall Shatter Spall molten shrapnel cones. */
+  public playFirewallMoltenShrapnel(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Crunchy sizzling noise burst
+    const dur = 0.16;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.5);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const bpf = ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(2900, now);
+    bpf.frequency.exponentialRampToValueAtTime(780, now + dur);
+    bpf.Q.value = 1.6;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.15, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bpf);
+    bpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + dur + 0.015);
+
+    // 2. Metallic shrapnel scatter pings (3 quick staggered high ticks)
+    const pings = [1180, 1560, 980];
+    pings.forEach((freq, i) => {
+      const start = now + i * 0.022;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.58, start + 0.055);
+      gain.gain.setValueAtTime(0.075, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.06);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.065);
+    });
+  }
+
+  /** Heavy molten slug impact thump (throttled at 45ms). */
+  public playMoltenImpact(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastMoltenImpactAt < 0.045) return;
+    this.lastMoltenImpactAt = now;
+
+    const osc = ctx.createOscillator();
+    const lpf = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(64, now + 0.085);
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(620, now);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(lpf);
+    lpf.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.095);
   }
 
   public playTotemHeal(): void {
@@ -267,6 +638,242 @@ class SoundEngine {
     humB.start(now);
     humA.stop(now + 1.18);
     humB.stop(now + 1.18);
+  }
+
+  /**
+   * Quick, smooth downward phase-whoosh / low-pass sweep when The Glitch drops a decoy
+   * and slips into Phase Stealth.
+   */
+  public playGlitchPhaseStealthDrop(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Smooth low-pass swept noise whoosh dropping downward
+    const dur = 0.24;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const env = Math.sin((i / bufferSize) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(2400, now);
+    lpf.frequency.exponentialRampToValueAtTime(170, now + dur);
+    lpf.Q.value = 3.2;
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.18, now + 0.03);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(lpf);
+    lpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + dur + 0.02);
+
+    // 2. Silky downward phase sine sweep (feels like dropping off the grid)
+    const osc = ctx.createOscillator();
+    const oGain = ctx.createGain();
+    const oFilter = ctx.createBiquadFilter();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(105, now + 0.22);
+    oFilter.type = 'lowpass';
+    oFilter.frequency.setValueAtTime(1100, now);
+    oFilter.frequency.exponentialRampToValueAtTime(260, now + 0.22);
+    oGain.gain.setValueAtTime(0.001, now);
+    oGain.gain.linearRampToValueAtTime(0.14, now + 0.02);
+    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+
+    osc.connect(oFilter);
+    oFilter.connect(oGain);
+    oGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+
+  /**
+   * Crisp high-tech digital tear / metallic slice chime for The Glitch hitting Corrupted targets
+   * during Dash, synchronized to the 0.038s hit-stop frame.
+   */
+  public playGlitchSliceChime(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Sharp digital slice noise transient
+    const sliceDur = 0.085;
+    const bufferSize = Math.floor(ctx.sampleRate * sliceDur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.2);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const bpf = ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(3400, now);
+    bpf.frequency.exponentialRampToValueAtTime(640, now + sliceDur);
+    bpf.Q.value = 3.8;
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.24, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + sliceDur);
+
+    noise.connect(bpf);
+    bpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + sliceDur + 0.01);
+
+    // 2. Metallic digital-tear transient (fast stepped downward sawtooth edge)
+    const tear = ctx.createOscillator();
+    const tearFilter = ctx.createBiquadFilter();
+    const tearGain = ctx.createGain();
+    tear.type = 'sawtooth';
+    tear.frequency.setValueAtTime(2150, now);
+    tear.frequency.exponentialRampToValueAtTime(340, now + 0.055);
+    tearFilter.type = 'bandpass';
+    tearFilter.frequency.setValueAtTime(2200, now);
+    tearFilter.Q.value = 4.5;
+    tearGain.gain.setValueAtTime(0.11, now);
+    tearGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    tear.connect(tearFilter);
+    tearFilter.connect(tearGain);
+    tearGain.connect(ctx.destination);
+    tear.start(now);
+    tear.stop(now + 0.065);
+
+    // 3. High-frequency digital crystal chime (two pure sine overtones at 1320Hz & 1760Hz)
+    const chimeDur = 0.22;
+    const freqs = [1320, 1760];
+    for (const freq of freqs) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.94, now + chimeDur);
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + chimeDur);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + chimeDur + 0.02);
+    }
+
+    // 4. Crisp punchy sub transient for physical blade impact
+    const sub = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(380, now);
+    sub.frequency.exponentialRampToValueAtTime(90, now + 0.07);
+    sGain.gain.setValueAtTime(0.22, now);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    sub.connect(sGain);
+    sGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.08);
+  }
+
+  private lastGlitchOrbTickMs = 0;
+
+  /**
+   * Punchy, low sub-bass thump-pop for Glitch Phase Purge shockwaves and decoy detonations.
+   */
+  public playGlitchPhasePop(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Sub-bass thump dropping smoothly into low punch
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(132, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.19);
+    subGain.gain.setValueAtTime(0.28, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.22);
+
+    // 2. Crisp short hollow pop transient
+    const pop = ctx.createOscillator();
+    const popGain = ctx.createGain();
+    pop.type = 'triangle';
+    pop.frequency.setValueAtTime(640, now);
+    pop.frequency.exponentialRampToValueAtTime(160, now + 0.05);
+    popGain.gain.setValueAtTime(0.14, now);
+    popGain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    pop.connect(popGain);
+    popGain.connect(ctx.destination);
+    pop.start(now);
+    pop.stop(now + 0.06);
+
+    // 3. Subtle filtered crackle burst
+    const dur = 0.09;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.4);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const bpf = ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(980, now);
+    bpf.frequency.exponentialRampToValueAtTime(320, now + dur);
+    bpf.Q.value = 1.8;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.1, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bpf);
+    bpf.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + dur + 0.01);
+  }
+
+  /**
+   * Soft higher-pitched crystalline tick when Phase Purge / Chain Leak impacts a target.
+   * Throttled to 35ms so dense cascades stay crisp without clipping.
+   */
+  public playGlitchOrbTick(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastGlitchOrbTickMs < 35) return;
+    this.lastGlitchOrbTickMs = nowMs;
+
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const baseFreq = 1520 + (Math.random() - 0.5) * 180;
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.18, now + 0.045);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.065, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
   }
 
   public playDash(): void {

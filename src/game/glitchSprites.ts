@@ -479,6 +479,51 @@ export function getGlitchCrashedEnemyCanvas(src: HTMLCanvasElement): HTMLCanvasE
   return out;
 }
 
+const flashEnemyCache = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+
+/**
+ * Palette-swaps enemy sprite into Glitch's electric violet/white flash state
+ * (#0B1020 outline, #c4b5fd electric violet, #ffffff brilliant white).
+ */
+export function getGlitchFlashEnemyCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
+  const existing = flashEnemyCache.get(src);
+  if (existing) return existing;
+  const out = document.createElement('canvas');
+  out.width = src.width;
+  out.height = src.height;
+  const ctx = out.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(src, 0, 0);
+    const img = ctx.getImageData(0, 0, out.width, out.height);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 128) {
+        d[i + 3] = 0;
+        continue;
+      }
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      if (lum < 38) {
+        d[i] = 11;
+        d[i + 1] = 16;
+        d[i + 2] = 32; // #0B1020 dark outline
+      } else if (lum > 140) {
+        d[i] = 255;
+        d[i + 1] = 255;
+        d[i + 2] = 255; // #ffffff bright white core
+      } else {
+        d[i] = 196;
+        d[i + 1] = 181;
+        d[i + 2] = 253; // #c4b5fd electric violet
+      }
+      d[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  flashEnemyCache.set(src, out);
+  return out;
+}
+
 function buildBundle(
   img: HTMLImageElement,
   fallbackW = GLITCH_FRAME_W,

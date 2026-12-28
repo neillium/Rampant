@@ -85,6 +85,25 @@ export interface GlitchPixelLineFx {
   kind: 'chain_leak' | 'crash_blink';
 }
 
+export interface GlitchSlashLine {
+  x: number;
+  y: number;
+  angle: number;
+  length: number;
+  elapsed: number;
+  duration: number; // 3 stepped frames (~0.22s)
+}
+
+export interface GlitchTearBar {
+  x: number;
+  y: number;
+  vx: number;
+  width: number;
+  color: string;
+  elapsed: number;
+  duration: number; // 3 stepped frames (~0.22s)
+}
+
 export interface GlitchEnemyStatusVisual {
   x: number;
   y: number;
@@ -92,8 +111,10 @@ export interface GlitchEnemyStatusVisual {
   slowActive: boolean;
   bleedActive: boolean;
   crashActive: boolean;
+  corruptFlashActive?: boolean;
   sprite: HTMLCanvasElement | null;
   crashedSprite: HTMLCanvasElement | null;
+  flashSprite?: HTMLCanvasElement | null;
   drawX: number;
   drawY: number;
   flipX: 1 | -1;
@@ -200,6 +221,8 @@ export class GlitchFxRenderer {
 
   public echoPhantoms: GlitchEchoPhantom[] = [];
   public slashArcs: GlitchSlashArc[] = [];
+  public slashLines: GlitchSlashLine[] = [];
+  public tearBars: GlitchTearBar[] = [];
   public decoyBursts: GlitchDecoyBurst[] = [];
   public pixelLines: GlitchPixelLineFx[] = [];
   public muzzleFlashes: GlitchMuzzleFlashPx[] = [];
@@ -230,6 +253,8 @@ export class GlitchFxRenderer {
   public clear(): void {
     this.echoPhantoms.length = 0;
     this.slashArcs.length = 0;
+    this.slashLines.length = 0;
+    this.tearBars.length = 0;
     this.decoyBursts.length = 0;
     this.pixelLines.length = 0;
     this.muzzleFlashes.length = 0;
@@ -248,6 +273,27 @@ export class GlitchFxRenderer {
 
   public addSlashArc(x: number, y: number, angle: number, radius = 28): void {
     this.slashArcs.push({ x, y, angle, radius, elapsed: 0, duration: 0.3 });
+  }
+
+  public addCorruptedSlash(
+    x: number,
+    y: number,
+    angle: number,
+    length = 68,
+    duration = 0.22
+  ): void {
+    this.slashLines.push({ x, y, angle, length, elapsed: 0, duration });
+  }
+
+  public addTearBar(
+    x: number,
+    y: number,
+    vx: number,
+    width: number,
+    color: string = GLITCH_PALETTE.violetLight,
+    duration = 0.22
+  ): void {
+    this.tearBars.push({ x, y, vx, width, color, elapsed: 0, duration });
   }
 
   public addDecoyBurst(x: number, y: number, maxRadius = 42): void {
@@ -302,6 +348,20 @@ export class GlitchFxRenderer {
         this.slashArcs.splice(i, 1);
       }
     }
+    for (let i = this.slashLines.length - 1; i >= 0; i--) {
+      this.slashLines[i].elapsed += dt;
+      if (this.slashLines[i].elapsed >= this.slashLines[i].duration) {
+        this.slashLines.splice(i, 1);
+      }
+    }
+    for (let i = this.tearBars.length - 1; i >= 0; i--) {
+      const tb = this.tearBars[i];
+      tb.elapsed += dt;
+      tb.x += tb.vx * dt;
+      if (tb.elapsed >= tb.duration) {
+        this.tearBars.splice(i, 1);
+      }
+    }
     for (let i = this.decoyBursts.length - 1; i >= 0; i--) {
       this.decoyBursts[i].elapsed += dt;
       if (this.decoyBursts[i].elapsed >= this.decoyBursts[i].duration) {
@@ -337,6 +397,8 @@ export class GlitchFxRenderer {
     const hasWork =
       this.echoPhantoms.length > 0 ||
       this.slashArcs.length > 0 ||
+      this.slashLines.length > 0 ||
+      this.tearBars.length > 0 ||
       this.decoyBursts.length > 0 ||
       this.pixelLines.length > 0 ||
       this.muzzleFlashes.length > 0 ||
@@ -387,8 +449,17 @@ export class GlitchFxRenderer {
       const cy = Math.round(es.y / FX_SCALE);
       const rad = Math.max(4, Math.round(es.radius / FX_SCALE));
 
-      // System Crash: 2-tone violet sprite swap with 2-3 horizontal pixel bands shifted
-      if (es.crashActive && es.crashedSprite) {
+      // Corrupted Dash execution electric violet/white enemy sprite flash
+      if (es.corruptFlashActive && es.flashSprite) {
+        const spr = es.flashSprite;
+        const dx = Math.round(es.drawX / FX_SCALE);
+        const dy = Math.round(es.drawY / FX_SCALE);
+        fxCtx.save();
+        fxCtx.translate(cx, cy);
+        fxCtx.scale(es.flipX, 1);
+        fxCtx.drawImage(spr, dx, dy);
+        fxCtx.restore();
+      } else if (es.crashActive && es.crashedSprite) {
         const spr = es.crashedSprite;
         const sw = spr.width;
         const sh = spr.height;
@@ -479,6 +550,72 @@ export class GlitchFxRenderer {
           fxCtx.fillStyle = GLITCH_PALETTE.silver;
           fxCtx.fillRect(ix, iy, 1, 1);
         }
+      }
+    }
+
+    // 4b. Sharp Corrupted Dash diagonal slash lines (white/silver-violet line cutting through enemy along dash direction)
+    for (const sl of this.slashLines) {
+      const frame = Math.min(2, Math.floor((sl.elapsed / Math.max(0.01, sl.duration)) * 3));
+      const cx = Math.round(sl.x / FX_SCALE);
+      const cy = Math.round(sl.y / FX_SCALE);
+      const hl = Math.max(8, Math.round((sl.length * 0.5) / FX_SCALE));
+      const cosA = Math.cos(sl.angle);
+      const sinA = Math.sin(sl.angle);
+      const perpX = -sinA;
+      const perpY = cosA;
+
+      const x0 = cx - cosA * hl;
+      const y0 = cy - sinA * hl;
+      const x1 = cx + cosA * hl;
+      const y1 = cy + sinA * hl;
+
+      if (frame === 0) {
+        // Frame 0: Razor-sharp white/silver core with 2px silver-violet edge and dark backing ticks
+        plotThickPixelLine(fxCtx, x0, y0, x1, y1, GLITCH_PALETTE.violetMid);
+        plotBresenham(fxCtx, x0, y0, x1, y1, GLITCH_PALETTE.silver);
+        plotBresenham(fxCtx, x0 + perpX, y0 + perpY, x1 + perpX, y1 + perpY, GLITCH_PALETTE.violetLight, 2);
+        // Small perpendicular accent bars
+        const t1X = cx - cosA * (hl * 0.4);
+        const t1Y = cy - sinA * (hl * 0.4);
+        const t2X = cx + cosA * (hl * 0.4);
+        const t2Y = cy + sinA * (hl * 0.4);
+        plotBresenham(fxCtx, t1X - perpX * 3, t1Y - perpY * 3, t1X + perpX * 3, t1Y + perpY * 3, GLITCH_PALETTE.silver);
+        plotBresenham(fxCtx, t2X - perpX * 3, t2Y - perpY * 3, t2X + perpX * 3, t2Y + perpY * 3, GLITCH_PALETTE.silver);
+      } else if (frame === 1) {
+        // Frame 1: Stepped glitch desync offset
+        const jx = Math.round(perpX * 1.5);
+        const jy = Math.round(perpY * 1.5);
+        plotBresenham(fxCtx, x0 + jx, y0 + jy, x1 + jx, y1 + jy, GLITCH_PALETTE.violetLight, 1);
+        plotBresenham(fxCtx, x0 - jx, y0 - jy, x1 - jx, y1 - jy, GLITCH_PALETTE.violetMid, 1);
+        plotBresenham(fxCtx, x0, y0, x1, y1, GLITCH_PALETTE.silver, 3);
+      } else {
+        // Frame 2: Dissolving pixel stubs
+        plotBresenham(fxCtx, x0, y0, x1, y1, GLITCH_PALETTE.violetMid, 5);
+      }
+    }
+
+    // 4c. Horizontal pixel "glitch tear" bars (2px screen tall slivers snapping left/right with 1px outline)
+    for (const tb of this.tearBars) {
+      const frame = Math.min(2, Math.floor((tb.elapsed / Math.max(0.01, tb.duration)) * 3));
+      // Stepped horizontal offset at 12 fps
+      const stepOffset = Math.floor(tb.elapsed * LINE_FPS) * (tb.vx > 0 ? 2 : -2);
+      const lx = Math.round((tb.x + stepOffset) / FX_SCALE);
+      const ly = Math.round(tb.y / FX_SCALE);
+      const lw = Math.max(3, Math.round(tb.width / FX_SCALE));
+      const halfW = Math.floor(lw / 2);
+
+      // Dark backing outline
+      fxCtx.fillStyle = GLITCH_PALETTE.outline;
+      fxCtx.fillRect(lx - halfW - 1, ly - 1, lw + 2, 3);
+
+      // 1 art pixel tall on low-res surface = exactly 2 screen pixels tall!
+      fxCtx.fillStyle = frame === 0 ? GLITCH_PALETTE.silver : tb.color;
+      fxCtx.fillRect(lx - halfW, ly, lw, 1);
+
+      // Frame 1/2 inner sub-sliver for digital jitter
+      if (frame === 1) {
+        fxCtx.fillStyle = GLITCH_PALETTE.silver;
+        fxCtx.fillRect(lx - Math.floor(halfW * 0.4), ly, Math.max(2, Math.floor(lw * 0.4)), 1);
       }
     }
 

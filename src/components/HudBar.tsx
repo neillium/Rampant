@@ -5,6 +5,7 @@ import {
   getTierProgressView,
   rarityToPerkTier,
 } from '../game/perkLevels';
+import { SECTOR_ANOMALY_META } from '../game/sectorMap';
 import { HudSnapshot } from '../game/types';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PixelIcon } from './PixelIcon';
@@ -131,7 +132,12 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
     : '';
   const contractExpanded = useTransientReveal(contractKey, hasContract);
 
-  const hasPillRow = hasPurge || hasOverclock || hasAnomaly || hasBossOverclock || hasContract;
+  const hasLowGrav = Boolean(hud.lowGravityVisualActive);
+  const lowGravKey = hasLowGrav ? hud.lowGravityRoomKey ?? 'lowg' : '';
+  const lowGravExpanded = useTransientReveal(lowGravKey, hasLowGrav);
+
+  const hasPillRow =
+    hasPurge || hasOverclock || hasAnomaly || hasBossOverclock || hasContract || hasLowGrav;
 
   useLayoutEffect(() => {
     if (!onHeightChange) return;
@@ -160,7 +166,7 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
       window.removeEventListener('orientationchange', measure);
       vv?.removeEventListener('resize', measure);
     };
-  }, [onHeightChange, showBossBar, hasPillRow, hasContract, purgeExpanded, overclockExpanded, anomalyExpanded, contractExpanded]);
+  }, [onHeightChange, showBossBar, hasPillRow, hasContract, purgeExpanded, overclockExpanded, anomalyExpanded, contractExpanded, hasLowGrav, lowGravExpanded]);
 
   const bossPct = showBossBar
     ? Math.max(0, Math.min(100, (hud.bossHp / Math.max(1, hud.bossMaxHp)) * 100))
@@ -406,6 +412,29 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
                 {hud.corruptedAnomaly.roomsLeft !== undefined && (
                   <span>{hud.corruptedAnomaly.roomsLeft}</span>
                 )}
+              </div>
+            )}
+
+            {hasLowGrav && (
+              <div
+                tabIndex={0}
+                title={SECTOR_ANOMALY_META.low_gravity.label}
+                aria-label={`LOW-G: ${SECTOR_ANOMALY_META.low_gravity.label}`}
+                className="group pointer-events-auto inline-flex h-[22px] items-center gap-1 rounded-none border bg-[#090E1A] px-1.5 font-mono text-[11px] font-bold shadow-[1px_1px_0_#0B1020]"
+                style={{
+                  borderColor: SECTOR_ANOMALY_META.low_gravity.color,
+                  color: SECTOR_ANOMALY_META.low_gravity.color,
+                }}
+              >
+                <PixelIcon name="wind" className="px-pixelated h-3 w-3" />
+                <span>LOW-G</span>
+                <span
+                  className={`text-[#E9D5FF] ${
+                    lowGravExpanded ? 'inline' : 'hidden group-hover:inline group-focus:inline'
+                  }`}
+                >
+                  · {SECTOR_ANOMALY_META.low_gravity.label}
+                </span>
               </div>
             )}
 

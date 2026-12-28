@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PixelIcon } from './PixelIcon';
 
 export interface AnomalyTradeOff {
@@ -26,118 +26,192 @@ export function CorruptedAnomalyModal({
   gamepadConnected = false,
 }: CorruptedAnomalyModalProps) {
   const [selectedIndex, setSelectedIndex] = useState<0 | 1>(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const acceptBtnRef = useRef<HTMLButtonElement | null>(null);
+  const salvageBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setSelectedIndex(0);
+    acceptBtnRef.current?.focus({ preventScroll: true });
+  }, [anomaly.id]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'a' || e.key === 'w') {
+      const lower = e.key.toLowerCase();
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || lower === 'a' || lower === 'w') {
         e.preventDefault();
+        e.stopPropagation();
         setSelectedIndex(0);
-      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'd' || e.key === 's') {
+        acceptBtnRef.current?.focus({ preventScroll: true });
+        return;
+      }
+
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || lower === 'd' || lower === 's') {
         e.preventDefault();
+        e.stopPropagation();
         setSelectedIndex(1);
-      } else if (e.key === 'Enter' || e.key === ' ' || e.key.toLowerCase() === 'e') {
+        salvageBtnRef.current?.focus({ preventScroll: true });
+        return;
+      }
+
+      if (e.key === 'Enter' || e.key === ' ' || lower === 'e') {
         e.preventDefault();
+        e.stopPropagation();
         if (selectedIndex === 0) onAccept();
         else onSalvage();
-      } else if (e.key === 'Escape') {
+        return;
+      }
+
+      if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onSalvage();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const focusables = [acceptBtnRef.current, salvageBtnRef.current].filter(
+          (el): el is HTMLButtonElement => Boolean(el && !el.disabled)
+        );
+        if (focusables.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const active = document.activeElement as HTMLElement | null;
+        const idx = active ? focusables.indexOf(active as HTMLButtonElement) : -1;
+        const nextIdx =
+          idx === -1
+            ? 0
+            : e.shiftKey
+            ? (idx - 1 + focusables.length) % focusables.length
+            : (idx + 1) % focusables.length;
+        focusables[nextIdx].focus({ preventScroll: true });
+        setSelectedIndex(nextIdx === 0 ? 0 : 1);
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [selectedIndex, onAccept, onSalvage]);
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label="Corrupted Anomaly Trade-off"
-      className="safe-top safe-bottom absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#070a12]/96 px-4 py-4 font-mono text-[#ECE6D4]"
+      aria-labelledby="corrupted-anomaly-title"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className="safe-top safe-bottom fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#070a12]/94 px-4 py-4 font-mono text-[#ECE6D4]"
     >
-      <div className="flex w-full max-w-[460px] flex-col rounded-xl border-2 border-red-500/40 bg-[#0d111d] p-6 shadow-2xl shadow-red-950/50">
-        {/* Header Badge */}
-        <div className="mb-4 flex items-center justify-between border-b border-red-500/20 pb-3">
-          <div className="inline-flex items-center gap-2">
-            <span className="flex h-3 w-3 animate-pulse rounded-full bg-red-500 shadow-lg shadow-red-500/50" />
-            <span className="font-mono text-xs font-bold uppercase tracking-widest text-red-400">
-              CORRUPTED ANOMALY DETECTED
+      <div className="px-panel animate-card-enter flex w-full max-w-[460px] flex-col rounded-none border-2 border-neutral-700 bg-[#0b101a]/95 p-5 sm:p-6">
+        {/* Header */}
+        <div className="border-b-2 border-neutral-800/80 pb-3.5 text-center">
+          <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-[12.5px] font-bold uppercase tracking-[0.16em]">
+            <span style={{ color: anomaly.color }}>CORRUPTED ANOMALY</span>
+            <span className="text-neutral-600">·</span>
+            <span className="px-tag border border-red-500/50 bg-[#1a0910] px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-red-300">
+              RISK / REWARD
             </span>
           </div>
-          <span className="rounded bg-red-500/10 px-2 py-0.5 font-mono text-[11px] text-red-300 border border-red-500/30">
-            RISK / REWARD
-          </span>
-        </div>
-
-        {/* Title & Subtitle */}
-        <div className="mb-5 text-center">
-          <h2 className="ms-header text-2xl tracking-wider text-red-100 sm:text-3xl">
+          <h2
+            id="corrupted-anomaly-title"
+            className="ms-header px-text-shadow mt-1.5 text-2xl tracking-wider text-[#ECE6D4] sm:text-3xl"
+          >
             {anomaly.name}
           </h2>
-          <p className="mt-1 font-mono text-xs text-red-300/80">{anomaly.subtitle}</p>
+          <p className="mt-1 font-mono text-[13.5px] text-neutral-400">{anomaly.subtitle}</p>
         </div>
 
-        {/* Trade-off Box */}
-        <div className="mb-6 flex flex-col gap-3 rounded-lg border border-neutral-800 bg-[#070a12] p-4">
+        {/* Trade-Off Cards */}
+        <div className="mt-4 flex flex-col gap-2.5">
           {/* Upside */}
-          <div className="flex items-start gap-3 rounded bg-emerald-950/30 p-3 border border-emerald-500/20">
-            <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded bg-emerald-500/10 text-emerald-400">
-              <PixelIcon name="sparkles" className="h-4 w-4" />
+          <div
+            className="px-panel-inner flex items-start gap-3 rounded-none border bg-[#071612] p-3"
+            style={{ borderColor: 'rgba(52, 211, 153, 0.45)' }}
+          >
+            <div className="px-slot mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-none border border-emerald-500/60 bg-[#070a12] text-emerald-400">
+              <PixelIcon name="sparkles" className="h-4.5 w-4.5" />
             </div>
-            <div>
-              <p className="font-mono text-xs font-bold uppercase tracking-wide text-emerald-400">Upside</p>
-              <p className="mt-0.5 font-mono text-sm text-emerald-100">{anomaly.upside}</p>
+            <div className="min-w-0 flex-1">
+              <p className="font-mono text-[11.5px] font-bold uppercase tracking-wider text-emerald-400">
+                Upside
+              </p>
+              <p className="mt-0.5 font-mono text-[14px] font-medium leading-snug text-[#ECE6D4]">
+                {anomaly.upside}
+              </p>
             </div>
           </div>
 
           {/* Downside */}
-          <div className="flex items-start gap-3 rounded bg-red-950/30 p-3 border border-red-500/20">
-            <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded bg-red-500/10 text-red-400">
-              <PixelIcon name="flame" className="h-4 w-4" />
+          <div
+            className="px-panel-inner flex items-start gap-3 rounded-none border bg-[#16080d] p-3"
+            style={{ borderColor: 'rgba(244, 63, 94, 0.45)' }}
+          >
+            <div className="px-slot mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-none border border-rose-500/60 bg-[#070a12] text-rose-400">
+              <PixelIcon name="flame" className="h-4.5 w-4.5" />
             </div>
-            <div>
-              <p className="font-mono text-xs font-bold uppercase tracking-wide text-red-400">Downside Hazard</p>
-              <p className="mt-0.5 font-mono text-sm text-red-200">{anomaly.downside}</p>
+            <div className="min-w-0 flex-1">
+              <p className="font-mono text-[11.5px] font-bold uppercase tracking-wider text-rose-400">
+                Downside Hazard
+              </p>
+              <p className="mt-0.5 font-mono text-[14px] font-medium leading-snug text-[#ECE6D4]">
+                {anomaly.downside}
+              </p>
             </div>
           </div>
         </div>
 
-        {/* Buttons */}
-        <div className="grid grid-cols-2 gap-3">
+        {/* Actions */}
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <button
+            ref={acceptBtnRef}
             type="button"
             data-gamepad-initial="true"
             onClick={onAccept}
+            onFocus={() => setSelectedIndex(0)}
             onMouseEnter={() => setSelectedIndex(0)}
-            className={`ms-header px-btn flex flex-col items-center justify-center rounded-lg border-2 px-4 py-3.5 transition focus-visible:outline-none ${
-              selectedIndex === 0
-                ? 'border-red-500 bg-red-600/20 text-red-100 shadow-lg shadow-red-900/40 ring-2 ring-red-500/50'
-                : 'border-red-500/40 bg-[#121824] text-red-200 hover:border-red-500/70 hover:bg-red-950/20'
+            className={`ms-btn-hub-primary flex min-h-[54px] w-full flex-col items-center justify-center rounded-none px-4 py-2.5 text-[#06090f] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4] ${
+              selectedIndex === 0 ? 'brightness-105' : 'opacity-90'
             }`}
           >
-            <span className="text-sm font-bold uppercase tracking-wide">Accept Anomaly</span>
-            <span className="mt-0.5 font-mono text-[11px] text-red-300/80">Apply Trade-Off</span>
+            <span className="ms-header flex items-center gap-1.5 text-[13.5px] font-bold uppercase tracking-wide">
+              <PixelIcon name="zap" className="h-4 w-4" />
+              Accept Anomaly{gamepadConnected ? ' (A)' : ''}
+            </span>
+            <span className="mt-0.5 font-mono text-[12px] font-semibold opacity-85">
+              Apply Trade-Off
+            </span>
           </button>
 
           <button
+            ref={salvageBtnRef}
             type="button"
             data-modal-cancel="true"
             onClick={onSalvage}
+            onFocus={() => setSelectedIndex(1)}
             onMouseEnter={() => setSelectedIndex(1)}
-            className={`ms-header px-btn flex flex-col items-center justify-center rounded-lg border-2 px-4 py-3.5 transition focus-visible:outline-none ${
+            className={`px-btn flex min-h-[54px] w-full flex-col items-center justify-center rounded-none border-2 px-4 py-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
               selectedIndex === 1
-                ? 'border-emerald-500 bg-emerald-600/20 text-emerald-100 shadow-lg shadow-emerald-900/40 ring-2 ring-emerald-500/50'
-                : 'border-neutral-700 bg-[#121824] text-neutral-200 hover:border-neutral-500 hover:bg-neutral-800/40'
+                ? 'border-neutral-400 bg-[#121a2a] text-[#ECE6D4]'
+                : 'border-neutral-600 bg-[#090d16] text-neutral-200 hover:border-neutral-400'
             }`}
           >
-            <span className="text-sm font-bold uppercase tracking-wide">Salvage Crate</span>
-            <span className="mt-0.5 font-mono text-[11px] text-emerald-400 font-semibold">+{shardsReward} Shards</span>
+            <span className="ms-header flex items-center gap-1.5 text-[13.5px] font-bold uppercase tracking-wide">
+              <PixelIcon name="gem" className="h-4 w-4 text-emerald-400" />
+              Salvage Crate{gamepadConnected ? ' (B)' : ''}
+            </span>
+            <span className="mt-0.5 font-mono text-[12px] font-semibold tabular-nums text-emerald-400">
+              +{shardsReward} Shards
+            </span>
           </button>
         </div>
 
         {gamepadConnected && (
-          <p className="mt-3 text-center font-mono text-[11px] text-neutral-500">
-            Use D-Pad or Left Stick to select, A/Enter to confirm
+          <p className="mt-3 text-center font-mono text-[11.5px] uppercase tracking-wider text-neutral-500">
+            D-Pad / Stick Select · A Confirm · B Salvage
           </p>
         )}
       </div>

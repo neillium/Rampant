@@ -160,6 +160,8 @@ export interface PlayerStats {
   compilerDroneFireRate: number;
   compilerDroneDamageMult: number;
   compilerKillSwitchOverclock: boolean;
+  // Glitch class-perk bonuses
+  decoyPhaseFractureChain: boolean;
 }
 
 export interface LootCard {
@@ -436,6 +438,8 @@ export interface HudSnapshot {
     color: string;
     roomsLeft?: number;
   } | null;
+  lowGravityVisualActive?: boolean;
+  lowGravityRoomKey?: string;
 }
 
 export interface SavedSalvageBeaconState {
@@ -692,5 +696,6 @@ export function createBaseStats(): PlayerStats {
     compilerDroneFireRate: 1.0,
     compilerDroneDamageMult: 0.35,
     compilerKillSwitchOverclock: false,
+    decoyPhaseFractureChain: false,
   };
 }

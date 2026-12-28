@@ -835,73 +835,72 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
             </div>
           </div>
 
-          {/* ROW 3: Pip Rails (outside & 6px below slots; only renders when at least one rail has content) */}
-          {hasAnyRail && (
-            <div
-              className="mt-[6px] grid items-center gap-[8px]"
-              style={{ gridTemplateColumns: `repeat(${slotCount}, ${SLOT_SIZE}px)` }}
-            >
-              {/* Weapon Rail: Molten flame pips (only when Slag synergy active and shots > 0) */}
-              {showWeaponSlot && (
-                <div className="flex min-h-[10px] w-[64px] items-center justify-center">
-                  {showWeaponRail && (
-                    <div
-                      className="flex items-center justify-center gap-[2px]"
-                      title={`Molten shots: ${moltenShotsLeft}`}
-                      aria-label={`Molten shots ${moltenShotsLeft}`}
-                    >
-                      {Array.from({ length: Math.min(moltenShotsLeft, 5) }).map((_, idx) => (
-                        <MoltenPipGlyph key={idx} filled />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Ability Rail: Charges (all classes) as 8x8 square pips */}
-              {showAbilitySlot && (
-                <div className="flex min-h-[10px] w-[64px] items-center justify-center">
-                  {showAbilityRail && (
-                    <div
-                      className="flex items-center justify-center gap-[2px]"
-                      title={`${abilityLabel} charges: ${abilityCharges}/${abilityMaxCharges}`}
-                      aria-label={`${abilityLabel} charges ${abilityCharges} of ${abilityMaxCharges}`}
-                    >
-                      {Array.from({ length: abilityMaxCharges }).map((_, idx) => (
-                        <ChargePipGlyph
-                          key={idx}
-                          filled={idx < abilityCharges}
-                          color={classColors.ready}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Super Rail: empty spacer */}
-              {showSuperSlot && <div className="min-h-[10px] w-[64px]" aria-hidden="true" />}
-
-              {/* Dash Rail: Firewall Kinetic stacks (5 tall narrow 6x10 bar pips) */}
+          {/* ROW 3: Pip Rails (outside & 6px below slots; always reserves 10px row height so room bounds never jump when rails toggle) */}
+          <div
+            className="mt-[6px] grid min-h-[10px] items-center gap-[8px]"
+            aria-hidden={!hasAnyRail || undefined}
+            style={{ gridTemplateColumns: `repeat(${slotCount}, ${SLOT_SIZE}px)` }}
+          >
+            {/* Weapon Rail: Molten flame pips (only when Slag synergy active and shots > 0) */}
+            {showWeaponSlot && (
               <div className="flex min-h-[10px] w-[64px] items-center justify-center">
-                {showDashRail && (
+                {showWeaponRail && (
                   <div
                     className="flex items-center justify-center gap-[2px]"
-                    title={`Kinetic stacks: ${kineticStacks}/${kineticMax}`}
-                    aria-label={`Kinetic stacks ${kineticStacks} of ${kineticMax}`}
+                    title={`Molten shots: ${moltenShotsLeft}`}
+                    aria-label={`Molten shots ${moltenShotsLeft}`}
                   >
-                    {Array.from({ length: kineticMax }).map((_, idx) => (
-                      <KineticPipGlyph
+                    {Array.from({ length: Math.min(moltenShotsLeft, 5) }).map((_, idx) => (
+                      <MoltenPipGlyph key={idx} filled />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Ability Rail: Charges (all classes) as 8x8 square pips */}
+            {showAbilitySlot && (
+              <div className="flex min-h-[10px] w-[64px] items-center justify-center">
+                {showAbilityRail && (
+                  <div
+                    className="flex items-center justify-center gap-[2px]"
+                    title={`${abilityLabel} charges: ${abilityCharges}/${abilityMaxCharges}`}
+                    aria-label={`${abilityLabel} charges ${abilityCharges} of ${abilityMaxCharges}`}
+                  >
+                    {Array.from({ length: abilityMaxCharges }).map((_, idx) => (
+                      <ChargePipGlyph
                         key={idx}
-                        filled={idx < kineticStacks}
-                        full={kineticStacks >= kineticMax}
+                        filled={idx < abilityCharges}
+                        color={classColors.ready}
                       />
                     ))}
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Super Rail: empty spacer */}
+            {showSuperSlot && <div className="min-h-[10px] w-[64px]" aria-hidden="true" />}
+
+            {/* Dash Rail: Firewall Kinetic stacks (5 tall narrow 6x10 bar pips) */}
+            <div className="flex min-h-[10px] w-[64px] items-center justify-center">
+              {showDashRail && (
+                <div
+                  className="flex items-center justify-center gap-[2px]"
+                  title={`Kinetic stacks: ${kineticStacks}/${kineticMax}`}
+                  aria-label={`Kinetic stacks ${kineticStacks} of ${kineticMax}`}
+                >
+                  {Array.from({ length: kineticMax }).map((_, idx) => (
+                    <KineticPipGlyph
+                      key={idx}
+                      filled={idx < kineticStacks}
+                      full={kineticStacks >= kineticMax}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
       </div>
     </>

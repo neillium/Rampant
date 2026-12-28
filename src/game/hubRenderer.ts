@@ -1,5 +1,10 @@
 import type { ArenaRect } from './engineTypesFallback';
 import type { HubInteractableInstance } from './hubObjects';
+import {
+  isDoorRectDebugOverlayEnabled,
+  renderDoorRectDebugOverlay,
+  renderPixelHubDoor,
+} from './doorSprites';
 
 const OUTLINE_DARK = '#0B1020';
 const PANEL_BG = '#060a12';
@@ -649,9 +654,11 @@ function getDoorPalette(item: HubInteractableInstance): {
 }
 
 /**
- * Reuses the lair doorway aesthetic (dark corridor cutout, crisp solid faction-tinted frame
- * with top-left rim highlight & bottom-right shade, solid energy seal bar, center emblem pip).
- * Zero alpha blending. Also draws the always-visible faction label next to the doorway.
+ * Renders Hub faction doors using the unified pixel-art door sprite kit with
+ * faction themes (Menders: brass + crystals in brass cradles + warm light;
+ * Harvest: industrial frame + salvage crates/scrap; Chorus-Bound: obsidian +
+ * cold magenta/indigo filaments around data-spire; zero red).
+ * Also draws the always-visible faction name by the doorway in the pixel UI font.
  */
 export function drawDoor(
   ctx: CanvasRenderingContext2D,
@@ -662,69 +669,31 @@ export function drawDoor(
   const { x, y, w, h } = item.rect;
   const cx = item.cx;
   const cy = item.cy;
-  const pulse = Math.floor(time * 4) % 2 === 0;
   const dir = item.doorDir ?? 'south';
   const pal = getDoorPalette(item);
+  const factionId = item.factionId ?? 'vanguard';
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
-  // Outer 1px dark frame (#0B1020)
-  ctx.fillStyle = OUTLINE_DARK;
-  ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-
-  // Dark corridor opening cutout matching lair doorways
-  ctx.fillStyle = PORTAL_PAL.void;
-  ctx.fillRect(x, y, w, h);
-
-  // Solid faction-tinted frame (4px thick) with 1-art-px (2px) bright top+left rim & dark bottom+right shade
-  const frameT = isActive ? 4 : 3;
-  ctx.fillStyle = isActive ? pal.alt : pulse ? item.color : pal.alt;
-  ctx.fillRect(x, y, w, frameT);
-  ctx.fillRect(x, y + h - frameT, w, frameT);
-  ctx.fillRect(x, y, frameT, h);
-  ctx.fillRect(x + w - frameT, y, frameT, h);
-
-  // Crisp faction-tinted top+left highlight & bottom+right shade on outer frame edge
-  ctx.fillStyle = pal.rim;
-  ctx.fillRect(x, y, w, P);
-  ctx.fillRect(x, y, P, h);
-  ctx.fillStyle = pal.shade;
-  ctx.fillRect(x, y + h - P, w, P);
-  ctx.fillRect(x + w - P, y, P, h);
-
-  // Solid energy seal bar across doorway (2-frame stepped color shift, zero alpha)
-  const sealColor = isActive ? pal.rim : pulse ? item.color : pal.alt;
-  if (dir === 'south') {
-    ctx.fillStyle = sealColor;
-    ctx.fillRect(x + 6, cy - 1, w - 12, 3);
-    ctx.fillStyle = pal.rim;
-    ctx.fillRect(x + 8, cy, w - 16, 1);
-  } else {
-    ctx.fillStyle = sealColor;
-    ctx.fillRect(cx - 1, y + 6, 3, h - 12);
-    ctx.fillStyle = pal.rim;
-    ctx.fillRect(cx, y + 8, 1, h - 16);
-  }
-
-  // Center emblem pip
-  ctx.fillStyle = OUTLINE_DARK;
-  ctx.fillRect(cx - 5, cy - 5, 10, 10);
-  ctx.fillStyle = isActive ? pal.rim : item.color;
-  ctx.fillRect(cx - 3, cy - 3, 6, 6);
-  ctx.fillStyle = pal.rim;
-  ctx.fillRect(cx - 1, cy - 1, 2, 2);
+  renderPixelHubDoor(ctx, {
+    dir,
+    rect: item.rect,
+    factionId,
+    worldTime: time,
+    artPx: P,
+  });
 
   if (isActive) {
     drawActiveOutline(ctx, x - 3, y - 3, w + 6, h + 6, item.color, pal.rim);
   }
 
-  // Always-visible faction name label next to each doorway (crisp 1px #0B1020 outline + solid border)
-  ctx.font = 'bold 12px monospace';
+  // Always-visible faction name pixel plate next to each doorway (pixel UI font, 1px #0B1020 outline, zero red)
+  ctx.font = 'bold 11px "Silkscreen", "DotGothic16", monospace';
   const tw = Math.ceil(ctx.measureText(item.label).width);
   const padX = 8;
-  const bh = 21;
-  const bw = tw + padX * 2;
+  const bh = 20;
+  const bw = Math.ceil((tw + padX * 2) / P) * P;
   let lx = cx - Math.round(bw / 2);
   let ly = y - bh - 10;
 
@@ -742,16 +711,32 @@ export function drawDoor(
   lx = snap(lx);
   ly = snap(ly);
   ctx.fillStyle = OUTLINE_DARK;
-  ctx.fillRect(lx - 1, ly - 1, bw + 2, bh + 2);
-  ctx.fillStyle = isActive ? pal.rim : item.color;
+  ctx.fillRect(lx - P, ly - P, bw + P * 2, bh + P * 2);
+  ctx.fillStyle = isActive ? pal.rim : pal.shade;
   ctx.fillRect(lx, ly, bw, bh);
+  ctx.fillStyle = isActive ? pal.rim : item.color;
+  ctx.fillRect(lx, ly, bw, P);
   ctx.fillStyle = PANEL_BG;
-  ctx.fillRect(lx + 1, ly + 1, bw - 2, bh - 2);
+  ctx.fillRect(lx + P, ly + P, bw - P * 2, bh - P * 2);
+  // Corner plate rivets
+  ctx.fillStyle = pal.rim;
+  ctx.fillRect(lx + P, ly + P, P, P);
+  ctx.fillRect(lx + bw - P * 2, ly + P, P, P);
+  ctx.fillRect(lx + P, ly + bh - P * 2, P, P);
+  ctx.fillRect(lx + bw - P * 2, ly + bh - P * 2, P, P);
 
   ctx.fillStyle = IVORY;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(item.label, lx + Math.round(bw / 2), ly + Math.round(bh / 2) + 1);
+
+  if (import.meta.env.DEV && isDoorRectDebugOverlayEnabled()) {
+    renderDoorRectDebugOverlay(
+      ctx,
+      [{ dir, rect: item.rect, tag: `HUB ${item.label}` }],
+      P
+    );
+  }
 
   ctx.restore();
 }

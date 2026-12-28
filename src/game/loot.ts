@@ -679,12 +679,9 @@ const BLUEPRINTS: LootBlueprint[] = [
         hp,
       }),
     },
-    describe: (r) => ({
-      summary: r === 'legendary' ? '+1 Decoy · Auto-Deploy' : '+1 Decoy Charge',
-      detail:
-        r === 'legendary'
-          ? 'Hold an extra Swap Protocol decoy mine and deploy automatically near clusters.'
-          : 'Hold an extra Swap Protocol decoy mine at once.',
+    describe: () => ({
+      summary: '+1 Decoy charge',
+      detail: 'Faster recharge time.',
     }),
     apply: (stats, hp, r) => ({
       stats: {
@@ -694,7 +691,8 @@ const BLUEPRINTS: LootBlueprint[] = [
           4.0,
           stats.totemCooldown - (r === 'legendary' ? 2.0 : r === 'epic' ? 1.8 : r === 'rare' ? 1.5 : r === 'uncommon' ? 1.2 : 0.9)
         ),
-        seekingTotem: r === 'legendary' ? true : stats.seekingTotem,
+        decoyPhaseFractureChain:
+          r === 'epic' || r === 'legendary' ? true : stats.decoyPhaseFractureChain,
       },
       hp,
     }),
@@ -1558,10 +1556,13 @@ export function applyPerkLevelUpDelta(
     case 'gl-dual-decoy':
       if (crossed(rankGreen)) nextStats.totemCooldown = Math.max(4.0, nextStats.totemCooldown - 0.3);
       if (crossed(rankBlue)) nextStats.totemCooldown = Math.max(4.0, nextStats.totemCooldown - 0.3);
-      if (crossed(rankPurple)) nextStats.totemCooldown = Math.max(4.0, nextStats.totemCooldown - 0.3);
+      if (crossed(rankPurple)) {
+        nextStats.totemCooldown = Math.max(4.0, nextStats.totemCooldown - 0.3);
+        nextStats.decoyPhaseFractureChain = true;
+      }
       if (crossed(rankExotic)) {
         nextStats.totemCooldown = Math.max(4.0, nextStats.totemCooldown - 0.2);
-        nextStats.seekingTotem = true;
+        nextStats.decoyPhaseFractureChain = true;
       }
       break;
     case 'gl-crash-amp':

@@ -27,6 +27,8 @@ import { createDefaultUpgrades, loadMetaProgress, UpgradeId } from './game/meta'
 import { music, resolveMusicArea } from './game/music';
 import { sound } from './game/sound';
 import { getFactionCssVars } from './game/theme';
+import { getSectorDoorSprite } from './game/doorSprites';
+import type { LairIndex } from './game/sectorMap';
 import { ControlMode, EquippedWeapon, GameMode, HudSnapshot, LootCard, SectorModifier } from './game/types';
 import { useGamepadMenuNav } from './hooks/useGamepadMenuNav';
 
@@ -123,6 +125,52 @@ const INITIAL_HUD: HudSnapshot = {
   corruptedAnomaly: null,
 };
 
+function BossDoorSpritePreview({ lairIndex }: { lairIndex?: number }) {
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [pulseStep, setPulseStep] = useState<0 | 1>(0);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setPulseStep((prev) => (prev === 0 ? 1 : 0));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const lair: LairIndex = lairIndex === 3 ? 3 : lairIndex === 2 ? 2 : 1;
+    const sprite = getSectorDoorSprite('north', lair, 'open', 'boss', false, 0, pulseStep);
+    if (!sprite) return;
+    const scale = 4;
+    const targetW = sprite.width * scale;
+    const targetH = sprite.height * scale;
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(sprite, 0, 0, targetW, targetH);
+  }, [lairIndex, pulseStep]);
+
+  return (
+    <div className="mx-auto flex items-center justify-center border-2 border-[#0B1020] bg-[#060910] px-3 py-2 shadow-[2px_2px_0_#0B1020]">
+      <canvas
+        ref={previewCanvasRef}
+        width={164}
+        height={44}
+        style={{ imageRendering: 'pixelated' }}
+        className="block h-[44px] w-[164px]"
+        aria-label="Boss Sector Doorway"
+      />
+    </div>
+  );
+}
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
@@ -139,8 +187,8 @@ export default function App() {
   const [hubLockedTab, setHubLockedTab] = useState<TerminalTab | null>(null);
   const [muted, setMuted] = useState(false);
   const [topInset, setTopInset] = useState(46);
-  const [bottomInset, setBottomInset] = useState(12);
-  const insetsRef = useRef({ top: 46, bottom: 12 });
+  const [bottomInset, setBottomInset] = useState(130);
+  const insetsRef = useRef({ top: 46, bottom: 130 });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -227,9 +275,9 @@ export default function App() {
     setTopInset(nextTop);
   }, []);
 
-  const handleDeckHeightChange = useCallback((_heightPx: number) => {
-    // Desktop-first layout: ActionDeck anchors cleanly in the bottom-right corner with a slim margin.
-    const nextBottom = 12;
+  const handleDeckHeightChange = useCallback((heightPx: number) => {
+    // Bottom-center stacked cluster: reserve the full measured deck height plus a small margin.
+    const nextBottom = heightPx + 12;
     if (insetsRef.current.bottom === nextBottom) return;
     insetsRef.current.bottom = nextBottom;
     engineRef.current?.setInsets(insetsRef.current.top, nextBottom);
@@ -463,10 +511,14 @@ export default function App() {
     engineRef.current?.declineSectorBoss();
   }, []);
 
+  const anomalyPromptOpen = hud.phase === 'playing' && Boolean(hud.pendingCorruptedAnomaly);
   const bossPromptOpen = hud.phase === 'playing' && Boolean(hud.bossPrompt);
   const hubTerminalOpen = hud.phase === 'hub' && hubLockedTab !== null;
   const isMenuOpen =
-    (hud.phase !== 'playing' && hud.phase !== 'hub') || hubTerminalOpen || bossPromptOpen;
+    (hud.phase !== 'playing' && hud.phase !== 'hub') ||
+    hubTerminalOpen ||
+    bossPromptOpen ||
+    anomalyPromptOpen;
   const isExtractReturnOpen = hud.phase === 'extracted' && dismissedReturnPhase !== 'extracted';
   const isExtractQuoteOpen =
     hud.phase === 'extracted' &&
@@ -478,7 +530,9 @@ export default function App() {
     dismissedReturnPhase === 'gameover' &&
     dismissedQuotePhase !== 'gameover';
 
-  const menuResetKey = bossPromptOpen
+  const menuResetKey = anomalyPromptOpen
+    ? `anomaly_${hud.pendingCorruptedAnomaly?.anomaly.id ?? 'prompt'}`
+    : bossPromptOpen
     ? 'boss_prompt'
     : hubTerminalOpen
     ? `hub_${hubLockedTab}`
@@ -499,6 +553,10 @@ export default function App() {
     : hud.phase;
 
   const handleMenuCancel = useCallback(() => {
+    if (anomalyPromptOpen) {
+      handleSalvageAnomaly();
+      return;
+    }
     if (bossPromptOpen) {
       handleDeclineBoss();
       return;
@@ -545,11 +603,13 @@ export default function App() {
         break;
     }
   }, [
+    anomalyPromptOpen,
     bossPromptOpen,
     hubTerminalOpen,
     hud.phase,
     dismissedReturnPhase,
     dismissedQuotePhase,
+    handleSalvageAnomaly,
     handleDeclineBoss,
     handleCloseHubTerminal,
     handlePause,
@@ -595,7 +655,7 @@ export default function App() {
           {/* Floating left-thumb virtual joystick for mobile movement (multi-touch safe) */}
           {hud.controlMode === 'mobile' && (
             <VirtualJoystick
-              active={hud.phase === 'playing' && !hud.bossPrompt}
+              active={hud.phase === 'playing' && !hud.bossPrompt && !hud.pendingCorruptedAnomaly}
               onChange={handleJoystickMove}
             />
           )}
@@ -657,9 +717,12 @@ export default function App() {
       {/* Active Menu / Modal / Overlay Root for Full Controller Navigation */}
       <div ref={menuRootRef} className="contents">
         {bossPromptOpen && hud.bossPrompt && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 px-4">
-            <div className="w-full max-w-xs border-2 border-red-500/80 bg-[#0b0e18]/95 p-5 text-center shadow-[0_0_28px_rgba(239,68,68,0.35)]">
-              <div className="font-mono text-[11px] font-bold tracking-[0.22em] text-red-400">
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#060910]/85 px-4">
+            <div className="px-panel w-full max-w-xs rounded-none border-2 border-red-500 bg-[#0b0e18] p-5 text-center shadow-[4px_4px_0_#0B1020]">
+              <BossDoorSpritePreview
+                lairIndex={hud.bossPrompt.bossKind === 'arc' ? 3 : hud.bossPrompt.bossKind === 'cryo' ? 2 : 1}
+              />
+              <div className="mt-2 font-mono text-[11px] font-bold tracking-[0.22em] text-red-400">
                 BOSS SECTOR DETECTED
               </div>
               <div className="ms-header mt-1.5 text-xl font-bold tracking-wide text-slate-100">
@@ -672,14 +735,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleEngageBoss}
-                  className="w-full border border-red-400 bg-red-600/90 px-3 py-2.5 font-mono text-xs font-bold tracking-wider text-white transition hover:bg-red-500 active:scale-[0.98]"
+                  className="w-full rounded-none border-2 border-red-400 bg-red-600 px-3 py-2.5 font-mono text-xs font-bold tracking-wider text-white shadow-[2px_2px_0_#0B1020] transition hover:bg-red-500 active:scale-[0.98]"
                 >
                   ENGAGE BOSS{hud.gamepadConnected ? ' (A)' : ' (ENTER)'}
                 </button>
                 <button
                   type="button"
                   onClick={handleDeclineBoss}
-                  className="w-full border border-slate-500/70 bg-slate-800/90 px-3 py-2 font-mono text-xs font-bold tracking-wider text-slate-200 transition hover:border-emerald-400 hover:text-emerald-300 active:scale-[0.98]"
+                  className="w-full rounded-none border-2 border-slate-600 bg-slate-800 px-3 py-2 font-mono text-xs font-bold tracking-wider text-slate-200 shadow-[2px_2px_0_#0B1020] transition hover:border-emerald-400 hover:text-emerald-300 active:scale-[0.98]"
                 >
                   NOT YET / EXTRACT{hud.gamepadConnected ? ' (B)' : ' (ESC)'}
                 </button>
@@ -826,7 +889,7 @@ export default function App() {
           />
         )}
 
-        {hud.pendingCorruptedAnomaly && (
+        {anomalyPromptOpen && hud.pendingCorruptedAnomaly && (
           <CorruptedAnomalyModal
             anomaly={hud.pendingCorruptedAnomaly.anomaly}
             shardsReward={hud.pendingCorruptedAnomaly.shardsReward}

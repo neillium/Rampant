@@ -46,6 +46,7 @@ import {
   getGlitchArmedFrame,
   getGlitchCompositeWalkFrame,
   getGlitchCrashedEnemyCanvas,
+  getGlitchFlashEnemyCanvas,
   loadGlitchSprites,
   resolveGlitchFrame,
   selectViewWithHysteresis,
@@ -258,6 +259,47 @@ import {
   type BreakableHitSource,
   type BreakableRoomState,
 } from './breakableProps';
+import { consumeDressingDevNotification } from './roomDressing';
+import {
+  consumeSetPieceDevNotification,
+  renderPixelCorruptedTerminal,
+  renderPixelDataCrate,
+  renderSetPieceDebugOverlay,
+} from './setPieceSprites';
+import {
+  consumeDoorDevNotification,
+  getDevDoorLairOverride,
+  getDevDoorStateOverride,
+  getDevUnlockLoopFrame,
+  isDoorRectDebugOverlayEnabled,
+  renderDoorRectDebugOverlay,
+  renderPixelAnomalyDoorBadge,
+  renderPixelSectorDoor,
+  type SectorDoorDestKind,
+  type SectorDoorVisualState,
+} from './doorSprites';
+import {
+  clearLowGravityVisuals,
+  consumeLowGravDevNotification,
+  ensureLowGravityRoomVisuals,
+  getLowGravityShadowDropPx,
+  isDevForceLowGravityActive,
+  recordLowGravKnockbackVisual,
+  renderLowGravityAuraText,
+  renderLowGravityFloorEffects,
+  updateLowGravityVisuals,
+  type LowGravityRoomContext,
+} from './lowGravityVisuals';
+import {
+  consumeHazardDevNotification,
+  drawPixelOutlinedBolt,
+  isDevHazardRadiusOverlayEnabled,
+  renderDevHazardPreview,
+  renderHazardRadiusDebugOverlay,
+  renderPixelArcStrikes,
+  renderPixelElectricTrails,
+  renderPixelIcePatches,
+} from './hazardPixelSprites';
 
 interface Vec2 {
   x: number;
@@ -298,6 +340,7 @@ interface Enemy {
   chilledTimer?: number;
   hiveShatterCd?: number;
   crashFxTimer?: number;
+  corruptHitFlashTimer?: number;
   phaseStunImmuneTimer?: number;
   spawnDelay?: number;
   spawnDelayMax?: number;
@@ -342,6 +385,7 @@ interface Projectile {
   visualKind?: 'keeper_node' | 'keeper_purge';
   amplified?: boolean;
   isSpall?: boolean;
+  isArcRail?: boolean;
 }
 
 interface IcePatch {
@@ -411,6 +455,8 @@ interface Totem {
   pulse: number; // 0..1 visual ring pulse
   spin: number;
   resonanceCharge?: number; // 0..3 pips for Conduit Resonance Charge
+  dischargeFlash?: number; // 0..1 brief ring discharge flash on Dash Out or Super
+  dischargeKind?: 'dash' | 'super';
 }
 
 interface SeekingArcBolt {
@@ -550,6 +596,7 @@ interface AegisBarricade {
   maxLife: number;
   hitFlash: number;
   healTimer: number;
+  apertureFlash?: number;
 }
 
 interface LockdownDome {
@@ -624,6 +671,7 @@ interface Boss {
   arcNodes?: ArcNodesPair | null;
   trailSpawnDist?: number;
   fracturedTimer?: number;
+  corruptHitFlashTimer?: number;
 }
 
 export class GameEngine {
@@ -785,6 +833,7 @@ export class GameEngine {
     enemyZapCooldown: number;
     trailAccum: number;
   }) | null = null;
+  private arcAnomalyHitFlash = false;
   private powerSurgeSpawnTimer = 0;
   private lowGravDriftVx = 0;
   private lowGravDriftVy = 0;
@@ -801,6 +850,8 @@ export class GameEngine {
   private superReadyFlash = 0;
   private totemCooldownLeft = 0;
   private totemAvailableCharges = 1;
+  private totemBurstHealCd = 0;
+  private totemPeriodicHealCd = 0;
   private seekingTotemDelay = 0;
   private dashTimer = 0;
   private dashCooldownLeft = 0;
@@ -867,6 +918,11 @@ export class GameEngine {
   private bossPromptActive = false;
   private bossPromptFromRoomId: number | null = null;
   private bossPromptExitDir: Direction | null = null;
+  // Visual-only door shutter unlock animation state (never delays or gates traversal)
+  private doorAnimMapRef: SectorMapState | null = null;
+  private doorAnimRoomId: number | null = null;
+  private doorAnimLastLocked: boolean | null = null;
+  private doorUnlockAnimTimer = 0;
   private lastPurgeTierNotified = 0;
   private bossPurgeBannerShown = false;
   private bossPurgeHazard: {
@@ -898,6 +954,8 @@ export class GameEngine {
   private arenaRenderer = new ArenaRenderer();
 
   private shakeIntensity = 0;
+  private shakeDirX = 0;
+  private shakeDirY = 0;
   private hitStopTimer = 0;
   private screenFlash = 0;
   private screenFlashColor = 'rgba(34, 211, 238, 1)';
@@ -968,6 +1026,8 @@ export class GameEngine {
   private glitchLastDecoyPos: { x: number; y: number } | null = null;
   private glitchGhostCanvas: HTMLCanvasElement | null = null;
   private slagMoltenShotsLeft = 0;
+  private conduitArcRailShotsLeft = 0;
+  private conduitArcRailBeamTimer = 0;
   private thermalShockShatterDepth = 0;
   private hiveShatterDepth = 0;
 
@@ -976,6 +1036,7 @@ export class GameEngine {
     kind:
       | 'muzzle_fan'
       | 'rail_tracer'
+      | 'arc_rail_tracer'
       | 'wildcard_ring'
       | 'bounce_flash'
       | 'ricochet_trail'
@@ -1102,6 +1163,26 @@ export class GameEngine {
   private syncArenaVisuals(animate: boolean): void {
     const curRoom = this.sectorMap ? this.sectorMap.rooms[this.sectorMap.currentRoomId] : null;
     const lairIdx: 1 | 2 | 3 = this.sectorMap?.lairIndex ?? 1;
+    if (curRoom) {
+      this.breakablePropsState = buildBreakablePropsForRoom({
+        arena: this.arena,
+        artPx: this.arenaRenderer.getPixelSize(),
+        ctxData: {
+          seed: this.sectorMap?.sectorNumber ?? this.rngSeed,
+          lairIndex: lairIdx,
+          roomId: curRoom.id,
+          roomRole: curRoom.role,
+          doors: curRoom.doors,
+          props: curRoom.props,
+          obstacles: curRoom.obstacles,
+        },
+        isBonusRoom: this.isBonusRoom,
+        brokenPropIds: this.brokenPropIds,
+      });
+      this.lastBreakablePropsDevRev = getBreakablePropsDevRevision();
+    } else {
+      this.breakablePropsState = null;
+    }
     this.arenaRenderer.syncRoom({
       viewW: this.arenaViewW,
       viewH: this.arenaViewH,
@@ -1123,29 +1204,14 @@ export class GameEngine {
             doors: curRoom.doors,
             props: curRoom.props,
             obstacles: curRoom.obstacles,
+            breakableSpots: this.breakablePropsState?.props.map((p) => ({
+              x: p.x,
+              y: p.y,
+              radius: p.hitRadius,
+            })),
           }
         : undefined,
     });
-    if (curRoom) {
-      this.breakablePropsState = buildBreakablePropsForRoom({
-        arena: this.arena,
-        artPx: this.arenaRenderer.getPixelSize(),
-        ctxData: {
-          seed: this.sectorMap?.sectorNumber ?? this.rngSeed,
-          lairIndex: lairIdx,
-          roomId: curRoom.id,
-          roomRole: curRoom.role,
-          doors: curRoom.doors,
-          props: curRoom.props,
-          obstacles: curRoom.obstacles,
-        },
-        isBonusRoom: this.isBonusRoom,
-        brokenPropIds: this.brokenPropIds,
-      });
-      this.lastBreakablePropsDevRev = getBreakablePropsDevRevision();
-    } else {
-      this.breakablePropsState = null;
-    }
   }
 
   private handleBreakableBreakEvents(events: BreakableBreakEvent[]): void {
@@ -1796,6 +1862,10 @@ export class GameEngine {
       );
     }
 
+    this.isMouseDown = false;
+    this.activePointerId = null;
+    this.keys.clear();
+    this.gamepadWasInMenu = true;
     this.spawnBurst(this.player.x, this.player.y, anomaly.color, 24, 180);
     this.showBanner(`ANOMALY ACCEPTED: ${anomaly.name}`, anomaly.upside, 2.5);
     this.persistRunSnapshot('playing');
@@ -1810,6 +1880,10 @@ export class GameEngine {
     this.spawnBurst(this.player.x, this.player.y, '#34d399', 20, 160);
     this.showBanner('ANOMALY SALVAGED', `+${pending.shardsReward} Shards secured`, 2.0);
     this.pendingCorruptedAnomaly = null;
+    this.isMouseDown = false;
+    this.activePointerId = null;
+    this.keys.clear();
+    this.gamepadWasInMenu = true;
     this.persistRunSnapshot('playing');
     this.emitHud();
   }
@@ -2083,6 +2157,10 @@ export class GameEngine {
     this.compilerSuperBeams = [];
     this.compilerDroneOverclockTimer = 0;
     this.slagMoltenShotsLeft = 0;
+    this.conduitArcRailShotsLeft = 0;
+    this.conduitArcRailBeamTimer = 0;
+    this.totemBurstHealCd = 0;
+    this.totemPeriodicHealCd = 0;
     this.thermalShockShatterDepth = 0;
     this.hiveShatterDepth = 0;
     this.bossDefeatedThisRun = false;
@@ -2980,6 +3058,10 @@ export class GameEngine {
     this.glitchStealthTimer = 0;
     this.glitchLastDecoyPos = null;
     this.slagMoltenShotsLeft = 0;
+    this.conduitArcRailShotsLeft = 0;
+    this.conduitArcRailBeamTimer = 0;
+    this.totemBurstHealCd = 0;
+    this.totemPeriodicHealCd = 0;
     this.thermalShockShatterDepth = 0;
     this.hiveShatterDepth = 0;
     this.heroWalkDist = 0;
@@ -4266,6 +4348,7 @@ export class GameEngine {
       pulse: 1,
       spin: 0,
       resonanceCharge: 0,
+      dischargeFlash: 0,
     });
 
     const wasFull = this.totemAvailableCharges === this.stats.totemCharges;
@@ -4275,7 +4358,7 @@ export class GameEngine {
     if (wasFull || this.totemCooldownLeft <= 0) {
       this.totemCooldownLeft = this.stats.totemCooldown;
     }
-    sound.playTotemDeploy();
+    sound.playTotemDeploy(this.totemBurstHealCd <= 0);
     this.triggerHeroCast('totem', 0.45);
 
     this.shockwaves.push({
@@ -4309,7 +4392,18 @@ export class GameEngine {
       color: '#fde68a',
       lineWidth: 2.0,
     });
-    this.spawnBurst(dropX, dropY, '#fbbf24', 16, 170);
+    this.shockwaves.push({
+      x: dropX,
+      y: dropY,
+      radius: 6,
+      maxRadius: Math.max(52, this.stats.totemRadius * 0.56),
+      life: 0.22,
+      maxLife: 0.22,
+      color: '#22d3ee',
+      lineWidth: 2.4,
+    });
+    this.spawnBurst(dropX, dropY, '#fbbf24', 14, 170);
+    this.spawnBurst(dropX, dropY, '#22d3ee', 10, 155);
 
     // Seeking Totem (Conduit): launch a quick Storm Spike / Cryo-Coolant Spike from the player toward nearest enemy pack
     if (this.stats.seekingTotem) {
@@ -4341,27 +4435,42 @@ export class GameEngine {
       }
     }
 
-    // Immediate single heal pulse the moment the totem lands
+    // Immediate single heal pulse the moment the totem lands (gated by 5.5s internal cooldown)
     if (Math.hypot(this.player.x - dropX, this.player.y - dropY) <= this.stats.totemRadius * 1.18) {
-      if (this.player.hp < this.stats.maxHp) {
-        this.healPlayer(this.stats.totemHeal, 'totem');
-        sound.playTotemHeal();
+      if (this.totemBurstHealCd <= 0) {
+        this.totemBurstHealCd = 5.5;
+        if (this.player.hp < this.stats.maxHp) {
+          this.healPlayer(this.stats.totemHeal, 'totem');
+          sound.playTotemHeal();
+        }
+        this.shockwaves.push({
+          x: this.player.x,
+          y: this.player.y,
+          radius: this.player.radius + 4,
+          maxRadius: this.player.radius + 32,
+          life: 0.26,
+          maxLife: 0.26,
+          color: '#4ade80',
+          lineWidth: 2.2,
+        });
+        this.spawnBurst(this.player.x, this.player.y, '#4ade80', 5, 85);
+        this.spawnBurst(this.player.x, this.player.y, '#fde68a', 4, 75);
+      } else {
+        // Burst heal on internal cooldown: still deploy pylon, zap, and build Resonance, show subtle muted cyan ring
+        this.shockwaves.push({
+          x: this.player.x,
+          y: this.player.y,
+          radius: this.player.radius + 4,
+          maxRadius: this.player.radius + 26,
+          life: 0.24,
+          maxLife: 0.24,
+          color: '#67e8f9',
+          lineWidth: 1.6,
+        });
       }
-      this.shockwaves.push({
-        x: this.player.x,
-        y: this.player.y,
-        radius: this.player.radius + 4,
-        maxRadius: this.player.radius + 32,
-        life: 0.26,
-        maxLife: 0.26,
-        color: '#fbbf24',
-        lineWidth: 2.2,
-      });
-      this.spawnBurst(this.player.x, this.player.y, '#fbbf24', 5, 85);
-      this.spawnBurst(this.player.x, this.player.y, '#fde68a', 4, 75);
     }
 
-    this.shakeIntensity = Math.max(this.shakeIntensity, 4);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 5.5);
     this.emitHud();
     return true;
   }
@@ -4737,9 +4846,19 @@ export class GameEngine {
       return true;
     }
 
+    let pendingResonancePips = 0;
+    for (const t of this.totems) {
+      const pips = Math.floor(t.resonanceCharge ?? 0);
+      if (pips >= 1) pendingResonancePips += pips;
+    }
+    const resonanceBonusStun =
+      pendingResonancePips >= 1
+        ? 0.8 + Math.min(3, pendingResonancePips - 1) * 0.2
+        : 0;
+
     this.triggerHeroCast('super', 0.72);
-    this.executeSuperStorm(1);
-    this.triggerConduitResonanceSuperRelease();
+    this.executeSuperStorm(1, resonanceBonusStun);
+    this.triggerConduitResonanceSuperRelease(resonanceBonusStun);
 
     if (this.stats.superHeal > 0) {
       this.healPlayer(this.stats.superHeal);
@@ -4785,7 +4904,7 @@ export class GameEngine {
     }
   }
 
-  private executeSuperStorm(powerMult: number): void {
+  private executeSuperStorm(powerMult: number, bonusStunDuration = 0): void {
     sound.playSuperBlast();
     this.hitStopTimer = powerMult >= 1 ? 0.055 : 0.025;
     this.shakeIntensity = Math.max(this.shakeIntensity, powerMult >= 1 ? 15 : 9);
@@ -4869,7 +4988,10 @@ export class GameEngine {
         width: 3.2,
       });
       this.spawnBurst(enemy.x, enemy.y, '#38bdf8', 10, 210);
-      enemy.stunTimer = Math.max(enemy.stunTimer, this.stats.superStunDuration);
+      enemy.stunTimer = Math.max(
+        enemy.stunTimer,
+        this.stats.superStunDuration + bonusStunDuration
+      );
       this.damageEnemy(enemy, dmg, false, false, true);
     }
 
@@ -4902,6 +5024,7 @@ export class GameEngine {
 
   private triggerConduitResonanceDashRelease(): void {
     const rad = this.stats.totemRadius;
+    let totalPipsVented = 0;
     for (const t of this.totems) {
       const pips = Math.floor(t.resonanceCharge ?? 0);
       if (pips < 1) continue;
@@ -4909,6 +5032,9 @@ export class GameEngine {
 
       t.resonanceCharge = 0;
       t.pulse = 1;
+      t.dischargeFlash = 1;
+      t.dischargeKind = 'dash';
+      totalPipsVented += pips;
       const pulseRadius = rad * (0.95 + pips * 0.12);
       const pulseDmg = Math.max(8, this.stats.totemDamage * (0.55 + pips * 0.35));
       const knockImpulse = 220 + pips * 95;
@@ -4977,9 +5103,30 @@ export class GameEngine {
         }
       }
     }
+
+    if (totalPipsVented >= 1) {
+      const effectivePips = Math.min(3, totalPipsVented);
+      const railShots = effectivePips >= 3 ? 3 : 2;
+      const refundFrac = 0.2 + effectivePips * 0.05; // 25% at 1 pip -> 30% at 2 -> 35% at 3
+      this.conduitArcRailShotsLeft = Math.max(this.conduitArcRailShotsLeft, railShots);
+      this.conduitArcRailBeamTimer = 0;
+      this.dashCooldownLeft = Math.max(0, this.dashCooldownLeft * (1 - refundFrac));
+      this.spawnBurst(this.player.x, this.player.y, '#e0f2fe', 10 + effectivePips * 2, 165);
+      sound.playSynergyProc('stormfront');
+      this.floatingTexts.push({
+        x: this.player.x,
+        y: this.player.y - 34,
+        vy: -40,
+        text: `ARC RAIL x${railShots} · -${Math.round(refundFrac * 100)}% CD`,
+        life: 1.0,
+        maxLife: 1.0,
+        color: '#7dd3fc',
+        scale: 0.94,
+      });
+    }
   }
 
-  private triggerConduitResonanceSuperRelease(): void {
+  private triggerConduitResonanceSuperRelease(bonusStunDuration = 0): void {
     let totalPips = 0;
     const rad = this.stats.totemRadius * 1.15;
 
@@ -4988,6 +5135,8 @@ export class GameEngine {
       if (pips < 1) continue;
       t.resonanceCharge = 0;
       t.pulse = 1;
+      t.dischargeFlash = 1;
+      t.dischargeKind = 'super';
       totalPips += pips;
 
       const strikeDmg = Math.max(18, this.stats.superDamage * (0.28 + pips * 0.16));
@@ -5011,6 +5160,10 @@ export class GameEngine {
       for (const e of [...this.enemies]) {
         if (e.hp <= 0) continue;
         if (Math.hypot(e.x - t.x, e.y - t.y) <= rad + e.radius) {
+          e.stunTimer = Math.max(
+            e.stunTimer,
+            this.stats.superStunDuration + bonusStunDuration
+          );
           for (let strike = 0; strike < 2; strike++) {
             if (e.hp <= 0) break;
             this.bolts.push({
@@ -5064,18 +5217,27 @@ export class GameEngine {
     }
 
     if (totalPips > 0) {
+      if (this.totemAvailableCharges < this.stats.totemCharges) {
+        this.totemAvailableCharges = Math.min(
+          this.stats.totemCharges,
+          this.totemAvailableCharges + 1
+        );
+      }
+      this.totemCooldownLeft = 0;
+
       const bonusHeal = Math.max(
         6,
         Math.round(this.stats.totemHeal * (0.85 + Math.min(totalPips, 6) * 0.4))
       );
       this.healPlayer(bonusHeal, 'totem');
       sound.playTotemHeal();
+      sound.playConduitSuperReset();
       this.shakeIntensity = Math.max(this.shakeIntensity, 10 + Math.min(6, totalPips * 1.5));
       this.floatingTexts.push({
         x: this.player.x,
         y: this.player.y - 44,
         vy: -42,
-        text: `RESONANCE OVERLOAD x${totalPips}`,
+        text: `RESONANCE OVERLOAD x${totalPips} · TOTEM READY`,
         life: 1.15,
         maxLife: 1.15,
         color: '#fde68a',
@@ -5114,7 +5276,7 @@ export class GameEngine {
   // Pointer & keyboard handlers
   public onPointerDown(e: PointerEvent): void {
     sound.unlock();
-    if (this.phase !== 'playing' || this.bossPromptActive) return;
+    if (this.phase !== 'playing' || this.bossPromptActive || this.pendingCorruptedAnomaly) return;
 
     const rect = this.canvas.getBoundingClientRect();
     this.mouseScreenX = e.clientX - rect.left;
@@ -5162,6 +5324,11 @@ export class GameEngine {
 
   /** Feeds normalized virtual joystick vector (magnitude 0..1) into player movement. */
   public setJoystickInput(x: number, y: number): void {
+    if (this.pendingCorruptedAnomaly || this.bossPromptActive) {
+      this.joystickX = 0;
+      this.joystickY = 0;
+      return;
+    }
     const mag = Math.hypot(x, y);
     if (mag > 1) {
       this.joystickX = x / mag;
@@ -5279,9 +5446,9 @@ export class GameEngine {
       return;
     }
 
-    // Pause gameplay controller inputs while any menu/overlay or Boss prompt is active.
+    // Pause gameplay controller inputs while any menu/overlay, Boss prompt, or Corrupted Anomaly modal is active.
     // React's useGamepadMenuNav owns D-Pad/Stick navigation, A confirm, and B cancel.
-    if (this.phase !== 'playing' || this.bossPromptActive) {
+    if (this.phase !== 'playing' || this.bossPromptActive || this.pendingCorruptedAnomaly) {
       this.gamepadMoveX = 0;
       this.gamepadMoveY = 0;
       this.gamepadAiming = false;
@@ -5375,7 +5542,7 @@ export class GameEngine {
   }
 
   public onPointerMove(e: PointerEvent): void {
-    if (this.phase !== 'playing' || this.bossPromptActive) return;
+    if (this.phase !== 'playing' || this.bossPromptActive || this.pendingCorruptedAnomaly) return;
 
     const rect = this.canvas.getBoundingClientRect();
     this.mouseScreenX = e.clientX - rect.left;
@@ -5431,7 +5598,7 @@ export class GameEngine {
       const isQuickFlick =
         !isQuickTap && elapsed < 185 && netDist >= 42 && this.tapMoved <= netDist * 1.45;
 
-      if (isQuickTap && this.phase === 'playing') {
+      if (isQuickTap && this.phase === 'playing' && !this.bossPromptActive && !this.pendingCorruptedAnomaly) {
         if (now - this.lastTapAt < 340) {
           this.lastTapAt = 0;
           if (this.superCharge >= SUPER_CHARGE_NEEDED) {
@@ -5440,7 +5607,7 @@ export class GameEngine {
         } else {
           this.lastTapAt = now;
         }
-      } else if (isQuickFlick && this.phase === 'playing') {
+      } else if (isQuickFlick && this.phase === 'playing' && !this.bossPromptActive && !this.pendingCorruptedAnomaly) {
         this.lastTapAt = 0;
         this.triggerDash(netDx, netDy);
       } else {
@@ -5456,6 +5623,9 @@ export class GameEngine {
 
   public onKeyDown(e: KeyboardEvent): void {
     const key = e.key.toLowerCase();
+    if (this.phase === 'playing' && this.pendingCorruptedAnomaly) {
+      return;
+    }
     this.keys.add(key);
     this.lastInputDevice = 'keyboard_mouse';
 
@@ -5979,6 +6149,14 @@ export class GameEngine {
     if (this.shakeIntensity > 0) {
       this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 42);
     }
+    if (Math.abs(this.shakeDirX) > 0.05 || Math.abs(this.shakeDirY) > 0.05) {
+      const decay = Math.max(0, 1 - dt * 32);
+      this.shakeDirX *= decay;
+      this.shakeDirY *= decay;
+    } else {
+      this.shakeDirX = 0;
+      this.shakeDirY = 0;
+    }
     if (this.dragCueAlpha > 0) {
       this.dragCueAlpha = Math.max(0, this.dragCueAlpha - dt * 1.9);
     }
@@ -6078,6 +6256,10 @@ export class GameEngine {
       this.totemCooldownLeft = 0;
     }
 
+    if (this.totemBurstHealCd > 0) {
+      this.totemBurstHealCd = Math.max(0, this.totemBurstHealCd - dt);
+    }
+
     if (this.dashCooldownLeft > 0) {
       this.dashCooldownLeft = Math.max(0, this.dashCooldownLeft - dt * cdTickRate);
     }
@@ -6127,8 +6309,9 @@ export class GameEngine {
       this.earthShieldRegenLeft = 0;
     }
 
-    // Twin Threshold (Firewall) / Seeking Decoy (Glitch Exotics) auto-deploy whenever ready
-    // Note: Conduit's Seeking Totem now keeps the totem at the player's feet and fires an arc bolt on landing.
+    // Twin Threshold (Firewall) auto-deploy whenever ready.
+    // Note: Conduit's Seeking Totem keeps the totem at the player's feet and fires an arc bolt on landing.
+    // Glitch's Swap Protocol decoys are always 100% manual / player-controlled.
     const hasTargets = this.enemies.length > 0 || (this.boss !== null && this.boss.hp > 0);
     if (
       this.classId === 'firewall' &&
@@ -6139,15 +6322,6 @@ export class GameEngine {
     ) {
       const nearest = this.findNearestTarget(this.player.x, this.player.y);
       this.deployAegisBarricade(nearest?.x, nearest?.y);
-    } else if (
-      this.classId === 'glitch' &&
-      this.stats.seekingTotem &&
-      this.totemAvailableCharges > 0 &&
-      this.seekingTotemDelay <= 0 &&
-      hasTargets
-    ) {
-      const spot = this.findBestTotemSpot();
-      this.deployGlitchDecoyMine(spot.x, spot.y);
     }
 
     if (this.dashTimer > 0) {
@@ -6271,8 +6445,8 @@ export class GameEngine {
         if (
           this.controlMode === 'mobile' &&
           this.classId !== 'compiler' &&
+          this.classId !== 'glitch' &&
           !(this.classId === 'firewall' && this.stats.autoBarricade) &&
-          !(this.classId === 'glitch' && this.stats.seekingTotem) &&
           this.idleTime >= 0.5 &&
           this.totemAvailableCharges > 0 &&
           hasTargets
@@ -6376,7 +6550,13 @@ export class GameEngine {
           });
         }
       }
-      const devMsg = consumeBreakablePropsDevNotification();
+      const devMsg =
+        consumeBreakablePropsDevNotification() ??
+        consumeDressingDevNotification() ??
+        consumeSetPieceDevNotification() ??
+        consumeDoorDevNotification() ??
+        consumeLowGravDevNotification() ??
+        consumeHazardDevNotification();
       if (devMsg) {
         this.floatingTexts.push({
           x: this.player.x,
@@ -6390,7 +6570,39 @@ export class GameEngine {
         });
       }
     }
+    const lowGravVisActive = this.isLowGravityVisualActive();
+    if (lowGravVisActive) {
+      const ctxData = this.getLowGravityRoomContext();
+      if (ctxData) ensureLowGravityRoomVisuals(ctxData, false);
+    }
+    updateLowGravityVisuals(dt, lowGravVisActive, this.arenaRenderer.getReducedMotion());
     updateBreakableProps(this.breakablePropsState, dt, this.arenaRenderer.getReducedMotion());
+
+    // Visual-only 4-frame (~0.4s) door shutter unlock observer (traversal never waits for this)
+    if (this.doorUnlockAnimTimer > 0) {
+      this.doorUnlockAnimTimer = Math.max(0, this.doorUnlockAnimTimer - dt);
+    }
+    if (this.sectorMap) {
+      const curRoom = this.sectorMap.rooms[this.sectorMap.currentRoomId];
+      if (this.doorAnimMapRef !== this.sectorMap || this.doorAnimRoomId !== curRoom.id) {
+        this.doorAnimMapRef = this.sectorMap;
+        this.doorAnimRoomId = curRoom.id;
+        this.doorAnimLastLocked = curRoom.locked;
+        this.doorUnlockAnimTimer = 0;
+      } else {
+        if (this.doorAnimLastLocked === true && !curRoom.locked) {
+          this.doorUnlockAnimTimer = 0.4;
+        } else if (curRoom.locked) {
+          this.doorUnlockAnimTimer = 0;
+        }
+        this.doorAnimLastLocked = curRoom.locked;
+      }
+    } else {
+      this.doorAnimMapRef = null;
+      this.doorAnimRoomId = null;
+      this.doorAnimLastLocked = null;
+      this.doorUnlockAnimTimer = 0;
+    }
 
     // Emit HUD at ~20Hz to keep React ultra-smooth
     this.hudEmitAccum += dt;
@@ -6492,6 +6704,10 @@ export class GameEngine {
       ? this.isMouseDown
       : false;
 
+    if (this.conduitArcRailBeamTimer > 0) {
+      this.conduitArcRailBeamTimer = Math.max(0, this.conduitArcRailBeamTimer - dt);
+    }
+
     // Overcharge Beam: hold-fire ramping laser that slows movement slightly while locked (capped at weaponMaxRange)
     if (weaponId === 'overcharge') {
       const fireBeam = isGlitchStealth
@@ -6548,6 +6764,12 @@ export class GameEngine {
         if (this.beamTickTimer <= 0) {
           const tickInterval = 0.11;
           this.beamTickTimer = tickInterval;
+          if (this.classId === 'conduit' && this.conduitArcRailBeamTimer <= 0 && this.conduitArcRailShotsLeft > 0) {
+            this.conduitArcRailShotsLeft = Math.max(0, this.conduitArcRailShotsLeft - 1);
+            this.conduitArcRailBeamTimer = 0.35;
+            sound.playConduitArcRail();
+          }
+          const isArcRailBeam = this.classId === 'conduit' && this.conduitArcRailBeamTimer > 0;
           const multiScale = 1 + (this.stats.multiShot - 1) * 0.25;
           const rampMult = 0.45 + this.beamHeat * 0.8;
           const ocCrit = 0;
@@ -6556,6 +6778,7 @@ export class GameEngine {
           const isCrit =
             isAmbushTick || this.rng.next() < Math.min(0.92, this.stats.critChance + ocCrit);
           const ambushBonus = isAmbushTick ? 1.5 : 1;
+          const arcRailBeamMult = isArcRailBeam ? 1.4 : 1;
           const tickDmg =
             this.stats.damage *
             ocDmg *
@@ -6566,7 +6789,8 @@ export class GameEngine {
             powerMult *
             rampMult *
             (isCrit ? 1.75 : 1) *
-            ambushBonus;
+            ambushBonus *
+            arcRailBeamMult;
 
           const rawHit = this.gamepadAiming
             ? this.findNearestTarget(bTargetX, bTargetY, undefined, 70) ?? target
@@ -6773,9 +6997,17 @@ export class GameEngine {
       const isMoltenShot = this.classId === 'firewall' && this.slagMoltenShotsLeft > 0;
       if (isMoltenShot) {
         this.slagMoltenShotsLeft = Math.max(0, this.slagMoltenShotsLeft - 1);
-        this.spawnBurst(spawnX, spawnY, '#fbbf24', 6, 130);
-        sound.playSynergyProc('slag-and-shrapnel');
+        this.spawnBurst(spawnX, spawnY, '#FFE3A0', 6, 155);
+        this.spawnBurst(spawnX, spawnY, '#F59E0B', 5, 120);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 2.5);
+        sound.playFirewallSlagShot();
         this.emitHud();
+      }
+      const isArcRailShot = this.classId === 'conduit' && this.conduitArcRailShotsLeft > 0;
+      if (isArcRailShot) {
+        this.conduitArcRailShotsLeft = Math.max(0, this.conduitArcRailShotsLeft - 1);
+        this.spawnBurst(spawnX, spawnY, '#e0f2fe', 7, 155);
+        sound.playConduitArcRail();
       }
 
       for (let i = 0; i < count; i++) {
@@ -6789,6 +7021,7 @@ export class GameEngine {
           isAmbushBreak || this.rng.next() < Math.min(0.92, this.stats.critChance + ocCrit);
         const ambushMult = isAmbushBreak ? 1.5 : 1;
         const moltenMult = isMoltenShot ? 1.1 + this.stats.apertureDamageBonus : 1;
+        const arcRailMult = isArcRailShot ? 1.4 : 1;
         const dmg =
           this.stats.damage *
           dmgMult *
@@ -6796,7 +7029,8 @@ export class GameEngine {
           wildcardRoll *
           (isCrit ? 2 : 1) *
           ambushMult *
-          moltenMult;
+          moltenMult *
+          arcRailMult;
         const mx = spawnX;
         const my = spawnY;
 
@@ -6804,6 +7038,8 @@ export class GameEngine {
         let color = isCrit ? cp.core : cp.projectile;
         if (isMoltenShot) {
           color = '#fbbf24';
+        } else if (isArcRailShot) {
+          color = isCrit ? '#ffffff' : '#7dd3fc';
         } else if (isAmbushBreak) {
           color = i % 2 === 0 ? GLITCH_PALETTE.violetMid : GLITCH_PALETTE.silver;
         } else if (this.classId === 'conduit') {
@@ -6840,7 +7076,11 @@ export class GameEngine {
         }
 
         const projSpeed =
-          this.stats.projectileSpeed * speedMult * surgeSpeedMult * (isMoltenShot ? 1.15 : 1);
+          this.stats.projectileSpeed *
+          speedMult *
+          surgeSpeedMult *
+          (isMoltenShot ? 1.15 : 1) *
+          (isArcRailShot ? 1.25 : 1);
         const baseLife = isShotgun
           ? 0.9
           : weaponId === 'ricochet'
@@ -6849,6 +7089,10 @@ export class GameEngine {
           ? 1.9
           : 1.6;
         const rangeLife = weaponMaxRange / Math.max(120, projSpeed) + 0.25;
+        const basePierce =
+          this.stats.pierce +
+          (weaponId === 'wardens_carbine' ? 2 : 0) +
+          (isArcRailShot ? 2 : 0);
 
         this.projectiles.push({
           x: mx,
@@ -6860,18 +7104,20 @@ export class GameEngine {
             sizeBonus +
             (isStormSurge ? 2.0 : 0) +
             (isAmbushBreak ? 1.5 : 0) +
-            (isMoltenShot ? 1.5 : 0),
+            (isMoltenShot ? 1.5 : 0) +
+            (isArcRailShot ? 1.75 : 0),
           damage: dmg,
           isEnemy: false,
           isCrit: isCrit || wildcardRoll >= 1.65,
-          pierceLeft: this.stats.pierce + (weaponId === 'wardens_carbine' ? 2 : 0),
+          pierceLeft: basePierce,
           chainCount: this.stats.chainCount + (isStormSurge ? 3 : 0),
           bouncesLeft: weaponId === 'ricochet' ? 2 : 0,
           isRicochet: weaponId === 'ricochet',
           isGravity: weaponId === 'gravity',
           isStormSurge,
           isMolten: isMoltenShot,
-          isPiercingBolt: this.stats.pierce + (weaponId === 'wardens_carbine' ? 2 : 0) > 0,
+          isArcRail: isArcRailShot,
+          isPiercingBolt: basePierce > 0,
           isCompilerBolt: this.classId === 'compiler',
           amplified: isMoltenShot,
           hitIds: new Set(),
@@ -6937,6 +7183,17 @@ export class GameEngine {
           angle: shotAngle,
           life: 0.16,
           maxLife: 0.16,
+          power: 1,
+        });
+      }
+      if (isArcRailShot) {
+        this.weaponFxEffects.push({
+          kind: 'arc_rail_tracer',
+          x: fxX,
+          y: fxY,
+          angle: shotAngle,
+          life: 0.22,
+          maxLife: 0.22,
           power: 1,
         });
       }
@@ -7146,6 +7403,9 @@ export class GameEngine {
     boss.homeY = this.arena.y + 72;
     boss.chargeEndY = this.arena.y + this.arena.h - 46;
     if (boss.hitFlash > 0) boss.hitFlash = Math.max(0, boss.hitFlash - dt * 6);
+    if (boss.corruptHitFlashTimer && boss.corruptHitFlashTimer > 0) {
+      boss.corruptHitFlashTimer = Math.max(0, boss.corruptHitFlashTimer - dt);
+    }
     if (boss.phaseFlash > 0) boss.phaseFlash = Math.max(0, boss.phaseFlash - dt * 2.2);
     if (boss.invulnTimer > 0) boss.invulnTimer = Math.max(0, boss.invulnTimer - dt);
     if (boss.stunTimer > 0) boss.stunTimer = Math.max(0, boss.stunTimer - dt);
@@ -7996,7 +8256,8 @@ export class GameEngine {
     amount: number,
     isCrit: boolean,
     fromEffect: boolean,
-    fromSuper: boolean
+    fromSuper: boolean,
+    skipDamageNumber = false
   ): void {
     const boss = this.boss;
     if (!boss || boss.hp <= 0) return;
@@ -8044,15 +8305,17 @@ export class GameEngine {
       );
     }
 
-    this.recordDamageNumber(
-      boss.id,
-      amount,
-      boss.x + (Math.random() - 0.5) * 28,
-      boss.y - boss.radius * 0.65,
-      isCrit,
-      fromSuper,
-      false
-    );
+    if (!skipDamageNumber) {
+      this.recordDamageNumber(
+        boss.id,
+        amount,
+        boss.x + (Math.random() - 0.5) * 28,
+        boss.y - boss.radius * 0.65,
+        isCrit,
+        fromSuper,
+        false
+      );
+    }
 
     // Check 75%, 50%, and 25% phase transitions with brief invulnerable flash
     const hpRatio = boss.hp / boss.maxHp;
@@ -8287,6 +8550,8 @@ export class GameEngine {
         const knockback =
           Math.max(48, Math.min(90, (TETHER_SHOCKWAVE_RADIUS - dist) * 0.45 + 42)) *
           this.getKnockbackScale();
+        const prevEx = enemy.x;
+        const prevEy = enemy.y;
         enemy.x = Math.max(
           this.arena.x + enemy.radius,
           Math.min(this.arena.x + this.arena.w - enemy.radius, enemy.x + nx * knockback)
@@ -8295,6 +8560,7 @@ export class GameEngine {
           this.arena.y + enemy.radius,
           Math.min(this.arena.y + this.arena.h - enemy.radius, enemy.y + ny * knockback)
         );
+        this.observeLowGravEnemyKnockback(enemy.id, prevEx, prevEy, enemy.x, enemy.y);
         enemy.vx = nx * 120;
         enemy.vy = ny * 120;
         enemy.stunTimer = Math.max(enemy.stunTimer, TETHER_SHOCKWAVE_STUN);
@@ -8648,11 +8914,18 @@ export class GameEngine {
   }
 
   private updateTotems(dt: number): void {
+    if (this.totemPeriodicHealCd > 0) {
+      this.totemPeriodicHealCd = Math.max(0, this.totemPeriodicHealCd - dt);
+    }
+
     for (let i = this.totems.length - 1; i >= 0; i--) {
       const t = this.totems[i];
       t.life -= dt;
       t.spin += dt * 1.9;
       t.pulse = Math.max(0, t.pulse - dt * 1.4);
+      if ((t.dischargeFlash ?? 0) > 0) {
+        t.dischargeFlash = Math.max(0, (t.dischargeFlash ?? 0) - dt * 2.8);
+      }
 
       if (t.life <= 0) {
         this.spawnBurst(t.x, t.y, '#fbbf24', 14, 150);
@@ -8672,6 +8945,7 @@ export class GameEngine {
         const nextPips = Math.floor(t.resonanceCharge);
         if (nextPips > prevPips) {
           this.spawnBurst(t.x, t.y - 10, nextPips >= 3 ? '#fde68a' : '#38bdf8', 7, 115);
+          if (nextPips >= 3) sound.playConduitChargeMax();
         }
       }
 
@@ -8687,6 +8961,7 @@ export class GameEngine {
           const nextPips = Math.floor(t.resonanceCharge);
           if (nextPips > prevPips) {
             this.spawnBurst(t.x, t.y - 10, nextPips >= 3 ? '#fde68a' : '#38bdf8', 7, 115);
+            if (nextPips >= 3) sound.playConduitChargeMax();
           }
         }
 
@@ -8741,16 +9016,32 @@ export class GameEngine {
         }
       }
 
-      // Heal player when near sanctuary tether (periodic pulses decay with remaining totem life)
+      // Heal player when near sanctuary tether (periodic pulses decay with remaining totem life and never stack across overlapping totems)
       t.healTimer -= dt;
       if (t.healTimer <= 0) {
         t.healTimer = 1.0;
-        if (distToPlayer <= this.stats.totemRadius * 1.18 && this.player.hp < this.stats.maxHp) {
-          const decayMult = Math.max(0.2, lifeRatio);
-          const decayedHeal = Math.max(1, Math.round(this.stats.totemHeal * decayMult));
-          this.healPlayer(decayedHeal, 'totem');
+        if (
+          this.totemPeriodicHealCd <= 0 &&
+          distToPlayer <= this.stats.totemRadius * 1.18 &&
+          this.player.hp < this.stats.maxHp
+        ) {
+          let bestHeal = Math.max(1, Math.round(this.stats.totemHeal * Math.max(0.2, lifeRatio)));
+          let bestDecayMult = Math.max(0.2, lifeRatio);
+          for (const other of this.totems) {
+            const otherDist = Math.hypot(this.player.x - other.x, this.player.y - other.y);
+            if (otherDist <= this.stats.totemRadius * 1.18) {
+              const otherDecay = Math.max(0.2, Math.max(0, other.life / Math.max(0.01, other.maxLife)));
+              const otherHeal = Math.max(1, Math.round(this.stats.totemHeal * otherDecay));
+              if (otherHeal > bestHeal) {
+                bestHeal = otherHeal;
+                bestDecayMult = otherDecay;
+              }
+            }
+          }
+          this.healPlayer(bestHeal, 'totem');
           sound.playTotemHeal();
-          this.spawnBurst(this.player.x, this.player.y, '#fde68a', Math.max(3, Math.round(6 * decayMult)), 80);
+          this.spawnBurst(this.player.x, this.player.y, '#fde68a', Math.max(3, Math.round(6 * bestDecayMult)), 80);
+          this.totemPeriodicHealCd = 1.0;
         }
       }
     }
@@ -8929,6 +9220,9 @@ export class GameEngine {
       }
 
       if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt * 7);
+      if (e.corruptHitFlashTimer && e.corruptHitFlashTimer > 0) {
+        e.corruptHitFlashTimer = Math.max(0, e.corruptHitFlashTimer - dt);
+      }
       if (e.fracturedTimer && e.fracturedTimer > 0) {
         e.fracturedTimer = Math.max(0, e.fracturedTimer - dt);
       }
@@ -9125,8 +9419,11 @@ export class GameEngine {
         const pushBack =
           (this.classId === 'firewall' && this.firewallBraceTimer > 0 ? 38 : 24) *
           this.getKnockbackScale();
+        const prevEx = e.x;
+        const prevEy = e.y;
         e.x -= ((this.player.x - e.x) / pSafeDist) * pushBack;
         e.y -= ((this.player.y - e.y) / pSafeDist) * pushBack;
+        this.observeLowGravEnemyKnockback(e.id, prevEx, prevEy, e.x, e.y);
       }
     }
   }
@@ -9205,6 +9502,19 @@ export class GameEngine {
       p.y += stepY;
       if (!p.isEnemy) {
         p.distTraveled = (p.distTraveled ?? 0) + Math.hypot(stepX, stepY);
+        if ((p.isMolten || p.isSlagRound) && Math.random() < dt * 28) {
+          this.particles.push({
+            x: p.x + (Math.random() - 0.5) * 4,
+            y: p.y + (Math.random() - 0.5) * 4,
+            vx: -p.vx * 0.12 + (Math.random() - 0.5) * 28,
+            vy: -p.vy * 0.12 + (Math.random() - 0.5) * 28,
+            life: 0.16,
+            maxLife: 0.16,
+            size: 2,
+            color: Math.random() < 0.45 ? '#FFE3A0' : '#F59E0B',
+            glow: false,
+          });
+        }
       }
       p.life -= dt;
 
@@ -9333,13 +9643,16 @@ export class GameEngine {
               p.damage *= 1.1 + this.stats.apertureDamageBonus;
               if (this.classId === 'firewall' && this.kineticStacks > 0) {
                 this.kineticStacks = Math.max(0, this.kineticStacks - 1);
+                b.apertureFlash = 1.0;
                 p.isSlagRound = true;
                 p.pierceLeft += 1;
                 p.isPiercingBolt = true;
-                p.radius += 1.25;
-                p.color = '#C9A24A';
-                this.spawnBurst(p.x, p.y, '#C9A24A', 5, 110);
-                this.spawnBurst(p.x, p.y, '#ECE6D4', 3, 85);
+                p.radius += 1.5;
+                p.color = '#F59E0B';
+                this.spawnBurst(p.x, p.y, '#FFE3A0', 3, 120);
+                this.spawnBurst(p.x, p.y, '#F59E0B', 3, 95);
+                this.shakeIntensity = Math.max(this.shakeIntensity, 2.5);
+                sound.playFirewallApertureCharge();
                 this.emitHud();
               } else {
                 p.color = '#fde68a';
@@ -9386,8 +9699,15 @@ export class GameEngine {
               });
             }
 
-            if (p.isMolten) {
-              this.spawnBurst(p.x, p.y, '#fbbf24', 6, 150);
+            if (p.isMolten || p.isSlagRound) {
+              this.spawnBurst(p.x, p.y, '#F59E0B', 5, 155);
+              this.spawnBurst(p.x, p.y, '#FFE3A0', 3, 125);
+              this.spawnBurst(p.x, p.y, '#C9A24A', 3, 110);
+              sound.playMoltenImpact();
+            }
+            if (p.isArcRail) {
+              this.spawnBurst(p.x, p.y, '#7dd3fc', 6, 170);
+              this.spawnBurst(p.x, p.y, '#ffffff', 3, 120);
             }
             if (p.isCryoRound || p.isCompilerBolt) {
               this.compilerFx.spawnSparkBurst(p.x, p.y, 4, true);
@@ -9431,6 +9751,8 @@ export class GameEngine {
               if (p.isSlagRound && e.hp > 0) {
                 const spd = Math.hypot(p.vx, p.vy) || 1;
                 const kb = (e.kind === 'brute' ? 12 : 24) * this.getKnockbackScale();
+                const prevEx = e.x;
+                const prevEy = e.y;
                 e.x = Math.max(
                   this.arena.x + e.radius,
                   Math.min(this.arena.x + this.arena.w - e.radius, e.x + (p.vx / spd) * kb)
@@ -9439,13 +9761,22 @@ export class GameEngine {
                   this.arena.y + e.radius,
                   Math.min(this.arena.y + this.arena.h - e.radius, e.y + (p.vy / spd) * kb)
                 );
-                this.spawnBurst(e.x, e.y, '#C9A24A', 4, 105);
+                this.observeLowGravEnemyKnockback(e.id, prevEx, prevEy, e.x, e.y);
+                this.spawnBurst(e.x, e.y, '#F59E0B', 4, 120);
+                this.spawnBurst(e.x, e.y, '#C9A24A', 3, 95);
+                sound.playMoltenImpact();
               }
 
               if (p.isMolten) {
                 e.burnFxTimer = Math.max(e.burnFxTimer ?? 0, 2.0);
-                this.spawnBurst(e.x, e.y, '#C9A24A', 4, 130);
-                this.spawnBurst(e.x, e.y, '#ECE6D4', 2, 95);
+                this.spawnBurst(e.x, e.y, '#F59E0B', 5, 145);
+                this.spawnBurst(e.x, e.y, '#FFE3A0', 3, 115);
+                this.spawnBurst(e.x, e.y, '#C9A24A', 2, 90);
+                if (!p.isSlagRound) sound.playMoltenImpact();
+              }
+              if (p.isArcRail) {
+                this.spawnBurst(e.x, e.y, '#7dd3fc', 5, 160);
+                this.spawnBurst(e.x, e.y, '#ffffff', 3, 115);
               }
               if (p.isCryoRound || p.isCompilerBolt) {
                 e.slowFxTimer = Math.max(e.slowFxTimer ?? 0, 1.4);
@@ -9521,7 +9852,11 @@ export class GameEngine {
       for (const prop of room.props) {
         if (prop.kind !== 'hazard_vent') continue;
         const pos = getPropWorldPos(this.arena, prop);
-        if (Math.hypot(this.player.x - pos.x, this.player.y - pos.y) <= prop.radius + this.player.radius * 0.35) {
+        const halfExtent = prop.radius + this.player.radius * 0.35;
+        if (
+          Math.abs(this.player.x - pos.x) <= halfExtent &&
+          Math.abs(this.player.y - pos.y) <= halfExtent
+        ) {
           return true;
         }
       }
@@ -9682,8 +10017,11 @@ export class GameEngine {
             this.getKnockbackScale() *
             (0.45 + 0.55 * (1 - dist / w.radius)) *
             dt;
+          const prevEx = e.x;
+          const prevEy = e.y;
           e.x += (dx / dist) * pull;
           e.y += (dy / dist) * pull;
+          this.observeLowGravEnemyKnockback(e.id, prevEx, prevEy, e.x, e.y);
         }
       }
     }
@@ -9724,7 +10062,8 @@ export class GameEngine {
     isCrit: boolean,
     fromEffect: boolean,
     fromSuper: boolean,
-    fromMolten = false
+    fromMolten = false,
+    skipDamageNumber = false
   ): void {
     if (enemy.hp <= 0 || (enemy.spawnDelay ?? 0) > 0) return;
 
@@ -9750,6 +10089,8 @@ export class GameEngine {
         const kdx = enemy.x - this.player.x;
         const kdy = enemy.y - this.player.y;
         const kd = Math.hypot(kdx, kdy) || 1;
+        const prevEx = enemy.x;
+        const prevEy = enemy.y;
         enemy.x = Math.max(
           this.arena.x + enemy.radius,
           Math.min(this.arena.x + this.arena.w - enemy.radius, enemy.x + (kdx / kd) * 26)
@@ -9758,18 +10099,21 @@ export class GameEngine {
           this.arena.y + enemy.radius,
           Math.min(this.arena.y + this.arena.h - enemy.radius, enemy.y + (kdy / kd) * 26)
         );
+        this.observeLowGravEnemyKnockback(enemy.id, prevEx, prevEy, enemy.x, enemy.y);
       }
     }
 
-    this.recordDamageNumber(
-      enemy.id,
-      finalAmount,
-      enemy.x,
-      enemy.y - enemy.radius - 4,
-      isCrit,
-      fromSuper,
-      enemy.hp <= 0
-    );
+    if (!skipDamageNumber) {
+      this.recordDamageNumber(
+        enemy.id,
+        finalAmount,
+        enemy.x,
+        enemy.y - enemy.radius - 4,
+        isCrit,
+        fromSuper,
+        enemy.hp <= 0
+      );
+    }
 
     if (enemy.hp <= 0) {
       this.kills += 1;
@@ -9886,9 +10230,9 @@ export class GameEngine {
           this.stats.damage * (isMoltenSpall ? 0.85 : 0.55)
         );
         if (isMoltenSpall) {
-          sound.playSynergyProc('slag-and-shrapnel');
-          this.spawnBurst(enemy.x, enemy.y, '#C9A24A', 10, 175);
-          this.spawnBurst(enemy.x, enemy.y, '#ECE6D4', 5, 135);
+          sound.playFirewallMoltenShrapnel();
+          this.spawnBurst(enemy.x, enemy.y, '#F59E0B', 10, 185);
+          this.spawnBurst(enemy.x, enemy.y, '#FFE3A0', 6, 145);
         }
         for (let s = -1; s <= 1; s++) {
           const sa = coneAng + s * 0.52;
@@ -9907,7 +10251,7 @@ export class GameEngine {
             isMolten: isMoltenSpall,
             hitIds: new Set([enemy.id]),
             life: isMoltenSpall ? 0.3 : 0.24,
-            color: isMoltenSpall ? '#C9A24A' : '#FDE68A',
+            color: isMoltenSpall ? '#F59E0B' : '#FFE3A0',
           });
         }
       }
@@ -10679,6 +11023,10 @@ export class GameEngine {
       overshieldHp: 0,
       masteredClasses: [...this.meta.masteredClasses],
       newlyMasteredClass: this.newlyMasteredClassThisRun,
+      lowGravityVisualActive: this.isLowGravityVisualActive(),
+      lowGravityRoomKey: this.sectorMap
+        ? `L${this.sectorMap.lairIndex}:R${this.sectorMap.currentRoomId}:${this.activeAnomaly === 'low_gravity' ? 'real' : 'dev'}`
+        : undefined,
     });
   }
 
@@ -10730,9 +11078,9 @@ export class GameEngine {
     // Compute decaying screen shake once so floor/props and entities share identical offset
     let shakeX = 0;
     let shakeY = 0;
-    if (this.shakeIntensity > 0.2) {
-      shakeX = (Math.random() - 0.5) * 2 * this.shakeIntensity;
-      shakeY = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+    if (this.shakeIntensity > 0.2 || Math.abs(this.shakeDirX) > 0.1 || Math.abs(this.shakeDirY) > 0.1) {
+      shakeX = (Math.random() - 0.5) * 2 * this.shakeIntensity + this.shakeDirX;
+      shakeY = (Math.random() - 0.5) * 2 * this.shakeIntensity + this.shakeDirY;
       ctx.translate(shakeX, shakeY);
     }
 
@@ -10746,7 +11094,26 @@ export class GameEngine {
       const curRoom = this.sectorMap.rooms[this.sectorMap.currentRoomId];
       // Ambient dressing emitters strictly between static floor/decals and props/obstacles/purge/sprites
       this.arenaRenderer.renderDressingEmitters(ctx, this.worldTime);
-      // Breakable scrap props and their debris strictly above emitters and below existing props/obstacles/purge/sprites
+      // Low-Gravity Drift floor/wall atmosphere, floating debris, drift streaks & knockback trails (below props/obstacles/purge/entities)
+      if (this.isLowGravityVisualActive()) {
+        const lgCtx = this.getLowGravityRoomContext();
+        if (lgCtx) {
+          const driftVel =
+            this.activeAnomaly === 'low_gravity'
+              ? { vx: this.lowGravDriftVx, vy: this.lowGravDriftVy }
+              : { vx: this.heroMoveVx, vy: this.heroMoveVy };
+          renderLowGravityFloorEffects(
+            ctx,
+            lgCtx,
+            { x: this.player.x, y: this.player.y },
+            driftVel,
+            this.arenaRenderer.getReducedMotion()
+          );
+        }
+      }
+      // Warm stepped Bayer pools under intact breakable lamp posts (disappear when broken)
+      this.arenaRenderer.renderBreakableLampLightPools(ctx, this.breakablePropsState?.props);
+      // Breakable scrap props and their debris strictly above emitters/light pools and below existing props/obstacles/purge/sprites
       drawBreakablePropsLayer(
         ctx,
         this.breakablePropsState,
@@ -10757,6 +11124,18 @@ export class GameEngine {
       this.renderSectorDoors(ctx);
       this.renderSectorProps(ctx);
       this.arenaRenderer.renderObstacles(ctx, this.arena, curRoom.obstacles);
+      if (import.meta.env.DEV) {
+        renderSetPieceDebugOverlay(
+          ctx,
+          this.arena,
+          curRoom.obstacles,
+          curRoom.props,
+          this.arenaRenderer.getPixelSize(),
+          this.rngSeed,
+          this.sectorMap.lairIndex,
+          curRoom.id
+        );
+      }
     }
 
     ctx.restore(); // end floor/props clip
@@ -10828,8 +11207,24 @@ export class GameEngine {
     if (this.sectorMap) {
       this.arenaRenderer.renderCoolantLeakPuddles(ctx, this.coolantPuddles, this.worldTime);
       this.arenaRenderer.renderPowerSurgeZones(ctx, this.powerSurgeZones, this.worldTime);
-      this.arenaRenderer.renderArcAnomaly(ctx, this.arcAnomaly, this.worldTime);
+      this.arenaRenderer.renderArcAnomaly(
+        ctx,
+        this.arcAnomaly ? { ...this.arcAnomaly, hitFlash: this.arcAnomalyHitFlash } : null,
+        this.worldTime
+      );
+      this.arcAnomalyHitFlash = false;
     }
+
+    const devPreviewHazards =
+      import.meta.env.DEV && this.phase === 'playing'
+        ? renderDevHazardPreview(
+            ctx,
+            this.arena,
+            this.worldTime,
+            this.arenaRenderer.getPixelSize(),
+            this.arenaRenderer.getReducedMotion()
+          )
+        : null;
 
     // Subtle low-opacity weapon range indicator centered on player
     if (this.phase === 'playing') {
@@ -10912,6 +11307,57 @@ export class GameEngine {
 
     // Tether Surge timer & ring status overlay
     this.renderTetherStatusOverlay(ctx);
+
+    // DEV-ONLY true gameplay radius overlay (Shift+R) drawn directly over hazard art
+    if (import.meta.env.DEV && isDevHazardRadiusOverlayEnabled()) {
+      const debugCircles: Array<{ x: number; y: number; radius: number; label: string }> = [];
+      for (const pd of this.coolantPuddles) {
+        debugCircles.push({ x: pd.x, y: pd.y, radius: pd.radius, label: 'CRYO' });
+      }
+      for (const ip of this.icePatches) {
+        debugCircles.push({ x: ip.x, y: ip.y, radius: ip.radius, label: 'ICE' });
+      }
+      if (this.arcAnomaly) {
+        debugCircles.push({
+          x: this.arcAnomaly.x,
+          y: this.arcAnomaly.y,
+          radius: this.arcAnomaly.radius,
+          label: 'ARC',
+        });
+      }
+      for (const z of this.powerSurgeZones) {
+        debugCircles.push({ x: z.x, y: z.y, radius: z.radius, label: 'SURGE' });
+      }
+      for (const st of this.arcStrikes) {
+        debugCircles.push({ x: st.x, y: st.y, radius: st.radius, label: 'STRIKE' });
+      }
+      for (const tr of this.electricTrails) {
+        debugCircles.push({ x: tr.x, y: tr.y, radius: tr.radius, label: 'TRAIL' });
+      }
+      if (devPreviewHazards) {
+        for (const pd of devPreviewHazards.cryo) {
+          debugCircles.push({ x: pd.x, y: pd.y, radius: pd.radius, label: 'CRYO' });
+        }
+        for (const ip of devPreviewHazards.ice) {
+          debugCircles.push({ x: ip.x, y: ip.y, radius: ip.radius, label: 'ICE' });
+        }
+        if (devPreviewHazards.whirl) {
+          debugCircles.push({
+            x: devPreviewHazards.whirl.x,
+            y: devPreviewHazards.whirl.y,
+            radius: devPreviewHazards.whirl.radius,
+            label: 'ARC',
+          });
+        }
+        for (const z of devPreviewHazards.surges) {
+          debugCircles.push({ x: z.x, y: z.y, radius: z.radius, label: 'SURGE' });
+        }
+        for (const st of devPreviewHazards.strikes) {
+          debugCircles.push({ x: st.x, y: st.y, radius: st.radius, label: 'STRIKE' });
+        }
+      }
+      renderHazardRadiusDebugOverlay(ctx, debugCircles, this.arenaRenderer.getPixelSize());
+    }
 
     // Low-res offscreen Glitch FX pass upscaled via nearest-neighbor (zero shadowBlur/gradients/alpha)
     this.glitchFx.render(
@@ -11059,11 +11505,30 @@ export class GameEngine {
         if (rw > 0) ctx.fillRect(rx, gy, rw, tile);
       }
 
-      // Crisp pixel-stepped dashed outer range ring (brightens subtly with Resonance Charge)
-      ctx.fillStyle = `rgba(${theme.ringRgba}, ${(0.24 + t.pulse * 0.14 + resRatio * 0.18).toFixed(3)})`;
-      drawPixelArcDots(ctx, t.x, t.y, rad, 0, Math.PI * 2, 12, 2);
+      // Crisp pixel-stepped dashed outer range ring (brightens clearly with Resonance Charge 1 -> 2 -> 3)
+      const resRingColor =
+        resPips >= 3
+          ? `rgba(253, 230, 138, ${(0.58 + t.pulse * 0.22).toFixed(3)})`
+          : resPips >= 1
+          ? `rgba(125, 211, 252, ${(0.34 + t.pulse * 0.16 + resRatio * 0.24).toFixed(3)})`
+          : `rgba(${theme.ringRgba}, ${(0.24 + t.pulse * 0.14).toFixed(3)})`;
+      ctx.fillStyle = resRingColor;
+      drawPixelArcDots(ctx, t.x, t.y, rad, 0, Math.PI * 2, 12, resPips >= 3 ? 3 : 2);
 
-      // Twin-strand stepped pixel healing tether when player is inside sanctuary (opacity scales with lifeRatio)
+      // Brief crisp ring flash when pylon discharges on Dash Out or Super cast
+      if ((t.dischargeFlash ?? 0) > 0.01) {
+        this.arenaRenderer.renderTotemDischargeFlash(
+          ctx,
+          t.x,
+          t.y,
+          rad,
+          t.dischargeFlash ?? 0,
+          t.dischargeKind === 'super',
+          this.worldTime
+        );
+      }
+
+      // Twin-strand stepped pixel healing tether when player is inside sanctuary (thickens & brightens with Resonance Charge)
       const distToPlayer = Math.hypot(this.player.x - t.x, this.player.y - t.y);
       if (distToPlayer <= rad * 1.18 && this.player.hp < this.stats.maxHp) {
         const dx = this.player.x - t.x;
@@ -11074,10 +11539,11 @@ export class GameEngine {
         const wave = Math.sin(this.worldTime * 8) * 5;
         const midX = (t.x + this.player.x) * 0.5;
         const midY = (t.y + this.player.y) * 0.5;
-        const tetherAlphaScale = Math.max(0.18, lifeRatio);
+        const tetherAlphaScale = Math.min(1, Math.max(0.22, lifeRatio) * (1 + resRatio * 0.45));
+        const tetherSz = resPips >= 3 ? 4 : resPips >= 2 ? 3 : 2;
 
-        ctx.fillStyle = theme.tether;
-        ctx.globalAlpha = 0.56 * tetherAlphaScale;
+        ctx.fillStyle = resPips >= 3 ? '#7dd3fc' : theme.tether;
+        ctx.globalAlpha = Math.min(0.95, 0.56 * tetherAlphaScale + resRatio * 0.22);
         drawPixelQuadCurve(
           ctx,
           t.x,
@@ -11086,14 +11552,14 @@ export class GameEngine {
           midY + ny * wave,
           this.player.x,
           this.player.y,
-          2,
+          tetherSz,
           4,
           2,
           this.worldTime * 18
         );
 
-        ctx.fillStyle = theme.spark;
-        ctx.globalAlpha = 0.48 * tetherAlphaScale;
+        ctx.fillStyle = resPips >= 3 ? '#fde68a' : theme.spark;
+        ctx.globalAlpha = Math.min(0.95, 0.48 * tetherAlphaScale + resRatio * 0.22);
         drawPixelQuadCurve(
           ctx,
           t.x,
@@ -11102,7 +11568,7 @@ export class GameEngine {
           midY - ny * wave * 0.85,
           this.player.x,
           this.player.y,
-          2,
+          Math.max(2, tetherSz - 1),
           6,
           2,
           -this.worldTime * 24
@@ -11487,14 +11953,19 @@ export class GameEngine {
       const drawX = -Math.round(drawW * 0.5);
       const drawY = e.kind === 'brute' ? -34 : -Math.round(drawH * 0.5);
 
-      // Subtle grounded contact shadow under pixel enemies
-      ctx.fillStyle = 'rgba(2, 6, 18, 0.44)';
+      // Subtle grounded contact shadow under pixel enemies (detached lower/smaller/fainter under Low-Gravity)
+      const enemyShadowDrop = getLowGravityShadowDropPx(
+        this.isLowGravityVisualActive(),
+        this.arenaRenderer.getReducedMotion()
+      );
+      const enemyShadowScale = enemyShadowDrop > 0 ? 0.78 : 1;
+      ctx.fillStyle = enemyShadowDrop > 0 ? 'rgba(11, 16, 32, 0.25)' : 'rgba(2, 6, 18, 0.44)';
       ctx.beginPath();
       ctx.ellipse(
         0,
-        e.kind === 'brute' ? 23 : e.kind === 'wisp' ? 16 : 13,
-        e.kind === 'brute' ? 20 : e.kind === 'wisp' ? 12 : 9,
-        e.kind === 'brute' ? 6.5 : 4.2,
+        (e.kind === 'brute' ? 23 : e.kind === 'wisp' ? 16 : 13) + enemyShadowDrop,
+        (e.kind === 'brute' ? 20 : e.kind === 'wisp' ? 12 : 9) * enemyShadowScale,
+        (e.kind === 'brute' ? 6.5 : 4.2) * enemyShadowScale,
         0,
         0,
         Math.PI * 2
@@ -11505,7 +11976,8 @@ export class GameEngine {
         (e.slowFxTimer ?? 0) > 0 || this.getStormSpikeSlowMult(e.x, e.y, e.radius) < 1.0;
       const bleedActive = (e.bleedFxTimer ?? 0) > 0;
       const crashActive = (e.crashFxTimer ?? 0) > 0;
-      if (slowActive || bleedActive || crashActive) {
+      const corruptFlashActive = (e.corruptHitFlashTimer ?? 0) > 0;
+      if (slowActive || bleedActive || crashActive || corruptFlashActive) {
         this.glitchEnemyVisuals.push({
           x: e.x,
           y: e.y,
@@ -11513,8 +11985,10 @@ export class GameEngine {
           slowActive,
           bleedActive,
           crashActive,
+          corruptFlashActive,
           sprite: frame.sprite,
           crashedSprite: crashActive ? getGlitchCrashedEnemyCanvas(frame.sprite) : null,
+          flashSprite: corruptFlashActive ? getGlitchFlashEnemyCanvas(frame.sprite) : null,
           drawX,
           drawY,
           flipX,
@@ -11522,7 +11996,7 @@ export class GameEngine {
         });
       }
 
-      if (!crashActive) {
+      if (!crashActive && !corruptFlashActive) {
         ctx.save();
         ctx.translate(Math.round(e.x) - e.x, Math.round(e.y) - e.y);
         if (flipX === -1) {
@@ -11545,11 +12019,14 @@ export class GameEngine {
       }
     } else {
       // Geometric polygon fallback while sprites load or if a sheet fails
-      const isFlashing = e.hitFlash > 0.25;
+      const isCorruptFlash = (e.corruptHitFlashTimer ?? 0) > 0;
+      const isFlashing = e.hitFlash > 0.25 || isCorruptFlash;
       const outlineColor = FIXED_COMBAT_COLORS.enemyOutline;
       const coreColor =
         e.kind === 'brute' ? '#ff5568' : e.kind === 'wisp' ? '#fbbf24' : '#fb7185';
-      const fillColor = isFlashing
+      const fillColor = isCorruptFlash
+        ? '#c4b5fd'
+        : isFlashing
         ? '#ffffff'
         : e.kind === 'brute'
         ? '#3b0b1f'
@@ -11657,101 +12134,20 @@ export class GameEngine {
   }
 
   private renderBossHazards(ctx: CanvasRenderingContext2D): void {
+    const artPx = this.arenaRenderer.getPixelSize();
+    const reducedMotion = this.arenaRenderer.getReducedMotion();
+
     // 0. Boss Purge Overclock outer-ring perimeter static hazard
     this.renderBossPurgeHazard(ctx);
 
-    // 1. Frost Arbiter ice patches (chilled slick discs)
-    for (const ip of this.icePatches) {
-      const fade = Math.min(1, ip.life / 1.2);
-      ctx.save();
-      const grad = ctx.createRadialGradient(ip.x, ip.y, 4, ip.x, ip.y, ip.radius);
-      grad.addColorStop(0, `rgba(186, 230, 253, ${(0.28 * fade).toFixed(3)})`);
-      grad.addColorStop(0.7, `rgba(56, 189, 248, ${(0.22 * fade).toFixed(3)})`);
-      grad.addColorStop(1, `rgba(14, 116, 144, ${(0.04 * fade).toFixed(3)})`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(ip.x, ip.y, ip.radius, 0, Math.PI * 2);
-      ctx.fill();
+    // 1. Frost Arbiter ice patches (pixel-art frost sheet + 60-deg cracks + 4 dither fade steps)
+    renderPixelIcePatches(ctx, this.icePatches, this.worldTime, artPx, reducedMotion);
 
-      ctx.strokeStyle = `rgba(186, 230, 253, ${(0.52 * fade).toFixed(3)})`;
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([6, 5]);
-      ctx.beginPath();
-      ctx.arc(ip.x, ip.y, ip.radius, this.worldTime * 0.35, this.worldTime * 0.35 + Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
+    // 2. Tempest Conductor floor-marked lightning strikes (stepped Bresenham circle + growing dither fill)
+    renderPixelArcStrikes(ctx, this.arcStrikes, this.worldTime, artPx, reducedMotion);
 
-      // Faint inner frost cross spokes
-      ctx.strokeStyle = `rgba(224, 242, 254, ${(0.24 * fade).toFixed(3)})`;
-      ctx.lineWidth = 1.1;
-      for (let s = 0; s < 3; s++) {
-        const a = (s * Math.PI) / 3;
-        ctx.beginPath();
-        ctx.moveTo(ip.x - Math.cos(a) * ip.radius * 0.52, ip.y - Math.sin(a) * ip.radius * 0.52);
-        ctx.lineTo(ip.x + Math.cos(a) * ip.radius * 0.52, ip.y + Math.sin(a) * ip.radius * 0.52);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    // 2. Tempest Conductor floor-marked lightning strikes (expanding fill countdown)
-    for (const st of this.arcStrikes) {
-      const prog = Math.max(0, Math.min(1, 1 - st.timer / Math.max(0.01, st.maxTimer)));
-      ctx.save();
-      ctx.fillStyle = `rgba(250, 204, 21, ${(0.08 + prog * 0.24).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(st.x, st.y, st.radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Inner expanding countdown disc
-      ctx.fillStyle = `rgba(251, 191, 36, ${(0.14 + prog * 0.32).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(st.x, st.y, st.radius * prog, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = prog > 0.72 ? '#fef08a' : '#fbbf24';
-      ctx.lineWidth = 2.2;
-      ctx.setLineDash([7, 5]);
-      ctx.beginPath();
-      ctx.arc(st.x, st.y, st.radius, -this.worldTime * 1.4, -this.worldTime * 1.4 + Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Small bolt reticle at center
-      ctx.strokeStyle = 'rgba(254, 249, 195, 0.85)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(st.x - 8, st.y);
-      ctx.lineTo(st.x + 8, st.y);
-      ctx.moveTo(st.x, st.y - 8);
-      ctx.lineTo(st.x, st.y + 8);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 3. Tempest Conductor electric charge trail nodes
-    for (const tr of this.electricTrails) {
-      const alpha = Math.max(0, Math.min(1, tr.life / tr.maxLife));
-      ctx.save();
-      ctx.fillStyle = `rgba(34, 211, 238, ${(0.2 * alpha).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(tr.x, tr.y, tr.radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = `rgba(251, 191, 36, ${(0.65 * alpha).toFixed(3)})`;
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.arc(tr.x, tr.y, tr.radius * 0.88, this.worldTime * 3, this.worldTime * 3 + Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = `rgba(254, 240, 138, ${(0.78 * alpha).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(tr.x, tr.y, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
+    // 3. Tempest Conductor electric charge trail nodes (pixel-stepped dithered discs)
+    renderPixelElectricTrails(ctx, this.electricTrails, artPx);
 
     // 4. Tempest Conductor orbiting arc nodes + damaging pixel tether line
     const boss = this.boss;
@@ -11765,6 +12161,9 @@ export class GameEngine {
       const isWarmup = nodes.warmup > 0;
 
       ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.shadowBlur = 0;
+
       // Crisp pixel-stepped orbital path guide
       ctx.fillStyle = isWarmup ? 'rgba(251, 191, 36, 0.34)' : 'rgba(34, 211, 238, 0.26)';
       drawPixelArcDots(ctx, liveCenter.x, liveCenter.y, nodes.orbitR, 0, Math.PI * 2, 12, 2);
@@ -11775,20 +12174,19 @@ export class GameEngine {
       ctx.fillRect(Math.round(liveCenter.x) - 1, Math.round(liveCenter.y) - 4, 2, 8);
 
       if (isWarmup) {
-        const pulse = 0.45 + 0.45 * Math.sin(this.worldTime * 16);
-        ctx.fillStyle = `rgba(254, 240, 138, ${pulse.toFixed(3)})`;
-        drawPixelLine(ctx, n1x, n1y, n2x, n2y, 2, 3);
-      } else {
-        // Live crackling stepped pixel electric tether
-        const jagged = this.buildLightningPath(n1x, n1y, n2x, n2y, 9, 8);
-        ctx.fillStyle = 'rgba(34, 211, 238, 0.8)';
-        for (let k = 0; k < jagged.length - 1; k++) {
-          drawPixelLine(ctx, jagged[k].x, jagged[k].y, jagged[k + 1].x, jagged[k + 1].y, 6);
-        }
+        // Stepped <= 3 Hz warmup telegraph line (no high-frequency flicker)
+        const pulseStep = reducedMotion ? 0 : Math.floor(this.worldTime * 3) % 2;
+        ctx.globalAlpha = pulseStep === 0 ? 0.85 : 0.45;
         ctx.fillStyle = '#fef08a';
-        for (let k = 0; k < jagged.length - 1; k++) {
-          drawPixelLine(ctx, jagged[k].x, jagged[k].y, jagged[k + 1].x, jagged[k + 1].y, 2);
-        }
+        drawPixelLine(ctx, n1x, n1y, n2x, n2y, artPx, 3);
+        ctx.globalAlpha = 1;
+      } else {
+        // Live crackling stepped pixel electric tether with 1px #0B1020 outline
+        const jagged = this.buildLightningPath(n1x, n1y, n2x, n2y, 9, 8);
+        const tetherStep: 1 | 2 = reducedMotion
+          ? 2
+          : ((Math.floor(this.worldTime * 3) % 2 === 0 ? 2 : 1) as 1 | 2);
+        drawPixelOutlinedBolt(ctx, jagged, '#22d3ee', '#fef08a', tetherStep, artPx);
       }
 
       // Draw the two orbiting pixel-art copper & cyan arc pylons
@@ -12183,11 +12581,24 @@ export class GameEngine {
     const bobY =
       boss.action === 'charge_dash' ? 0 : Math.round(Math.sin(this.worldTime * 3.4) * 1.5) * 2;
 
-    // Grounded contact shadow matching pixel-art enemies
+    // Grounded contact shadow matching pixel-art enemies (detached under Low-Gravity)
+    const bossShadowDrop = getLowGravityShadowDropPx(
+      this.isLowGravityVisualActive(),
+      this.arenaRenderer.getReducedMotion()
+    );
+    const bossShadowScale = bossShadowDrop > 0 ? 0.78 : 1;
     ctx.save();
-    ctx.fillStyle = 'rgba(2, 6, 18, 0.48)';
+    ctx.fillStyle = bossShadowDrop > 0 ? 'rgba(11, 16, 32, 0.27)' : 'rgba(2, 6, 18, 0.48)';
     ctx.beginPath();
-    ctx.ellipse(bx, by + boss.radius + 8, boss.radius * 0.78, 9, 0, 0, Math.PI * 2);
+    ctx.ellipse(
+      bx,
+      by + boss.radius + 8 + bossShadowDrop,
+      boss.radius * 0.78 * bossShadowScale,
+      9 * bossShadowScale,
+      0,
+      0,
+      Math.PI * 2
+    );
     ctx.fill();
     ctx.restore();
 
@@ -12393,7 +12804,10 @@ export class GameEngine {
     }
 
     // Solid white silhouette flash on damage / phase transition (exact match to renderEnemies!)
-    if (isFlashing) {
+    if ((boss.corruptHitFlashTimer ?? 0) > 0) {
+      const flashSpr = getGlitchFlashEnemyCanvas(frame.sprite);
+      ctx.drawImage(flashSpr, -halfW, -halfH + bobY, drawW, drawH);
+    } else if (isFlashing) {
       ctx.globalAlpha = Math.max(0.75, Math.min(0.95, Math.max(boss.hitFlash, boss.phaseFlash)));
       ctx.drawImage(frame.flash, -halfW, -halfH + bobY, drawW, drawH);
       ctx.globalAlpha = 1;
@@ -12731,35 +13145,47 @@ export class GameEngine {
     const bobLift = moveFactor * Math.abs(Math.sin(this.heroStridePhase)) * 3.0;
     const isConduitMoving = this.classId === 'conduit' && moveFactor > 0.14;
     const conduitHoverShadow = isConduitMoving && !isCasting;
+    const playerShadowDrop = getLowGravityShadowDropPx(
+      this.isLowGravityVisualActive(),
+      this.arenaRenderer.getReducedMotion()
+    );
+    const pDetached = playerShadowDrop > 0;
+    const pShadowScale = pDetached ? 0.76 : 1;
     ctx.save();
     if (this.classId === 'firewall') {
-      ctx.fillStyle = 'rgba(2, 6, 18, 0.56)';
-      const sw = Math.round((20 - bobLift * 0.45) / 2) * 2;
-      ctx.fillRect(-sw, 12, sw * 2, 4);
-      ctx.fillRect(-sw + 4, 16, (sw - 4) * 2, 2);
-      ctx.fillRect(-sw + 6, 10, (sw - 6) * 2, 2);
+      ctx.fillStyle = pDetached ? 'rgba(11, 16, 32, 0.28)' : 'rgba(2, 6, 18, 0.56)';
+      const sw = Math.max(8, Math.round((20 - bobLift * 0.45) / 2) * 2 - (pDetached ? 4 : 0));
+      ctx.fillRect(-sw, 12 + playerShadowDrop, sw * 2, pDetached ? 3 : 4);
+      ctx.fillRect(-sw + 4, 16 + playerShadowDrop, (sw - 4) * 2, 2);
+      if (!pDetached) {
+        ctx.fillRect(-sw + 6, 10, (sw - 6) * 2, 2);
+      }
     } else if (this.classId === 'conduit') {
-      // One step smaller and lighter while hovering
-      ctx.fillStyle = conduitHoverShadow ? 'rgba(2, 6, 18, 0.36)' : 'rgba(2, 6, 18, 0.56)';
+      // One step smaller and lighter while hovering (further detached under Low-Gravity)
+      ctx.fillStyle = pDetached
+        ? 'rgba(11, 16, 32, 0.26)'
+        : conduitHoverShadow
+          ? 'rgba(2, 6, 18, 0.36)'
+          : 'rgba(2, 6, 18, 0.56)';
       ctx.beginPath();
       ctx.ellipse(
         0,
-        15,
-        conduitHoverShadow ? 11 : 14,
-        conduitHoverShadow ? 4.2 : 5.2,
+        15 + playerShadowDrop,
+        (conduitHoverShadow ? 11 : 14) * pShadowScale,
+        (conduitHoverShadow ? 4.2 : 5.2) * pShadowScale,
         0,
         0,
         Math.PI * 2
       );
       ctx.fill();
     } else {
-      ctx.fillStyle = 'rgba(2, 6, 18, 0.56)';
+      ctx.fillStyle = pDetached ? 'rgba(11, 16, 32, 0.28)' : 'rgba(2, 6, 18, 0.56)';
       ctx.beginPath();
       ctx.ellipse(
         0,
-        15,
-        14 - bobLift * 0.45,
-        5.2 - bobLift * 0.2,
+        15 + playerShadowDrop,
+        (14 - bobLift * 0.45) * pShadowScale,
+        (5.2 - bobLift * 0.2) * pShadowScale,
         0,
         0,
         Math.PI * 2
@@ -12930,6 +13356,22 @@ export class GameEngine {
         this.renderProceduralShamanFallback(ctx, trim, superReady, p.flash > 0);
       }
       ctx.restore();
+
+      // Diegetic post-Ram empowered molten round pips floating beside Firewall's shoulder
+      if (this.phase === 'playing' && this.slagMoltenShotsLeft > 0) {
+        const pipCount = Math.min(6, this.slagMoltenShotsLeft);
+        const bobStep = Math.round(Math.sin(this.worldTime * 7) * 1);
+        for (let i = 0; i < pipCount; i++) {
+          const px = Math.round(22 + (i % 3) * 0);
+          const py = Math.round(-30 + i * 9 + bobStep + ((i % 2) === 0 ? 0 : 1));
+          ctx.fillStyle = '#0B1020';
+          ctx.fillRect(px - 4, py - 4, 8, 8);
+          ctx.fillStyle = '#F59E0B';
+          ctx.fillRect(px - 2, py - 2, 4, 4);
+          ctx.fillStyle = '#FFE3A0';
+          ctx.fillRect(px - 2, py - 2, 2, 2);
+        }
+      }
 
       ctx.restore();
       return;
@@ -13245,10 +13687,20 @@ export class GameEngine {
     ctx.shadowBlur = 0;
     ctx.globalAlpha = isStealthed ? stealthAlpha : 1;
 
-    // 1. Crisp solid pixel ground shadow (no gradients, no alpha fades, no ellipse)
-    ctx.fillStyle = GLITCH_PALETTE.outline;
-    ctx.fillRect(-16, 12, 32, 4);
-    ctx.fillRect(-12, 16, 24, 2);
+    // 1. Crisp solid pixel ground shadow (no gradients, no alpha fades, no ellipse; detached under Low-Gravity)
+    const glitchShadowDrop = getLowGravityShadowDropPx(
+      this.isLowGravityVisualActive(),
+      this.arenaRenderer.getReducedMotion()
+    );
+    if (glitchShadowDrop > 0) {
+      ctx.fillStyle = 'rgba(11, 16, 32, 0.34)';
+      ctx.fillRect(-12, 12 + glitchShadowDrop, 24, 3);
+      ctx.fillRect(-8, 15 + glitchShadowDrop, 16, 2);
+    } else {
+      ctx.fillStyle = GLITCH_PALETTE.outline;
+      ctx.fillRect(-16, 12, 32, 4);
+      ctx.fillRect(-12, 16, 24, 2);
+    }
 
     // 2. Super-ready stepped corner pixel brackets at boots (zero smooth glow/gradients)
     if (this.superCharge >= SUPER_CHARGE_NEEDED && this.phase === 'playing') {
@@ -13400,10 +13852,15 @@ export class GameEngine {
     ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
 
-    // Ground shadow
-    ctx.fillStyle = 'rgba(2, 6, 18, 0.56)';
+    // Ground shadow (detached under Low-Gravity)
+    const compShadowDrop = getLowGravityShadowDropPx(
+      this.isLowGravityVisualActive(),
+      this.arenaRenderer.getReducedMotion()
+    );
+    const compShadowScale = compShadowDrop > 0 ? 0.76 : 1;
+    ctx.fillStyle = compShadowDrop > 0 ? 'rgba(11, 16, 32, 0.28)' : 'rgba(2, 6, 18, 0.56)';
     ctx.beginPath();
-    ctx.ellipse(0, 15, 13, 5, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 15 + compShadowDrop, 13 * compShadowScale, 5 * compShadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
     const isDroneOverclocked = !this.compilerSuperActive && this.compilerDroneOverclockTimer > 0;
@@ -13602,6 +14059,7 @@ export class GameEngine {
       maxLife: this.stats.totemDuration,
       hitFlash: 0,
       healTimer: 0.5,
+      apertureFlash: 0,
     });
 
     const wasFull = this.totemAvailableCharges === this.stats.totemCharges;
@@ -13799,8 +14257,11 @@ export class GameEngine {
         const nx = dist > 0.01 ? dx / dist : 0;
         const ny = dist > 0.01 ? dy / dist : -1;
         const ramKnock = 42 * this.getKnockbackScale();
+        const prevEx = e.x;
+        const prevEy = e.y;
         e.x = Math.max(this.arena.x + e.radius, Math.min(this.arena.x + this.arena.w - e.radius, e.x + nx * ramKnock));
         e.y = Math.max(this.arena.y + e.radius, Math.min(this.arena.y + this.arena.h - e.radius, e.y + ny * ramKnock));
+        this.observeLowGravEnemyKnockback(e.id, prevEx, prevEy, e.x, e.y);
         e.stunTimer = Math.max(e.stunTimer, 1.6);
         e.fracturedTimer = Math.max(e.fracturedTimer ?? 0, 4.0);
         this.damageEnemy(e, dmg, true, false, true);
@@ -13984,6 +14445,7 @@ export class GameEngine {
       const b = this.barricades[i];
       b.life -= dt;
       if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt * 6);
+      if ((b.apertureFlash ?? 0) > 0) b.apertureFlash = Math.max(0, (b.apertureFlash ?? 0) - dt * 6);
       if (b.life <= 0 || b.hp <= 0) {
         this.spawnBurst(b.x, b.y, '#f59e0b', 12, 120);
         this.barricades.splice(i, 1);
@@ -14103,6 +14565,15 @@ export class GameEngine {
       if (evicted) this.detonateGlitchDecoy(evicted);
     }
 
+    // Purple/Exotic Ghost Twin: manually dropping a decoy while an older decoy is active
+    // primes the older decoy and emits a crisp silver-violet Phase Fracture pulse.
+    if (this.stats.decoyPhaseFractureChain && this.glitchDecoyMines.length > 0) {
+      for (const olderMine of this.glitchDecoyMines) {
+        this.triggerGlitchDecoyPhaseFracturePulse(olderMine, mx, my);
+        olderMine.fuseLeft = Math.min(olderMine.fuseLeft, 0.55);
+      }
+    }
+
     const fuse = Math.max(2.2, Math.min(3.8, this.stats.totemDuration));
     this.glitchDecoyMines.push({
       x: mx,
@@ -14122,12 +14593,46 @@ export class GameEngine {
       this.totemCooldownLeft = this.stats.totemCooldown;
     }
 
-    sound.playTotemDeploy();
+    sound.playGlitchPhaseStealthDrop();
     this.glitchFx.addDecoyBurst(mx, my, 24);
     this.spawnBurst(this.player.x, this.player.y, GLITCH_PALETTE.violetMid, 7, 115);
     this.spawnBurst(this.player.x, this.player.y, GLITCH_PALETTE.violetLight, 5, 95);
     this.emitHud();
     return true;
+  }
+
+  private triggerGlitchDecoyPhaseFracturePulse(
+    mine: GlitchDecoyMineFx,
+    newDecoyX: number,
+    newDecoyY: number
+  ): void {
+    const pulseRadius = Math.max(76, this.stats.totemRadius * 0.85);
+    const pulseDmg = Math.max(16, Math.round(this.stats.totemDamage * 1.45));
+
+    this.shakeIntensity = Math.max(this.shakeIntensity, 4.2);
+    this.glitchFx.addDecoyBurst(mine.x, mine.y, pulseRadius);
+    this.glitchFx.addChainLeakLine(newDecoyX, newDecoyY, mine.x, mine.y);
+    this.spawnBurst(mine.x, mine.y, GLITCH_PALETTE.silver, 7, 145);
+    this.spawnBurst(mine.x, mine.y, GLITCH_PALETTE.violetLight, 6, 125);
+    this.notifyBreakablesHit(mine.x, mine.y, pulseRadius, 'ability');
+
+    for (const e of [...this.enemies]) {
+      if (e.hp <= 0) continue;
+      const dist = Math.hypot(e.x - mine.x, e.y - mine.y);
+      if (dist <= pulseRadius + e.radius) {
+        e.slowFxTimer = Math.max(e.slowFxTimer ?? 0, 1.8);
+        e.crashFxTimer = Math.max(e.crashFxTimer ?? 0, 0.45);
+        this.damageEnemy(e, pulseDmg, false, true, false);
+      }
+    }
+
+    if (this.boss && this.boss.hp > 0) {
+      const bDist = Math.hypot(this.boss.x - mine.x, this.boss.y - mine.y);
+      if (bDist <= pulseRadius + this.boss.radius) {
+        this.boss.fracturedTimer = Math.max(this.boss.fracturedTimer ?? 0, 1.2);
+        this.damageBoss(pulseDmg, false, true, false);
+      }
+    }
   }
 
   private detonateGlitchDecoy(mine: GlitchDecoyMineFx, radiusMult = 1): void {
@@ -14137,7 +14642,7 @@ export class GameEngine {
       this.glitchLastDecoyPos = { x: mine.x, y: mine.y };
     }
 
-    sound.playTotemDeploy();
+    sound.playGlitchPhasePop();
     this.shakeIntensity = Math.max(this.shakeIntensity, 6.5);
     this.glitchFx.addDecoyBurst(mine.x, mine.y, blastRadius);
     this.notifyBreakablesHit(mine.x, mine.y, blastRadius, 'ability');
@@ -14186,11 +14691,60 @@ export class GameEngine {
           e.slowFxTimer = Math.max(e.slowFxTimer ?? 0, 2.5);
           e.bleedFxTimer = Math.max(e.bleedFxTimer ?? 0, 3.0);
           if (isCorrupted) {
-            this.spawnBurst(e.x, e.y, '#c4b5fd', 12, 195);
-            this.spawnBurst(e.x, e.y, '#e2e8f0', 7, 155);
-            this.shakeIntensity = Math.max(this.shakeIntensity, 5.5);
+            // 1. Micro hit-stop & directional shake (crisp 0.038s weight matching Breach Ram)
+            this.hitStopTimer = Math.max(this.hitStopTimer, 0.038);
+            this.shakeIntensity = Math.max(this.shakeIntensity, 8.5);
+            this.shakeDirX = Math.cos(dashAng) * 6.5;
+            this.shakeDirY = Math.sin(dashAng) * 6.5;
+
+            // 2. Crisp digital slice/chime sound trigger synchronized to hit-stop
+            sound.playGlitchSliceChime();
+
+            // 3. Sharp white/silver-violet slash line cutting through enemy along dash direction
+            this.glitchFx.addCorruptedSlash(e.x, e.y, dashAng, Math.max(54, e.radius * 2.8 + 24));
+
+            // 4. Horizontal pixel "glitch tear" bars (short 2px-tall slivers snapping left/right)
+            for (let i = 0; i < 7; i++) {
+              const offsetY = (i - 3) * (e.radius * 0.28);
+              const dir = (i % 2 === 0 ? 1 : -1) * (140 + (e.id * 17 + i * 31) % 110);
+              const barWidth = 14 + (e.id * 11 + i * 19) % 20;
+              const col = i % 2 === 0 ? GLITCH_PALETTE.violetLight : GLITCH_PALETTE.silver;
+              this.glitchFx.addTearBar(e.x + ((i % 3) - 1) * 4, e.y + offsetY, dir, barWidth, col);
+            }
+
+            // 5. Electric violet/white flash on enemy sprite
+            e.corruptHitFlashTimer = 0.14;
+            e.hitFlash = 1.0;
+
+            this.spawnBurst(e.x, e.y, '#c4b5fd', 5, 160);
           }
-          this.damageEnemy(e, slashDmg, true, true, false);
+          const willKill = e.hp <= slashDmg;
+          this.damageEnemy(e, slashDmg, true, true, false, false, isCorrupted);
+          if (isCorrupted) {
+            this.dmgAccum.delete(e.id);
+            this.floatingTexts.push({
+              x: e.x + (Math.random() - 0.5) * 10,
+              y: e.y - e.radius - 8,
+              vy: -44,
+              text: `${Math.round(slashDmg)}`,
+              life: 0.52,
+              maxLife: 0.52,
+              color: '#c4b5fd', // bold silver-violet
+              scale: 1.28,
+            });
+            if (willKill || e.hp <= 0) {
+              this.floatingTexts.push({
+                x: e.x,
+                y: e.y - e.radius - 24,
+                vy: -32,
+                text: (e.id + Math.floor(this.worldTime * 10)) % 2 === 0 ? 'EXECUTE' : 'PURGE',
+                life: 0.65,
+                maxLife: 0.65,
+                color: '#e2e8f0', // crisp silver-white execution tag
+                scale: 1.08,
+              });
+            }
+          }
           if (isCorrupted && this.glitchPhasePurgeDepth === 0) {
             this.triggerGlitchPhaseShockwave(e.x, e.y, e.id);
           }
@@ -14213,11 +14767,61 @@ export class GameEngine {
           this.boss.radius * (bossCorrupted ? 0.78 : 0.65)
         );
         if (bossCorrupted) {
-          this.spawnBurst(this.boss.x, this.boss.y, '#c4b5fd', 14, 210);
-          this.spawnBurst(this.boss.x, this.boss.y, '#e2e8f0', 8, 165);
-          this.shakeIntensity = Math.max(this.shakeIntensity, 6.0);
+          this.hitStopTimer = Math.max(this.hitStopTimer, 0.038);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 8.5);
+          this.shakeDirX = Math.cos(dashAng) * 7.0;
+          this.shakeDirY = Math.sin(dashAng) * 7.0;
+          sound.playGlitchSliceChime();
+          this.glitchFx.addCorruptedSlash(
+            this.boss.x,
+            this.boss.y,
+            dashAng,
+            Math.max(76, this.boss.radius * 2.2)
+          );
+          for (let i = 0; i < 9; i++) {
+            const offsetY = (i - 4) * (this.boss.radius * 0.22);
+            const dir = (i % 2 === 0 ? 1 : -1) * (160 + (i * 29) % 120);
+            const barWidth = 18 + (i * 17) % 24;
+            const col = i % 2 === 0 ? GLITCH_PALETTE.violetLight : GLITCH_PALETTE.silver;
+            this.glitchFx.addTearBar(
+              this.boss.x + ((i % 3) - 1) * 6,
+              this.boss.y + offsetY,
+              dir,
+              barWidth,
+              col
+            );
+          }
+          this.boss.corruptHitFlashTimer = 0.14;
+          this.boss.hitFlash = 1.0;
+          this.spawnBurst(this.boss.x, this.boss.y, '#c4b5fd', 8, 175);
         }
-        this.damageBoss(bossSlashDmg, true, true, false);
+        const willKillBoss = this.boss.hp <= bossSlashDmg;
+        this.damageBoss(bossSlashDmg, true, true, false, bossCorrupted);
+        if (bossCorrupted) {
+          this.dmgAccum.delete(this.boss.id);
+          this.floatingTexts.push({
+            x: this.boss.x + (Math.random() - 0.5) * 14,
+            y: this.boss.y - this.boss.radius * 0.7,
+            vy: -44,
+            text: `${Math.round(bossSlashDmg)}`,
+            life: 0.52,
+            maxLife: 0.52,
+            color: '#c4b5fd',
+            scale: 1.28,
+          });
+          if (willKillBoss || this.boss.hp <= 0) {
+            this.floatingTexts.push({
+              x: this.boss.x,
+              y: this.boss.y - this.boss.radius * 0.7 - 24,
+              vy: -32,
+              text: 'PURGE',
+              life: 0.65,
+              maxLife: 0.65,
+              color: '#e2e8f0',
+              scale: 1.12,
+            });
+          }
+        }
         if (bossCorrupted && this.glitchPhasePurgeDepth === 0) {
           this.triggerGlitchPhaseShockwave(this.boss.x, this.boss.y, BOSS_ID);
         }
@@ -14281,6 +14885,7 @@ export class GameEngine {
     try {
       for (const target of jumps) {
         this.glitchFx.addChainLeakLine(originX, originY, target.x, target.y);
+        sound.playGlitchOrbTick();
         if (target.isBoss) {
           this.damageBoss(leakDmg, false, true, false);
         } else if (target.enemy && target.enemy.hp > 0) {
@@ -14327,6 +14932,7 @@ export class GameEngine {
         lineWidth: 2.0,
       });
       this.glitchFx.addDecoyBurst(originX, originY, radius * 0.65);
+      sound.playGlitchPhasePop();
       this.notifyBreakablesHit(originX, originY, radius, 'ability');
       this.spawnBurst(originX, originY, '#ddd6fe', 10, 170);
       this.shakeIntensity = Math.max(this.shakeIntensity, 5.0);
@@ -14336,6 +14942,7 @@ export class GameEngine {
         if (Math.hypot(other.x - originX, other.y - originY) <= radius + other.radius) {
           other.crashFxTimer = Math.max(other.crashFxTimer ?? 0, spreadCrashDur);
           this.glitchFx.addChainLeakLine(originX, originY, other.x, other.y);
+          sound.playGlitchOrbTick();
           if ((other.phaseStunImmuneTimer ?? 0) <= 0) {
             other.stunTimer = Math.max(other.stunTimer, stunDur);
             other.phaseStunImmuneTimer = stunDur + postStunImmuneDur;
@@ -15044,10 +15651,11 @@ export class GameEngine {
         if (s === 0) {
           const mx = Math.round((cx + Math.cos(b.angle) * (b.arcRadius - 6)) / 2) * 2;
           const my = Math.round((cy + Math.sin(b.angle) * (b.arcRadius - 6)) / 2) * 2;
+          const apFlash = (b.apertureFlash ?? 0) > 0.05;
           ctx.fillStyle = '#0B1020';
-          ctx.fillRect(mx - 4, my - 4, 8, 8);
-          ctx.fillStyle = '#C9A24A';
-          ctx.fillRect(mx - 2, my - 2, 4, 4);
+          ctx.fillRect(mx - (apFlash ? 6 : 4), my - (apFlash ? 6 : 4), apFlash ? 12 : 8, apFlash ? 12 : 8);
+          ctx.fillStyle = apFlash ? '#FFE3A0' : '#C9A24A';
+          ctx.fillRect(mx - (apFlash ? 4 : 2), my - (apFlash ? 4 : 2), apFlash ? 8 : 4, apFlash ? 8 : 4);
         }
       }
 
@@ -15410,6 +16018,21 @@ export class GameEngine {
       }
     }
 
+    // Conduit Arc Rail bright cyan-white electric muzzle glow while empowered shots are loaded
+    const arcRailDisplayCount =
+      this.classId === 'conduit'
+        ? Math.max(this.conduitArcRailShotsLeft, this.conduitArcRailBeamTimer > 0 ? 1 : 0)
+        : 0;
+    if (arcRailDisplayCount > 0) {
+      this.arenaRenderer.renderConduitArcRailMuzzleGlow(
+        ctx,
+        mx,
+        my,
+        arcRailDisplayCount,
+        this.worldTime
+      );
+    }
+
     // Crisp 2x pixel-art 4-point muzzle flash star on shot recoil
     if (p.recoil > 2.2) {
       const highRoll = weaponId === 'brokers_revolver' && this.lastWildcardRoll >= 1.5;
@@ -15529,9 +16152,14 @@ export class GameEngine {
     ctx.imageSmoothingEnabled = false;
 
     const beamCp = getClassElementalPalette(this.classId);
+    const arcRailBeamActive =
+      this.classId === 'conduit' &&
+      (this.conduitArcRailShotsLeft > 0 || this.conduitArcRailBeamTimer > 0);
     // Stepped pixel outer glow beam (snapped blocks, no smooth blur)
-    const outerSz = heat > 0.6 ? 8 : 6;
-    ctx.fillStyle = this.classId === 'conduit'
+    const outerSz = arcRailBeamActive ? 10 : heat > 0.6 ? 8 : 6;
+    ctx.fillStyle = arcRailBeamActive
+      ? 'rgba(125, 211, 252, 0.85)'
+      : this.classId === 'conduit'
       ? (heat > 0.6 ? 'rgba(56, 189, 248, 0.65)' : 'rgba(34, 211, 238, 0.55)')
       : beamCp.primary;
     ctx.globalAlpha = this.classId === 'conduit' ? 1 : 0.62;
@@ -15539,8 +16167,8 @@ export class GameEngine {
     ctx.globalAlpha = 1;
 
     // Crisp bright inner core line (2px or 4px pixel steps)
-    const coreSz = heat > 0.6 ? 4 : 2;
-    ctx.fillStyle = beamCp.core;
+    const coreSz = arcRailBeamActive ? 4 : heat > 0.6 ? 4 : 2;
+    ctx.fillStyle = arcRailBeamActive ? '#ffffff' : beamCp.core;
     drawPixelLine(ctx, ox, oy, tx, ty, coreSz);
 
     // Traveling square pixel focus pips sliding along beam
@@ -15606,6 +16234,25 @@ export class GameEngine {
         const bx = fx.x + Math.cos(fx.angle) * (4 + prog * 6);
         const by = fx.y + Math.sin(fx.angle) * (4 + prog * 6);
         drawPixelLine(ctx, bx - nx * 8, by - ny * 8, bx + nx * 8, by + ny * 8, 2);
+      } else if (fx.kind === 'arc_rail_tracer') {
+        // High-energy cyan-white Conduit Arc Rail discharge tracer from muzzle
+        const len = 104 + prog * 72;
+        const ex = fx.x + Math.cos(fx.angle) * len;
+        const ey = fx.y + Math.sin(fx.angle) * len;
+        ctx.fillStyle = '#22d3ee';
+        ctx.globalAlpha = Math.max(0.22, alpha * 0.85);
+        drawPixelLine(ctx, fx.x, fx.y, ex, ey, 6);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.globalAlpha = Math.max(0.25, alpha * 0.95);
+        drawPixelLine(ctx, fx.x, fx.y, ex, ey, 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = Math.max(0.3, alpha);
+        drawPixelLine(ctx, fx.x, fx.y, ex, ey, 2);
+        const nx = -Math.sin(fx.angle);
+        const ny = Math.cos(fx.angle);
+        const bx = fx.x + Math.cos(fx.angle) * (6 + prog * 10);
+        const by = fx.y + Math.sin(fx.angle) * (6 + prog * 10);
+        drawPixelLine(ctx, bx - nx * 11, by - ny * 11, bx + nx * 11, by + ny * 11, 2);
       } else if (fx.kind === 'wildcard_ring') {
         // Crisp pixel-art ring flash (emerald-cyan on high wildcard roll)
         const highRoll = fx.power >= 1.5;
@@ -15731,6 +16378,9 @@ export class GameEngine {
           p.maxRange && (p.distTraveled ?? 0) > fadeStart
             ? Math.max(0.25, 1 - (((p.distTraveled ?? 0) - fadeStart) / (p.maxRange - fadeStart)) * 0.75)
             : 1;
+        if (p.isArcRail) {
+          this.arenaRenderer.renderConduitArcRailBoltFx(ctx, p.x, p.y, p.vx, p.vy, this.worldTime);
+        }
         ctx.save();
         ctx.globalAlpha = alpha;
         ctx.drawImage(spr, Math.round(p.x - dw * 0.5), Math.round(p.y - dh * 0.5), dw, dh);
@@ -15744,9 +16394,43 @@ export class GameEngine {
           ctx.fillRect(cx - 2, cy - 8 * flip, 4, 2);
         }
         ctx.restore();
+      } else if (p.isMolten || p.isSlagRound) {
+        // Chunky Firewall molten/slag pixel slug (brass-amber rim + white-gold core + trailing ember tail)
+        const fadeStart = (p.maxRange ?? 0) * 0.82;
+        const alpha =
+          p.maxRange && (p.distTraveled ?? 0) > fadeStart
+            ? Math.max(0.25, 1 - (((p.distTraveled ?? 0) - fadeStart) / (p.maxRange - fadeStart)) * 0.75)
+            : 1;
+        const isSpallSlug = Boolean(p.isSpall);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(Math.round(p.x), Math.round(p.y));
+        ctx.rotate(Math.round(Math.atan2(p.vy, p.vx) / (Math.PI / 8)) * (Math.PI / 8));
+        // Short trailing ember/slag pixel spark
+        ctx.fillStyle = '#F59E0B';
+        ctx.fillRect(isSpallSlug ? -12 : -16, -2, isSpallSlug ? 6 : 8, 4);
+        ctx.fillStyle = '#FFE3A0';
+        ctx.fillRect(isSpallSlug ? -8 : -11, -1, 4, 2);
+        // Thick dark outline
+        const halfL = isSpallSlug ? 6 : 8;
+        const halfH = isSpallSlug ? 4 : 5;
+        ctx.fillStyle = '#0B1020';
+        ctx.fillRect(-halfL - 2, -halfH - 2, halfL * 2 + 4, halfH * 2 + 4);
+        // Brass-amber rim
+        ctx.fillStyle = '#C9A24A';
+        ctx.fillRect(-halfL, -halfH, halfL * 2, halfH * 2);
+        ctx.fillStyle = '#F59E0B';
+        ctx.fillRect(-halfL + 1, -halfH + 1, halfL * 2 - 2, halfH * 2 - 2);
+        // Bright white-gold core
+        ctx.fillStyle = '#FFE3A0';
+        ctx.fillRect(-halfL + 4, -halfH + 2, halfL * 2 - 6, halfH * 2 - 4);
+        ctx.restore();
       } else {
-        const boltMain = p.isMolten || p.isSlagRound ? '#C9A24A' : cp.projectile;
-        const boltAccent = p.isMolten || p.isSlagRound ? '#ECE6D4' : cp.projectileAccent;
+        if (p.isArcRail) {
+          this.arenaRenderer.renderConduitArcRailBoltFx(ctx, p.x, p.y, p.vx, p.vy, this.worldTime);
+        }
+        const boltMain = p.isArcRail ? '#7dd3fc' : cp.projectile;
+        const boltAccent = p.isArcRail ? '#ffffff' : cp.projectileAccent;
         const spr = getPlayerBoltSprite(boltMain, boltAccent);
         const dw = spr.width * FX_PIXEL_SCALE;
         const dh = spr.height * FX_PIXEL_SCALE;
@@ -15777,91 +16461,69 @@ export class GameEngine {
   }
 
   private renderLightning(ctx: CanvasRenderingContext2D): void {
+    if (this.bolts.length === 0) return;
+    const artPx = this.arenaRenderer.getPixelSize();
+    const reducedMotion = this.arenaRenderer.getReducedMotion();
     ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
     for (const bolt of this.bolts) {
       if (bolt.points.length < 2) continue;
-      const alpha = Math.max(0, bolt.life / bolt.maxLife);
-
-      // Stepped pixel outer colored glow
-      ctx.globalAlpha = alpha * 0.78;
-      ctx.fillStyle = bolt.color;
-      const outerSz = bolt.width >= 2.2 ? 4 : 2;
-      for (let i = 0; i < bolt.points.length - 1; i++) {
-        drawPixelLine(
-          ctx,
-          bolt.points[i].x,
-          bolt.points[i].y,
-          bolt.points[i + 1].x,
-          bolt.points[i + 1].y,
-          outerSz
-        );
-      }
-
-      // Crisp 2px white-hot inner pixel core
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = bolt.coreColor;
-      for (let i = 0; i < bolt.points.length - 1; i++) {
-        drawPixelLine(
-          ctx,
-          bolt.points[i].x,
-          bolt.points[i].y,
-          bolt.points[i + 1].x,
-          bolt.points[i + 1].y,
-          2
-        );
-      }
+      const ratio = Math.max(0, Math.min(1, bolt.life / Math.max(0.01, bolt.maxLife)));
+      const stepFrame: 0 | 1 | 2 = reducedMotion
+        ? 2
+        : ratio >= 0.66
+          ? 2
+          : ratio >= 0.33
+            ? 1
+            : 0;
+      drawPixelOutlinedBolt(ctx, bolt.points, bolt.color, bolt.coreColor, stepFrame, artPx);
     }
     ctx.restore();
   }
 
   private renderSeekingArcBolts(ctx: CanvasRenderingContext2D): void {
     if (this.seekingArcBolts.length === 0) return;
+    const artPx = this.arenaRenderer.getPixelSize();
+    const reducedMotion = this.arenaRenderer.getReducedMotion();
+    const stepFrame: 1 | 2 = reducedMotion
+      ? 2
+      : ((Math.floor(this.worldTime * 3) % 2 === 0 ? 2 : 1) as 1 | 2);
+
     ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
     for (const bolt of this.seekingArcBolts) {
       const t = Math.min(1, bolt.elapsed / Math.max(0.01, bolt.duration));
       const hx = bolt.startX + (bolt.targetX - bolt.startX) * t;
       const hy = bolt.startY + (bolt.targetY - bolt.startY) * t;
 
-      // Interpolate progressive jagged arc path up to current head progress
+      // Progressive jagged Bresenham arc path with 1px #0B1020 outline in stepped frames
       const pts = bolt.points;
       if (pts.length >= 2) {
         const segTotal = pts.length - 1;
         const exactSeg = t * segTotal;
         const fullSegs = Math.min(segTotal, Math.floor(exactSeg));
         const frac = exactSeg - fullSegs;
-
-        ctx.globalAlpha = 0.88;
-        ctx.fillStyle = '#38bdf8';
-        for (let i = 0; i < fullSegs; i++) {
-          drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 4);
-        }
+        const visPoints: Array<{ x: number; y: number }> = pts.slice(0, fullSegs + 1);
         if (fullSegs < segTotal && frac > 0.01) {
-          const px = pts[fullSegs].x + (pts[fullSegs + 1].x - pts[fullSegs].x) * frac;
-          const py = pts[fullSegs].y + (pts[fullSegs + 1].y - pts[fullSegs].y) * frac;
-          drawPixelLine(ctx, pts[fullSegs].x, pts[fullSegs].y, px, py, 4);
+          visPoints.push({
+            x: pts[fullSegs].x + (pts[fullSegs + 1].x - pts[fullSegs].x) * frac,
+            y: pts[fullSegs].y + (pts[fullSegs + 1].y - pts[fullSegs].y) * frac,
+          });
         }
-
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = '#e0f2fe';
-        for (let i = 0; i < fullSegs; i++) {
-          drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 2);
-        }
-        if (fullSegs < segTotal && frac > 0.01) {
-          const px = pts[fullSegs].x + (pts[fullSegs + 1].x - pts[fullSegs].x) * frac;
-          const py = pts[fullSegs].y + (pts[fullSegs + 1].y - pts[fullSegs].y) * frac;
-          drawPixelLine(ctx, pts[fullSegs].x, pts[fullSegs].y, px, py, 2);
-        }
+        drawPixelOutlinedBolt(ctx, visPoints, '#38bdf8', '#e0f2fe', stepFrame, artPx);
       }
 
-      // Glowing bolt projectile core at leading tip
-      const cx = Math.round(hx);
-      const cy = Math.round(hy);
-      ctx.globalAlpha = 0.9;
-      ctx.fillStyle = '#7dd3fc';
-      ctx.fillRect(cx - 5, cy - 5, 10, 10);
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(cx - 3, cy - 3, 6, 6);
+      // Crisp outlined pixel bolt head at leading tip
+      const cx = Math.round(hx / artPx) * artPx;
+      const cy = Math.round(hy / artPx) * artPx;
+      ctx.fillStyle = '#0B1020';
+      ctx.fillRect(cx - artPx * 3, cy - artPx * 3, artPx * 6, artPx * 6);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(cx - artPx * 2, cy - artPx * 2, artPx * 4, artPx * 4);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(cx - artPx, cy - artPx, artPx * 2, artPx * 2);
     }
     ctx.restore();
   }
@@ -15874,8 +16536,17 @@ export class GameEngine {
       const alpha = Math.max(0, ft.life / ft.maxLife);
       ctx.globalAlpha = alpha * 0.9;
       ctx.font = `700 ${Math.round(13.5 * ft.scale)}px "Silkscreen", "DotGothic16", monospace`;
-      ctx.fillStyle = 'rgba(4, 6, 14, 0.72)';
-      ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+      if (ft.scale >= 1.2 || ft.text === 'EXECUTE' || ft.text === 'PURGE') {
+        // High-contrast 1px pixel outline around large execution numbers and tags
+        ctx.fillStyle = '#0B1020';
+        ctx.fillText(ft.text, ft.x - 1, ft.y);
+        ctx.fillText(ft.text, ft.x + 1, ft.y);
+        ctx.fillText(ft.text, ft.x, ft.y - 1);
+        ctx.fillText(ft.text, ft.x, ft.y + 1);
+      } else {
+        ctx.fillStyle = 'rgba(4, 6, 14, 0.72)';
+        ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+      }
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, ft.x, ft.y);
     }
@@ -16262,10 +16933,14 @@ export class GameEngine {
       const inside = dist <= prop.radius + this.player.radius * 0.65;
 
       if (prop.kind === 'hazard_vent') {
+        const ventHalf = prop.radius + this.player.radius * 0.5;
+        const inVentSquare =
+          Math.abs(this.player.x - pos.x) <= ventHalf &&
+          Math.abs(this.player.y - pos.y) <= ventHalf;
         if (prop.damageCooldown > 0) {
           prop.damageCooldown = Math.max(0, prop.damageCooldown - dt);
         }
-        if (inside && prop.damageCooldown <= 0) {
+        if (inVentSquare && prop.damageCooldown <= 0) {
           prop.damageCooldown = 0.85;
           const dmg = Math.max(4, Math.round(this.stats.maxHp * 0.06));
           this.damagePlayer(dmg);
@@ -16628,6 +17303,49 @@ export class GameEngine {
     this.powerSurgeSpawnTimer = 0;
     this.lowGravDriftVx = 0;
     this.lowGravDriftVy = 0;
+    if (!import.meta.env.DEV || !isDevForceLowGravityActive()) {
+      clearLowGravityVisuals();
+    }
+  }
+
+  private isLowGravityVisualActive(): boolean {
+    if (this.phase !== 'playing' || !this.sectorMap) return false;
+    return (
+      this.activeAnomaly === 'low_gravity' ||
+      (import.meta.env.DEV && isDevForceLowGravityActive())
+    );
+  }
+
+  private getLowGravityRoomContext(): LowGravityRoomContext | null {
+    if (!this.sectorMap) return null;
+    const room = this.sectorMap.rooms[this.sectorMap.currentRoomId];
+    if (!room) return null;
+    return {
+      seed: this.sectorMap.sectorNumber ?? this.rngSeed,
+      lairIndex: this.sectorMap.lairIndex,
+      roomId: room.id,
+      doors: room.doors,
+      arena: this.arena,
+      artPx: this.arenaRenderer.getPixelSize(),
+    };
+  }
+
+  private observeLowGravEnemyKnockback(
+    enemyId: number,
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number
+  ): void {
+    if (!this.isLowGravityVisualActive()) return;
+    recordLowGravKnockbackVisual(
+      enemyId,
+      fromX,
+      fromY,
+      toX,
+      toY,
+      this.arenaRenderer.getReducedMotion()
+    );
   }
 
   private getKnockbackScale(): number {
@@ -16780,6 +17498,10 @@ export class GameEngine {
     this.powerSurgeSpawnTimer = 0;
     this.lowGravDriftVx = 0;
     this.lowGravDriftVy = 0;
+    if (kind === 'low_gravity') {
+      const lgCtx = this.getLowGravityRoomContext();
+      if (lgCtx) ensureLowGravityRoomVisuals(lgCtx, true);
+    }
 
     if (kind === 'coolant_leak') {
       const count = 4 + this.rng.int(2); // 4-5 wide slow lanes
@@ -16947,6 +17669,7 @@ export class GameEngine {
         Math.hypot(this.player.x - a.x, this.player.y - a.y) <= a.radius + this.player.radius + 10
       ) {
         a.hitCooldown = 0.85;
+        this.arcAnomalyHitFlash = true;
         const dmg = Math.max(10, Math.round(this.stats.maxHp * 0.11));
         this.damagePlayer(dmg);
         this.spawnBurst(a.x, a.y, '#67e8f9', 12, 165);
@@ -17373,6 +18096,15 @@ export class GameEngine {
           anomaly: chosen,
           shardsReward: 25,
         };
+        this.isMouseDown = false;
+        this.activePointerId = null;
+        this.keys.clear();
+        this.joystickX = 0;
+        this.joystickY = 0;
+        this.gamepadMoveX = 0;
+        this.gamepadMoveY = 0;
+        this.isGamepadFiring = false;
+        this.gamepadWasInMenu = true;
         this.showBanner('CORRUPTED ANOMALY', chosen.name, 2.4);
         this.persistRunSnapshot('playing');
         this.emitHud();
@@ -17571,9 +18303,22 @@ export class GameEngine {
     const map = this.sectorMap;
     if (!map) return;
     const room = map.rooms[map.currentRoomId];
-    const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 5);
+    const artPx = this.arenaRenderer.getPixelSize();
+    const lairIndex = import.meta.env.DEV
+      ? getDevDoorLairOverride(map.lairIndex)
+      : map.lairIndex;
+    const devState = import.meta.env.DEV ? getDevDoorStateOverride() : 'auto';
+    const unlockFrame: 0 | 1 | 2 | 3 | null =
+      this.doorUnlockAnimTimer > 0
+        ? (Math.min(3, Math.floor(((0.4 - this.doorUnlockAnimTimer) / 0.4) * 4)) as 0 | 1 | 2 | 3)
+        : null;
 
-    ctx.save();
+    const debugDoors: Array<{
+      dir: Direction;
+      rect: { x: number; y: number; w: number; h: number };
+      tag: string;
+    }> = [];
+
     for (const dir of ['north', 'south', 'east', 'west'] as Direction[]) {
       const targetId = room.doors[dir];
       if (targetId === undefined) continue;
@@ -17584,105 +18329,99 @@ export class GameEngine {
       const isExtractPath =
         targetRoom.role === 'extract' ||
         targetRoom.props.some((p) => p.kind === 'extraction_beacon');
-      const isLocked = room.locked;
-      const doorColor = isLocked
-        ? room.role === 'boss'
-          ? '#f43f5e'
-          : '#f59e0b'
-        : isBossDoor
-          ? '#ef4444'
-          : map.purgeActive
-            ? '#f43f5e'
-            : isHiddenAnomaly
-              ? '#f59e0b'
-              : isExtractPath
-                ? '#34d399'
-                : '#38bdf8';
 
-      // Dark corridor opening cutout
-      ctx.fillStyle = isLocked ? '#180c0d' : '#05080f';
-      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      let state: SectorDoorVisualState;
+      let destKind: SectorDoorDestKind;
+      let isBossRoomLocked = false;
+      let activeUnlockFrame: 0 | 1 | 2 | 3 = 0;
+      let showAnomalyPlate = isHiddenAnomaly;
 
-      // Glowing inner frame
-      ctx.strokeStyle = doorColor;
-      ctx.lineWidth = isLocked ? 2.5 : 2;
-      ctx.globalAlpha = 0.55 + pulse * 0.4;
-      ctx.strokeRect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2);
-
-      const cx = rect.x + rect.w / 2;
-      const cy = rect.y + rect.h / 2;
-
-      if (isLocked) {
-        // Subtle energy seal bar across locked doorways
-        ctx.fillStyle = doorColor;
-        ctx.globalAlpha = 0.45 + pulse * 0.3;
-        if (dir === 'north' || dir === 'south') {
-          ctx.fillRect(rect.x + 4, Math.round(cy - 1.5), rect.w - 8, 3);
+      if (import.meta.env.DEV && devState !== 'auto') {
+        showAnomalyPlate = devState === 'open_anomaly' || isHiddenAnomaly;
+        if (devState === 'locked_amber') {
+          state = 'locked';
+          destKind = 'normal';
+          isBossRoomLocked = false;
+        } else if (devState === 'locked_boss') {
+          state = 'locked';
+          destKind = 'boss';
+          isBossRoomLocked = true;
+        } else if (devState === 'unlocking') {
+          state = 'unlocking';
+          destKind = isBossDoor ? 'boss' : isExtractPath ? 'extract' : isHiddenAnomaly ? 'anomaly' : 'normal';
+          activeUnlockFrame = getDevUnlockLoopFrame();
         } else {
-          ctx.fillRect(Math.round(cx - 1.5), rect.y + 4, 3, rect.h - 8);
+          state = 'open';
+          destKind =
+            devState === 'open_boss'
+              ? 'boss'
+              : devState === 'open_purge'
+                ? 'purge'
+                : devState === 'open_anomaly'
+                  ? 'anomaly'
+                  : devState === 'open_extract'
+                    ? 'extract'
+                    : 'normal';
         }
-        // Center lock emblem pip
-        ctx.globalAlpha = 0.9;
-        ctx.fillRect(Math.round(cx - 3), Math.round(cy - 3), 6, 6);
       } else {
-        // Crisp directional chevron pointing out the door
-        ctx.fillStyle = doorColor;
-        ctx.globalAlpha = 0.72 + pulse * 0.25;
-        ctx.beginPath();
-        if (dir === 'north') {
-          ctx.moveTo(cx, cy - 4);
-          ctx.lineTo(cx - 7, cy + 4);
-          ctx.lineTo(cx + 7, cy + 4);
-        } else if (dir === 'south') {
-          ctx.moveTo(cx, cy + 4);
-          ctx.lineTo(cx - 7, cy - 4);
-          ctx.lineTo(cx + 7, cy - 4);
-        } else if (dir === 'west') {
-          ctx.moveTo(cx - 4, cy);
-          ctx.lineTo(cx + 4, cy - 7);
-          ctx.lineTo(cx + 4, cy + 7);
+        const isLocked = room.locked;
+        isBossRoomLocked = isLocked && room.role === 'boss';
+        destKind = isBossDoor
+          ? 'boss'
+          : map.purgeActive
+            ? 'purge'
+            : isHiddenAnomaly
+              ? 'anomaly'
+              : isExtractPath
+                ? 'extract'
+                : 'normal';
+        if (isLocked) {
+          state = 'locked';
+        } else if (unlockFrame !== null) {
+          state = 'unlocking';
+          activeUnlockFrame = unlockFrame;
         } else {
-          ctx.moveTo(cx + 4, cy);
-          ctx.lineTo(cx - 4, cy - 7);
-          ctx.lineTo(cx - 4, cy + 7);
+          state = 'open';
         }
-        ctx.closePath();
-        ctx.fill();
       }
 
-      // Subtle hidden anomaly door badge (never spoils which specific anomaly lies inside)
-      if (isHiddenAnomaly) {
-        const label = '⚠ ANOMALY · +25% SHARDS';
-        ctx.font = 'bold 12px monospace';
-        const tw = ctx.measureText(label).width;
-        const padX = 8;
-        const bw = Math.round(tw + padX * 2);
-        const bh = 22;
-        const bx =
-          dir === 'west'
-            ? rect.x + rect.w + 8
-            : dir === 'east'
-              ? rect.x - bw - 8
-              : cx - bw / 2;
-        const by =
-          dir === 'north'
-            ? rect.y + rect.h + 8
-            : dir === 'south'
-              ? rect.y - bh - 8
-              : cy - bh / 2;
-        ctx.globalAlpha = 0.92;
-        ctx.fillStyle = 'rgba(20, 14, 6, 0.9)';
-        ctx.fillRect(Math.round(bx), Math.round(by), bw, bh);
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, bw - 1, bh - 1);
-        ctx.fillStyle = '#fde68a';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, Math.round(bx + padX), Math.round(by + bh / 2 + 0.5));
+      renderPixelSectorDoor(ctx, {
+        dir,
+        rect,
+        lairIndex,
+        state,
+        destKind,
+        isBossRoomLocked,
+        unlockFrame: activeUnlockFrame,
+        worldTime: this.worldTime,
+        artPx,
+      });
+
+      if (showAnomalyPlate) {
+        renderPixelAnomalyDoorBadge(ctx, dir, rect, this.worldTime, artPx);
+      }
+
+      if (import.meta.env.DEV && isDoorRectDebugOverlayEnabled()) {
+        const dirChar = dir[0].toUpperCase();
+        const stateTag =
+          state === 'locked'
+            ? isBossRoomLocked
+              ? 'LOCK-BOSS'
+              : 'LOCK'
+            : state === 'unlocking'
+              ? `UNLK-${activeUnlockFrame}`
+              : destKind.toUpperCase();
+        debugDoors.push({
+          dir,
+          rect,
+          tag: `${dirChar} ${rect.w}x${rect.h} ${stateTag} L${lairIndex}`,
+        });
       }
     }
-    ctx.restore();
+
+    if (import.meta.env.DEV && debugDoors.length > 0) {
+      renderDoorRectDebugOverlay(ctx, debugDoors, artPx);
+    }
   }
 
   private renderSectorProps(ctx: CanvasRenderingContext2D): void {
@@ -17691,7 +18430,14 @@ export class GameEngine {
     const room = map.rooms[map.currentRoomId];
 
     for (const prop of room.props) {
-      if (prop.completed && prop.kind !== 'hazard_vent' && prop.kind !== 'drop_pad') continue;
+      if (
+        prop.completed &&
+        prop.kind !== 'hazard_vent' &&
+        prop.kind !== 'drop_pad' &&
+        prop.kind !== 'data_crate'
+      ) {
+        continue;
+      }
       const pos = getPropWorldPos(this.arena, prop);
       const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 5 + prop.pulsePhase);
       const prog =
@@ -17724,95 +18470,38 @@ export class GameEngine {
         ctx.textAlign = 'center';
         ctx.fillText('DROP PAD', pos.x, pos.y + prop.radius + 16);
       } else if (prop.kind === 'hazard_vent') {
-        ctx.fillStyle = `rgba(244, 63, 94, ${0.12 + pulse * 0.14})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = `rgba(251, 113, 133, ${0.5 + pulse * 0.45})`;
-        ctx.lineWidth = 2;
-        ctx.setLineDash([5, 5]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius - 2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Minimalist hazard X icon
-        ctx.strokeStyle = '#fda4af';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(pos.x - 8, pos.y - 8);
-        ctx.lineTo(pos.x + 8, pos.y + 8);
-        ctx.moveTo(pos.x + 8, pos.y - 8);
-        ctx.lineTo(pos.x - 8, pos.y + 8);
-        ctx.stroke();
+        const isPurgeActive = Boolean(this.sectorMap?.purgeActive);
+        const ventHalf = prop.radius + this.player.radius * 0.5;
+        const playerInside =
+          Math.abs(this.player.x - pos.x) <= ventHalf &&
+          Math.abs(this.player.y - pos.y) <= ventHalf;
+        this.arenaRenderer.renderHazardVent(
+          ctx,
+          pos,
+          prop.radius,
+          this.worldTime,
+          isPurgeActive,
+          playerInside
+        );
       } else if (prop.kind === 'data_crate') {
-        // Outer dashed ring
-        ctx.fillStyle = `rgba(251, 191, 36, ${0.08 + pulse * 0.08})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1.8;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Crate icon
-        ctx.fillStyle = '#0b1020';
-        ctx.fillRect(pos.x - 10, pos.y - 10, 20, 20);
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(pos.x - 9, pos.y - 9, 18, 18);
-        ctx.fillStyle = '#fde68a';
-        ctx.fillRect(pos.x - 3, pos.y - 3, 6, 6);
-
-        ctx.fillStyle = '#fef3c7';
-        ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('CRATE', pos.x, pos.y + prop.radius + 16);
-      } else if (prop.kind === 'corrupted_terminal') {
-        ctx.fillStyle = `rgba(232, 121, 249, ${0.09 + pulse * 0.09})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = '#e879f9';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([6, 3]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Terminal diamond screen icon
-        ctx.fillStyle = '#0b1020';
-        ctx.beginPath();
-        ctx.moveTo(pos.x, pos.y - 13);
-        ctx.lineTo(pos.x + 12, pos.y);
-        ctx.lineTo(pos.x, pos.y + 13);
-        ctx.lineTo(pos.x - 12, pos.y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#f0abfc';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Glitch scan bar
-        const scanY = pos.y - 4 + Math.sin(this.worldTime * 9) * 4;
-        ctx.fillStyle = '#e879f9';
-        ctx.fillRect(pos.x - 6, scanY, 12, 2);
-
-        ctx.fillStyle = '#f5d0fe';
-        ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(
-          prog > 0.01 ? `HACKING ${Math.round(prog * 100)}%` : `TERMINAL (${SECTOR_TERMINAL_HOLD_SEC}s)`,
+        renderPixelDataCrate(
+          ctx,
+          prop,
           pos.x,
-          pos.y + prop.radius + 16
+          pos.y,
+          this.arenaRenderer.getPixelSize(),
+          this.worldTime,
+          this.arenaRenderer.getReducedMotion()
+        );
+      } else if (prop.kind === 'corrupted_terminal') {
+        renderPixelCorruptedTerminal(
+          ctx,
+          prop,
+          pos.x,
+          pos.y,
+          this.arenaRenderer.getPixelSize(),
+          this.worldTime,
+          this.arenaRenderer.getReducedMotion()
         );
       } else if (prop.kind === 'extraction_beacon') {
         const ringColor = map.purgeActive ? '#f43f5e' : '#34d399';
@@ -17964,18 +18653,19 @@ export class GameEngine {
         );
       }
 
-      // Crisp progress arc when player stands in an interactable prop's ring
-      if (prog > 0.01 && prop.holdDuration > 0) {
+      // Crisp progress arc when player stands in an interactable prop's ring (crates & terminals use segmented pixel bars)
+      if (
+        prog > 0.01 &&
+        prop.holdDuration > 0 &&
+        prop.kind !== 'data_crate' &&
+        prop.kind !== 'corrupted_terminal'
+      ) {
         ctx.strokeStyle =
-          prop.kind === 'data_crate'
-            ? '#fde047'
-            : prop.kind === 'corrupted_terminal'
-              ? '#f0abfc'
-              : prop.kind === 'blue_beacon'
-                ? '#38bdf8'
-                : prop.kind === 'red_beacon'
-                  ? '#ef4444'
-                  : '#34d399';
+          prop.kind === 'blue_beacon'
+            ? '#38bdf8'
+            : prop.kind === 'red_beacon'
+              ? '#ef4444'
+              : '#34d399';
         ctx.lineWidth = 4;
         ctx.lineCap = 'butt';
         ctx.beginPath();
@@ -18037,6 +18727,17 @@ export class GameEngine {
       dpr: this.dpr,
       roomId: map.currentRoomId,
     });
+
+    if (this.isLowGravityVisualActive()) {
+      renderLowGravityAuraText(
+        ctx,
+        this.viewW,
+        va.y,
+        this.worldTime,
+        this.arenaRenderer.getReducedMotion(),
+        map.purgeActive
+      );
+    }
 
     // Brief directional wipe on doorway room transitions
     if (map.transitionTimer > 0 && map.transitionDuration > 0) {

@@ -13,14 +13,28 @@ import type { FactionId } from './factions';
 import { getObstacleWorldPos, type SectorObstacle } from './sectorMap';
 import { getFactionTheme, type ArenaTrimStyle } from './theme';
 import {
+  bakeBackdropDressing,
+  bakeFloorZonesAndWalkways,
   bakeRoomDressing,
+  bakeWallBandDressing,
   getDressingDevRevision,
+  isBackdropDressingEnabled,
   isRoomDressingEnabled,
+  renderBackdropAnims,
+  renderBreakableLampLightPools,
   renderRoomDressingEmitters,
+  type BackdropAnim,
   type DressingPaletteInput,
   type RoomDressingContext,
   type RoomDressingState,
+  type WallLedAnim,
 } from './roomDressing';
+import { renderPixelCoverObstacles } from './setPieceSprites';
+import {
+  renderPixelArcAnomaly,
+  renderPixelCoolantPuddles,
+  renderPixelPowerSurgeZones,
+} from './hazardPixelSprites';
 
 // ==================== CONFIGURABLE CONSTANTS ====================
 export type ArenaBiomeStrategy = 'perRoom' | 'perRun';
@@ -45,6 +59,7 @@ export interface ArcAnomalyRenderState {
   targetY: number;
   dampened: boolean;
   trail: ArcAnomalyTrailNode[];
+  hitFlash?: boolean;
 }
 
 /** Biome variation strategy: 'perRoom' (default) varies floor/seam each room, 'perRun' locks per run seed. */
@@ -477,6 +492,7 @@ export class ArenaRenderer {
       params.dressingContext?.roomId ?? -1,
       params.dressingContext?.obstacles.length ?? 0,
       params.dressingContext?.props.length ?? 0,
+      params.dressingContext?.breakableSpots?.length ?? 0,
       dressingOn,
       dressingRev,
     ].join('|');
@@ -547,6 +563,7 @@ export class ArenaRenderer {
     if (!this.isAssembling || this.reducedMotion) {
       // Fast steady-state path: single nearest-neighbor blit
       ctx.drawImage(this.combinedStaticCanvas, 0, 0, this.viewW, this.viewH);
+      renderBackdropAnims(ctx, this.dressingState, worldTime, this.reducedMotion);
     } else {
       this.renderAssembling(ctx);
     }
@@ -574,6 +591,14 @@ export class ArenaRenderer {
     renderRoomDressingEmitters(ctx, this.dressingState, worldTime, this.lairIndex, this.reducedMotion);
   }
 
+  /** Renders dynamic stepped Bayer warm light pools beneath intact breakable lamp posts. */
+  public renderBreakableLampLightPools(
+    ctx: CanvasRenderingContext2D,
+    props: ReadonlyArray<{ kind: string; x: number; y: number; broken: boolean }> | null | undefined
+  ): void {
+    renderBreakableLampLightPools(ctx, this.arena, this.artPx, props);
+  }
+
   /** Read-only active arena palette subset shared with breakable scrap props. */
   public getActiveDressingPalette(): DressingPaletteInput {
     return this.lastDressingPalette;
@@ -583,152 +608,205 @@ export class ArenaRenderer {
     return this.reducedMotion;
   }
 
-  /** Minimalist retro cover obstacles (boxes, barrels, short walls) matching sector palette. */
+  /** Renders the in-world square AI Thermal Exhaust Vent floor tile with Purge heat reactivity and step feedback. */
+  public renderHazardVent(
+    ctx: CanvasRenderingContext2D,
+    pos: { x: number; y: number },
+    radius: number,
+    worldTime: number,
+    isPurgeActive: boolean,
+    playerInside: boolean
+  ): void {
+    const cx = Math.round(pos.x / 2) * 2;
+    const cy = Math.round(pos.y / 2) * 2;
+    const half = Math.max(20, Math.round(radius / 2) * 2);
+    const size = half * 2;
+    const x0 = cx - half;
+    const y0 = cy - half;
+    const reduced = this.reducedMotion;
+
+    // 0.85s damage-tick pulse phase during Purge Overclock
+    const tickCycle = reduced ? 0 : (worldTime % 0.85) / 0.85;
+    const purgePulse = isPurgeActive ? Math.max(0, 1 - tickCycle * 2.2) : 0;
+    const stepFlash = playerInside && (reduced || Math.floor(worldTime * 8) % 2 === 0);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
+
+    // 1. Interior crimson wash (~0.16-0.22 opacity) + subtle pixel scanlines
+    ctx.fillStyle = playerInside
+      ? 'rgba(255, 107, 129, 0.26)'
+      : isPurgeActive
+      ? `rgba(255, 59, 92, ${(0.2 + purgePulse * 0.08).toFixed(3)})`
+      : 'rgba(255, 59, 92, 0.17)';
+    ctx.fillRect(x0 + 2, y0 + 2, size - 4, size - 4);
+
+    ctx.fillStyle = isPurgeActive ? 'rgba(255, 107, 43, 0.14)' : 'rgba(255, 59, 92, 0.1)';
+    for (let sy = y0 + 4; sy < y0 + size - 4; sy += 4) {
+      ctx.fillRect(x0 + 4, sy, size - 8, 2);
+    }
+
+    // 2. Outer 2px #0B1020 backing frame
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(x0 - 2, y0 - 2, size + 4, 2);
+    ctx.fillRect(x0 - 2, y0 + size, size + 4, 2);
+    ctx.fillRect(x0 - 2, y0, 2, size);
+    ctx.fillRect(x0 + size, y0, 2, size);
+
+    // 3. High-contrast 3px dashed border + bright corner brackets
+    const borderCol = stepFlash
+      ? '#FFF1F2'
+      : playerInside
+      ? '#FF8FA3'
+      : isPurgeActive && purgePulse > 0.45
+      ? '#FFE3A0'
+      : isPurgeActive
+      ? '#FF3B5C'
+      : '#FF3B5C';
+    const bracketCol = stepFlash
+      ? '#FFFFFF'
+      : playerInside
+      ? '#FFE3A0'
+      : isPurgeActive
+      ? purgePulse > 0.45
+        ? '#FFE3A0'
+        : '#FF6B2B'
+      : '#FF6B2B';
+
+    // Dashed 3px perimeter segments
+    ctx.fillStyle = borderCol;
+    const dashStep = 10;
+    const dashLen = 6;
+    for (let dx = 6; dx <= size - 12; dx += dashStep) {
+      const segW = Math.min(dashLen, size - 6 - dx);
+      if (segW > 0) {
+        ctx.fillRect(x0 + dx, y0, segW, 3);
+        ctx.fillRect(x0 + dx, y0 + size - 3, segW, 3);
+      }
+    }
+    for (let dy = 6; dy <= size - 12; dy += dashStep) {
+      const segH = Math.min(dashLen, size - 6 - dy);
+      if (segH > 0) {
+        ctx.fillRect(x0, y0 + dy, 3, segH);
+        ctx.fillRect(x0 + size - 3, y0 + dy, 3, segH);
+      }
+    }
+
+    // Thick 3px corner L-brackets
+    const bLen = Math.min(12, Math.round(half * 0.38));
+    ctx.fillStyle = bracketCol;
+    // Top-left
+    ctx.fillRect(x0, y0, bLen, 3);
+    ctx.fillRect(x0, y0, 3, bLen);
+    // Top-right
+    ctx.fillRect(x0 + size - bLen, y0, bLen, 3);
+    ctx.fillRect(x0 + size - 3, y0, 3, bLen);
+    // Bottom-left
+    ctx.fillRect(x0, y0 + size - 3, bLen, 3);
+    ctx.fillRect(x0, y0 + size - bLen, 3, bLen);
+    // Bottom-right
+    ctx.fillRect(x0 + size - bLen, y0 + size - 3, bLen, 3);
+    ctx.fillRect(x0 + size - 3, y0 + size - bLen, 3, bLen);
+
+    // Alternating diagonal hazard chevron ticks along the inner edge
+    const tickSpacing = 12;
+    for (let o = 8; o <= size - 12; o += tickSpacing) {
+      const even = Math.floor(o / tickSpacing) % 2 === 0;
+      ctx.fillStyle = even ? bracketCol : borderCol;
+      // Top & bottom inner edge diagonal 2x2 ticks
+      ctx.fillRect(x0 + o, y0 + 4, 2, 2);
+      ctx.fillRect(x0 + o + 2, y0 + 6, 2, 2);
+      ctx.fillRect(x0 + o, y0 + size - 6, 2, 2);
+      ctx.fillRect(x0 + o + 2, y0 + size - 8, 2, 2);
+      // Left & right inner edge diagonal 2x2 ticks
+      ctx.fillRect(x0 + 4, y0 + o, 2, 2);
+      ctx.fillRect(x0 + 6, y0 + o + 2, 2, 2);
+      ctx.fillRect(x0 + size - 6, y0 + o, 2, 2);
+      ctx.fillRect(x0 + size - 8, y0 + o + 2, 2, 2);
+    }
+
+    // 4. Bold recessed square center pixel floor grate (#0B1020 / #1C2740)
+    const grateHalf = Math.max(12, Math.round(Math.min(18, half * 0.56) / 2) * 2);
+    const gx = cx - grateHalf;
+    const gy = cy - grateHalf;
+    const gSize = grateHalf * 2;
+
+    // Outer grate housing & recessed shadow rim
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(gx - 2, gy - 2, gSize + 4, gSize + 4);
+    ctx.fillStyle = '#1C2740';
+    ctx.fillRect(gx, gy, gSize, gSize);
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(gx + 3, gy + 3, gSize - 6, gSize - 6);
+
+    // Glowing crimson-amber exhaust slits peeking through horizontal grate bars
+    const flicker = reduced ? 0 : Math.floor(worldTime * 3) % 2;
+    const slitGlowOuter = isPurgeActive ? '#FF6B2B' : '#FF3B5C';
+    const slitGlowCore = isPurgeActive
+      ? '#FFE3A0'
+      : flicker === 0
+      ? '#FF6B2B'
+      : '#F59E0B';
+    const barStep = 6;
+    for (let by = gy + 5; by <= gy + gSize - 8; by += barStep) {
+      // Glowing slit inside recessed well
+      ctx.fillStyle = slitGlowOuter;
+      ctx.fillRect(gx + 4, by, gSize - 8, 3);
+      ctx.fillStyle = slitGlowCore;
+      ctx.fillRect(gx + 7, by + 1, gSize - 14, 2);
+      // Heavy steel horizontal grate bar
+      ctx.fillStyle = '#1C2740';
+      ctx.fillRect(gx + 3, by + 3, gSize - 6, 3);
+      ctx.fillStyle = '#0B1020';
+      ctx.fillRect(gx + 3, by + 5, gSize - 6, 1);
+    }
+    // Center vertical grate spine locking the bars
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(cx - 2, gy + 3, 4, gSize - 6);
+    ctx.fillStyle = '#1C2740';
+    ctx.fillRect(cx - 1, gy + 3, 2, gSize - 6);
+
+    // 5. Tiny 2x2 crimson/amber sparks rising upward (higher frequency during Purge)
+    const sparkCount = isPurgeActive ? 5 : 2;
+    const stepTime = reduced ? 0 : Math.floor(worldTime * 4) / 4;
+    for (let i = 0; i < sparkCount; i++) {
+      const cycle = ((stepTime * (isPurgeActive ? 0.85 : 0.55) + i * 0.37) % 1 + 1) % 1;
+      const spreadX = ((i * 19 + 7) % Math.max(8, gSize - 10)) - Math.floor((gSize - 10) * 0.5);
+      const sx = Math.round((cx + spreadX) / 2) * 2;
+      const sy = Math.round((cy + 4 - cycle * (half * 0.85)) / 2) * 2;
+      ctx.globalAlpha = cycle < 0.72 ? 0.92 : 0.42;
+      ctx.fillStyle = isPurgeActive
+        ? i % 2 === 0
+          ? '#FFE3A0'
+          : '#FF6B2B'
+        : i % 2 === 0
+        ? '#FF6B2B'
+        : '#FF3B5C';
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+
+    ctx.restore();
+  }
+
+  /** Cached pixel-art cover obstacles (boxes, barrels, short walls) matched to exact collision footprints. */
   public renderObstacles(
     ctx: CanvasRenderingContext2D,
     arena: ArenaRect,
     obstacles: readonly SectorObstacle[]
   ): void {
     if (obstacles.length === 0) return;
-
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-
-    for (const obs of obstacles) {
-      const pos = getObstacleWorldPos(arena, obs);
-      const cx = Math.round(pos.x);
-      const cy = Math.round(pos.y);
-
-      if (obs.kind === 'box') {
-        const w = obs.w ?? 44;
-        const h = obs.h ?? 44;
-        const x = Math.round(cx - w * 0.5);
-        const y = Math.round(cy - h * 0.5);
-
-        // Ground shadow
-        ctx.fillStyle = 'rgba(2, 6, 18, 0.5)';
-        ctx.fillRect(x + 3, y + 4, w, h);
-
-        // Outer outline & slate body
-        ctx.fillStyle = PAL.outline;
-        ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-        ctx.fillStyle = PAL.shadowNavy;
-        ctx.fillRect(x, y, w, h);
-
-        // Beveled top rim & inner face
-        ctx.fillStyle = PAL.cloakBlue;
-        ctx.fillRect(x + 2, y + 2, w - 4, 6);
-        ctx.fillRect(x + 2, y + 2, 4, h - 4);
-
-        // Muted amber frame / cross-brace
-        ctx.strokeStyle = PAL.brassDark;
-        ctx.lineWidth = 2;
-        ctx.strokeRect(x + 5, y + 5, w - 10, h - 10);
-
-        ctx.strokeStyle = PAL.brass;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x + 7, y + 7);
-        ctx.lineTo(x + w - 7, y + h - 7);
-        ctx.moveTo(x + w - 7, y + 7);
-        ctx.lineTo(x + 7, y + h - 7);
-        ctx.stroke();
-
-        // Corner rivets
-        ctx.fillStyle = PAL.brassLight;
-        ctx.fillRect(x + 2, y + 2, 2, 2);
-        ctx.fillRect(x + w - 4, y + 2, 2, 2);
-        ctx.fillRect(x + 2, y + h - 4, 2, 2);
-        ctx.fillRect(x + w - 4, y + h - 4, 2, 2);
-      } else if (obs.kind === 'barrel') {
-        const r = obs.radius ?? 20;
-
-        // Ground shadow
-        ctx.fillStyle = 'rgba(2, 6, 18, 0.52)';
-        ctx.beginPath();
-        ctx.ellipse(cx + 2, cy + 5, r + 1, r * 0.85, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Outer dark rim & body
-        ctx.fillStyle = PAL.outline;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r + 1.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#243047';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Muted amber top rim ring
-        ctx.strokeStyle = PAL.brass;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r - 3.5, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Inner recessed lid + highlight arc
-        ctx.fillStyle = '#151c2d';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r - 6.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = PAL.brassLight;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r - 3.5, -Math.PI * 0.85, -Math.PI * 0.15);
-        ctx.stroke();
-
-        // Top cap pip
-        ctx.fillStyle = PAL.brassDark;
-        ctx.fillRect(cx - 2, cy - r * 0.35 - 2, 4, 4);
-      } else {
-        // Short reinforced cover wall (100x24 or 24x100)
-        const w = obs.w ?? 100;
-        const h = obs.h ?? 24;
-        const x = Math.round(cx - w * 0.5);
-        const y = Math.round(cy - h * 0.5);
-
-        // Ground shadow
-        ctx.fillStyle = 'rgba(2, 6, 18, 0.55)';
-        ctx.fillRect(x + 3, y + 4, w, h);
-
-        // Outer outline & reinforced dark body
-        ctx.fillStyle = PAL.outline;
-        ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-        ctx.fillStyle = '#131b2e';
-        ctx.fillRect(x, y, w, h);
-
-        // Top bevel strip
-        ctx.fillStyle = '#2e415c';
-        ctx.fillRect(x + 1, y + 1, w - 2, h >= w ? 6 : Math.max(5, Math.floor(h * 0.32)));
-
-        // Subtle steel inner border
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
-
-        // End-cap caution strips & center rivets
-        ctx.fillStyle = PAL.brassDark;
-        if (w >= h) {
-          ctx.fillRect(x + 2, y + 2, 5, h - 4);
-          ctx.fillRect(x + w - 7, y + 2, 5, h - 4);
-          ctx.fillStyle = '#94a3b8';
-          for (let rx = x + 16; rx <= x + w - 18; rx += 16) {
-            ctx.fillRect(rx, cy - 1, 2, 2);
-          }
-        } else {
-          ctx.fillRect(x + 2, y + 2, w - 4, 5);
-          ctx.fillRect(x + 2, y + h - 7, w - 4, 5);
-          ctx.fillStyle = '#94a3b8';
-          for (let ry = y + 16; ry <= y + h - 18; ry += 16) {
-            ctx.fillRect(cx - 1, ry, 2, 2);
-          }
-        }
-      }
-    }
-
-    ctx.restore();
+    const sectorSeed = this.lastBuildParams?.runSeed ?? 1;
+    const roomId = this.lastBuildParams?.dressingContext?.roomId ?? 0;
+    renderPixelCoverObstacles(
+      ctx,
+      arena,
+      obstacles,
+      this.artPx,
+      sectorSeed,
+      this.lairIndex,
+      roomId
+    );
   }
 
   /** Very subtle low-opacity range indicator centered around the player. */
@@ -865,65 +943,22 @@ export class ArenaRenderer {
     ctx.restore();
   }
 
-  /** Renders Coolant Leak icy-cyan slowing puddles with subtle animated frost ripples. */
+  /** Renders Coolant Leak icy-cyan slowing puddles with baked stepped pixel art. */
   public renderCoolantLeakPuddles(
     ctx: CanvasRenderingContext2D,
     puddles: { x: number; y: number; radius: number; seed: number }[],
     worldTime: number
   ): void {
-    if (puddles.length === 0) return;
-    ctx.save();
-    for (const pd of puddles) {
-      const cx = Math.round(pd.x);
-      const cy = Math.round(pd.y);
-      const r = pd.radius;
-      const pulse = 0.5 + 0.5 * Math.sin(worldTime * 2.4 + pd.seed);
-
-      // Soft translucent icy-cyan base
-      const grad = ctx.createRadialGradient(cx, cy, r * 0.12, cx, cy, r);
-      grad.addColorStop(0, 'rgba(103, 232, 249, 0.34)');
-      grad.addColorStop(0.7, 'rgba(34, 211, 238, 0.24)');
-      grad.addColorStop(1, 'rgba(14, 116, 144, 0.08)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Frosty outer border
-      ctx.strokeStyle = `rgba(165, 243, 252, ${0.58 + pulse * 0.24})`;
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([10, 6]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, r - 1, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Expanding frost ripple rings
-      const ripple1 = ((worldTime * 0.45 + pd.seed) % 1) * (r * 0.92);
-      const ripple1Alpha = (1 - ripple1 / (r * 0.92)) * 0.48;
-      ctx.strokeStyle = `rgba(207, 250, 254, ${ripple1Alpha})`;
-      ctx.lineWidth = 1.75;
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(4, ripple1), 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Small pixel frost crystal glints
-      ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
-      for (let i = 0; i < 6; i++) {
-        const ang = pd.seed + i * 1.047 + worldTime * 0.12;
-        const dist = r * (0.3 + (i % 3) * 0.22);
-        ctx.fillRect(
-          Math.round(cx + Math.cos(ang) * dist) - 1,
-          Math.round(cy + Math.sin(ang) * dist) - 1,
-          3,
-          3
-        );
-      }
-    }
-    ctx.restore();
+    renderPixelCoolantPuddles(
+      ctx,
+      puddles,
+      worldTime,
+      this.getPixelSize(),
+      this.getReducedMotion()
+    );
   }
 
-  /** Renders Power Surge telegraphed amber/cyan circles and lightning discharge flashes. */
+  /** Renders Power Surge telegraphed amber/cyan Bresenham circles and stepped discharge bolts. */
   public renderPowerSurgeZones(
     ctx: CanvasRenderingContext2D,
     zones: {
@@ -937,332 +972,28 @@ export class ArenaRenderer {
     }[],
     worldTime: number
   ): void {
-    if (zones.length === 0) return;
-    ctx.save();
-    for (const z of zones) {
-      const cx = Math.round(z.x);
-      const cy = Math.round(z.y);
-      const r = z.radius;
-
-      if (!z.fired) {
-        const prog = Math.max(0, Math.min(1, z.elapsed / Math.max(0.01, z.telegraphDuration)));
-        const warnFlash = prog > 0.72 ? 0.5 + 0.5 * Math.sin(worldTime * 28) : 0;
-
-        // Soft warning fill
-        ctx.fillStyle = `rgba(251, 191, 36, ${0.09 + prog * 0.2})`;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Outer amber/cyan telegraph ring
-        ctx.strokeStyle = warnFlash > 0.5 ? '#67e8f9' : '#fbbf24';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Expanding inner timing circle that meets outer border at discharge
-        ctx.strokeStyle = 'rgba(103, 232, 249, 0.9)';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(3, r * prog), 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Subtle center bolt pip
-        ctx.fillStyle = warnFlash > 0.5 ? '#e0f2fe' : '#fde68a';
-        ctx.fillRect(cx - 3, cy - 3, 6, 6);
-      } else if (z.flashTimer > 0) {
-        const alpha = Math.max(0, Math.min(1, z.flashTimer / 0.28));
-        ctx.fillStyle = `rgba(103, 232, 249, ${alpha * 0.42})`;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = `rgba(254, 240, 138, ${alpha})`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Jagged lightning cross-arcs
-        ctx.strokeStyle = `rgba(224, 242, 254, ${alpha})`;
-        ctx.lineWidth = 2;
-        for (let i = 0; i < 4; i++) {
-          const ang = (i * Math.PI) / 2 + Math.PI / 4;
-          const midAng = ang + Math.sin(worldTime * 40 + i) * 0.22;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.lineTo(
-            cx + Math.cos(midAng) * r * 0.52,
-            cy + Math.sin(midAng) * r * 0.52
-          );
-          ctx.lineTo(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
-          ctx.stroke();
-        }
-      }
-    }
-    ctx.restore();
+    renderPixelPowerSurgeZones(
+      ctx,
+      zones,
+      worldTime,
+      this.getPixelSize(),
+      this.getReducedMotion()
+    );
   }
 
-  /** Renders the rhythmic 4-state Arc Anomaly with distinct visuals per state. */
+  /** Renders the rhythmic 4-state Arc Anomaly using a baked 6-frame pixel vortex sprite & 3-step trail. */
   public renderArcAnomaly(
     ctx: CanvasRenderingContext2D,
     anomaly: ArcAnomalyRenderState | null,
     worldTime: number
   ): void {
-    if (!anomaly) return;
-    const cx = Math.round(anomaly.x);
-    const cy = Math.round(anomaly.y);
-    const prog =
-      anomaly.duration > 0
-        ? Math.max(0, Math.min(1, 1 - anomaly.timer / anomaly.duration))
-        : 0;
-    const remainRatio = Math.max(0, Math.min(1, 1 - prog));
-
-    ctx.save();
-
-    if (anomaly.phase === 'cooldown') {
-      // Dimmed, grounded safe window: muted teal/slate ring + sparse slow sparks + remaining safe-window arc
-      const baseR = anomaly.radius + 8;
-      ctx.globalAlpha = 0.55;
-
-      // Grounded shadow base
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.58)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, baseR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Muted slate outer ring
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, baseR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Depleting muted teal safe-window arc showing remaining cooldown
-      ctx.strokeStyle = 'rgba(45, 212, 191, 0.72)';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(
-        cx,
-        cy,
-        baseR - 5,
-        -Math.PI / 2,
-        -Math.PI / 2 + Math.PI * 2 * remainRatio
-      );
-      ctx.stroke();
-
-      // Dim grounded diamond core
-      ctx.fillStyle = '#334155';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 10);
-      ctx.lineTo(cx + 10, cy);
-      ctx.lineTo(cx, cy + 10);
-      ctx.lineTo(cx - 10, cy);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#5eead4';
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
-
-      ctx.fillStyle = 'rgba(94, 234, 212, 0.55)';
-      ctx.fillRect(cx - 2, cy - 2, 4, 4);
-
-      // Slow drifting residual spark specks
-      for (let i = 0; i < 3; i++) {
-        const a = worldTime * 0.75 + (i * Math.PI * 2) / 3;
-        const sx = Math.round(cx + Math.cos(a) * (baseR + 4));
-        const sy = Math.round(cy + Math.sin(a) * (baseR + 4));
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
-        ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
-      }
-
-      ctx.restore();
-      return;
-    }
-
-    if (anomaly.phase === 'idle') {
-      const pulse = 0.5 + 0.5 * Math.sin(worldTime * 3.2);
-      const r = anomaly.radius + 6;
-
-      ctx.fillStyle = `rgba(56, 189, 248, ${0.09 + pulse * 0.05})`;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r + 6, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = `rgba(56, 189, 248, ${0.42 + pulse * 0.22})`;
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([5, 5]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Soft core
-      ctx.fillStyle = 'rgba(14, 116, 144, 0.85)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 11 + pulse * 1.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(cx - 3, cy - 3, 6, 6);
-
-      // Gentle orbiting drift pips
-      for (let i = 0; i < 4; i++) {
-        const a = worldTime * 1.8 + (i * Math.PI) / 2;
-        const sx = Math.round(cx + Math.cos(a) * (r + 1));
-        const sy = Math.round(cy + Math.sin(a) * (r + 1));
-        ctx.fillStyle = 'rgba(125, 211, 252, 0.72)';
-        ctx.fillRect(sx - 2, sy - 2, 4, 4);
-      }
-
-      ctx.restore();
-      return;
-    }
-
-    if (anomaly.phase === 'telegraph') {
-      const tx = Math.round(anomaly.targetX);
-      const ty = Math.round(anomaly.targetY);
-      const flash = 0.5 + 0.5 * Math.sin(worldTime * (14 + prog * 18));
-      const outerR = anomaly.radius + 14 + prog * 8;
-      const lockR = Math.max(anomaly.radius * 0.65, outerR * (1 - prog * 0.55));
-
-      // Dashed lock line from anomaly to locked player target position
-      ctx.strokeStyle = `rgba(251, 191, 36, ${0.42 + prog * 0.4})`;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([7, 5]);
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(tx, ty);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Target-lock reticle at locked position
-      ctx.strokeStyle = flash > 0.5 ? '#e0f2fe' : '#fbbf24';
-      ctx.lineWidth = 2;
-      const retR = 16 + (1 - prog) * 14;
-      ctx.beginPath();
-      ctx.arc(tx, ty, retR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
-      ctx.beginPath();
-      ctx.arc(tx, ty, retR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Growing electric aura around charging anomaly
-      ctx.fillStyle = `rgba(251, 191, 36, ${0.14 + prog * 0.24})`;
-      ctx.beginPath();
-      ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Bright pulsing outer telegraph ring
-      ctx.strokeStyle = flash > 0.55 ? '#e0f2fe' : '#fbbf24';
-      ctx.lineWidth = 2.8;
-      ctx.beginPath();
-      ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Tightening electric timing ring
-      ctx.strokeStyle = '#67e8f9';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, lockR, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Brightening core
-      ctx.fillStyle = prog > 0.65 ? '#fef9c3' : '#fde047';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 11 + prog * 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 5 + prog * 3, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.restore();
-      return;
-    }
-
-    // SURGE / CHASE: vivid cyan-white crackling arc trail + energized electric halo
-    if (anomaly.trail.length >= 2) {
-      ctx.lineCap = 'round';
-      for (let i = 1; i < anomaly.trail.length; i++) {
-        const prev = anomaly.trail[i - 1];
-        const curr = anomaly.trail[i];
-        const alpha = Math.max(0, Math.min(1, curr.life / Math.max(0.01, curr.maxLife)));
-        const jitter = (1 - alpha) * 4;
-        const jx = Math.sin(worldTime * 55 + i * 2.1) * jitter;
-        const jy = Math.cos(worldTime * 49 + i * 1.7) * jitter;
-
-        ctx.strokeStyle = `rgba(34, 211, 238, ${alpha * 0.55})`;
-        ctx.lineWidth = 7 * alpha + 2;
-        ctx.beginPath();
-        ctx.moveTo(prev.x, prev.y);
-        ctx.lineTo(curr.x + jx, curr.y + jy);
-        ctx.stroke();
-
-        ctx.strokeStyle = `rgba(240, 249, 255, ${alpha * 0.9})`;
-        ctx.lineWidth = 2.5 * alpha + 0.8;
-        ctx.beginPath();
-        ctx.moveTo(prev.x, prev.y);
-        ctx.lineTo(curr.x + jx, curr.y + jy);
-        ctx.stroke();
-      }
-    }
-
-    const fieldR = anomaly.radius + 14;
-    ctx.fillStyle = anomaly.dampened
-      ? 'rgba(56, 189, 248, 0.2)'
-      : 'rgba(103, 232, 249, 0.3)';
-    ctx.beginPath();
-    ctx.arc(cx, cy, fieldR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Jagged outer lightning ring
-    ctx.strokeStyle = '#67e8f9';
-    ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    const segs = 14;
-    for (let i = 0; i <= segs; i++) {
-      const a = (i / segs) * Math.PI * 2 + worldTime * 6;
-      const spike = Math.sin(worldTime * 42 + i * 3.7) * 5;
-      const rr = fieldR + spike;
-      const px = cx + Math.cos(a) * rr;
-      const py = cy + Math.sin(a) * rr;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.stroke();
-
-    // Vivid cyan-white crackling spokes
-    ctx.strokeStyle = '#f0f9ff';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 6; i++) {
-      const a = worldTime * 11 + (i * Math.PI) / 3;
-      const midA = a + Math.sin(worldTime * 38 + i) * 0.28;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(
-        cx + Math.cos(midA) * fieldR * 0.56,
-        cy + Math.sin(midA) * fieldR * 0.56
-      );
-      ctx.lineTo(cx + Math.cos(a) * (fieldR + 5), cy + Math.sin(a) * (fieldR + 5));
-      ctx.stroke();
-    }
-
-    // Intense core
-    ctx.fillStyle = '#22d3ee';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 16, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 8.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.restore();
+    renderPixelArcAnomaly(
+      ctx,
+      anomaly,
+      worldTime,
+      this.getPixelSize(),
+      this.getReducedMotion()
+    );
   }
 
   /** Flickering silver-violet phase stealth ground shimmer & countdown arc for The Glitch. */
@@ -1371,6 +1102,237 @@ export class ArenaRenderer {
     ctx.fillRect(cx + pipR - 2, cy + 2 - 2, 3, 4);
     ctx.restore();
   }
+
+  /**
+   * Bright cyan-white electric muzzle glow & charge pips pinned to Conduit's barrel tip
+   * while Arc Rail shots are loaded after venting a Sanctuary Totem.
+   */
+  public renderConduitArcRailMuzzleGlow(
+    ctx: CanvasRenderingContext2D,
+    muzzleX: number,
+    muzzleY: number,
+    shotsLeft: number,
+    worldTime: number
+  ): void {
+    if (shotsLeft <= 0) return;
+
+    const mx = Math.round(muzzleX / 2) * 2;
+    const my = Math.round(muzzleY / 2) * 2;
+    const tick = Math.floor(worldTime * 22);
+    const alt = tick % 2 === 0;
+    const sparkOffset = alt ? 2 : 0;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
+
+    // Outer electric cyan cross-halo
+    ctx.fillStyle = '#22d3ee';
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(mx - 6, my - 2, 12, 4);
+    ctx.fillRect(mx - 2, my - 6, 4, 12);
+
+    // Mid-core sky-cyan flare
+    ctx.fillStyle = '#7dd3fc';
+    ctx.globalAlpha = 0.95;
+    ctx.fillRect(mx - 4, my - 4, 8, 8);
+
+    // White-hot electric core at barrel tip
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = 1;
+    ctx.fillRect(mx - 2, my - 2, 4, 4);
+    ctx.fillRect(mx + 2, my - 1, 4, 2);
+
+    // Crackling pixel sparks flickering around muzzle
+    ctx.fillStyle = alt ? '#ffffff' : '#7dd3fc';
+    ctx.fillRect(mx - 8 + sparkOffset, my - 6, 2, 2);
+    ctx.fillRect(mx + 6 - sparkOffset, my + 4, 2, 2);
+    ctx.fillStyle = alt ? '#22d3ee' : '#ffffff';
+    ctx.fillRect(mx + 4, my - 6 + sparkOffset, 2, 2);
+
+    // Remaining Arc Rail charge pips above barrel tip (1..3)
+    const count = Math.min(3, Math.max(1, shotsLeft));
+    const startX = mx - (count * 4 - 2) / 2;
+    for (let i = 0; i < count; i++) {
+      const px = Math.round((startX + i * 4) / 2) * 2;
+      const py = my - 10;
+      ctx.fillStyle = '#0b1020';
+      ctx.fillRect(px - 1, py - 1, 4, 4);
+      ctx.fillStyle = i === 0 ? '#ffffff' : '#7dd3fc';
+      ctx.fillRect(px, py, 2, 2);
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Bright cyan-white electric rail streak & crackling sheath rendered on in-flight Arc Rail bolts.
+   */
+  public renderConduitArcRailBoltFx(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    worldTime: number
+  ): void {
+    const spd = Math.hypot(vx, vy);
+    if (spd < 0.01) return;
+    const dx = vx / spd;
+    const dy = vy / spd;
+    const nx = -dy;
+    const ny = dx;
+    const flip = Math.floor(worldTime * 28 + x * 0.08) % 2 === 0 ? 1 : -1;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
+
+    // Trailing stepped cyan/white electric rail wake (34px behind bolt tip, thick white core + cyan edge)
+    const trailSteps = 16;
+    for (let s = 0; s < trailSteps; s++) {
+      const back = s * 2.2;
+      const px = Math.round((x - dx * back) / 2) * 2;
+      const py = Math.round((y - dy * back) / 2) * 2;
+      const alpha = Math.max(0.24, 1 - s / trailSteps);
+
+      ctx.fillStyle = s < 6 ? '#22d3ee' : '#0891b2';
+      ctx.globalAlpha = alpha * 0.92;
+      const edgeSz = s < 7 ? 10 : s < 12 ? 8 : 6;
+      ctx.fillRect(px - edgeSz * 0.5, py - edgeSz * 0.5, edgeSz, edgeSz);
+
+      ctx.fillStyle = s < 5 ? '#7dd3fc' : '#22d3ee';
+      ctx.globalAlpha = alpha * 0.95;
+      const outerSz = s < 7 ? 8 : 6;
+      ctx.fillRect(px - outerSz * 0.5, py - outerSz * 0.5, outerSz, outerSz);
+
+      if (s < 12) {
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = alpha;
+        const coreSz = s < 6 ? 4 : 2;
+        ctx.fillRect(px - coreSz * 0.5, py - coreSz * 0.5, coreSz, coreSz);
+      }
+
+      // Alternating side-arc pixel ticks along the rail wake
+      if (s % 3 === 1) {
+        const arcOff = (s % 6 === 1 ? 6 : -6) * flip;
+        const ax = Math.round((px + nx * arcOff) / 2) * 2;
+        const ay = Math.round((py + ny * arcOff) / 2) * 2;
+        ctx.fillStyle = s < 6 ? '#ffffff' : '#7dd3fc';
+        ctx.globalAlpha = alpha * 0.95;
+        ctx.fillRect(ax - 1, ay - 1, 2, 2);
+      }
+    }
+
+    // Crisp thick white-hot electric diamond flare with sharp cyan edge around bolt head
+    const hx = Math.round(x / 2) * 2;
+    const hy = Math.round(y / 2) * 2;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#22d3ee';
+    ctx.fillRect(hx - 7, hy - 7, 14, 14);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillRect(hx - 6, hy - 6, 12, 12);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(hx - 4, hy - 4, 8, 8);
+    ctx.fillRect(Math.round((x + dx * 6) / 2) * 2 - 2, Math.round((y + dy * 6) / 2) * 2 - 2, 4, 4);
+
+    ctx.restore();
+  }
+
+  /**
+   * Brief high-contrast pixel flash across a Sanctuary Totem ring when it discharges on Dash Out or Super.
+   */
+  public renderTotemDischargeFlash(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+    flashRatio: number,
+    isSuper: boolean,
+    worldTime: number
+  ): void {
+    const f = clamp01(flashRatio);
+    if (f <= 0.01) return;
+
+    const cx = Math.round(x / 2) * 2;
+    const cy = Math.round(y / 2) * 2;
+    const r = Math.max(16, Math.round(radius));
+    const outerColor = isSuper ? '#22d3ee' : '#38bdf8';
+    const coreColor = '#ffffff';
+    const ringCount = Math.max(20, Math.round((r * Math.PI * 2) / 10));
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
+
+    // Brief stepped interior flash fill across the pylon ring (crisp white-cyan snap on Cataclysm Arc reset)
+    if (f > 0.2) {
+      const tile = 10;
+      const rad2 = r * r;
+      ctx.fillStyle = isSuper && f > 0.65 ? '#e0f2fe' : '#7dd3fc';
+      ctx.globalAlpha = (f - 0.2) * (isSuper ? 0.34 : 0.22);
+      const startY = Math.floor((cy - r) / tile) * tile;
+      for (let gy = startY; gy <= cy + r; gy += tile) {
+        const dy = gy + tile * 0.5 - cy;
+        const dy2 = dy * dy;
+        if (dy2 > rad2) continue;
+        const halfSpan = Math.sqrt(rad2 - dy2);
+        const rx = Math.ceil((cx - halfSpan) / tile) * tile;
+        const rw = Math.floor((cx + halfSpan) / tile) * tile - rx;
+        if (rw > 0) ctx.fillRect(rx, gy, rw, tile);
+      }
+    }
+
+    // Bright perimeter ring flash dots
+    for (let i = 0; i < ringCount; i++) {
+      const ang = (i / ringCount) * Math.PI * 2;
+      const px = Math.round((cx + Math.cos(ang) * r) / 2) * 2;
+      const py = Math.round((cy + Math.sin(ang) * r) / 2) * 2;
+      ctx.fillStyle = outerColor;
+      ctx.globalAlpha = f * 0.92;
+      ctx.fillRect(px - 2, py - 2, 4, 4);
+      if (f > 0.45 && i % 2 === 0) {
+        ctx.fillStyle = coreColor;
+        ctx.globalAlpha = f;
+        ctx.fillRect(px - 1, py - 1, 2, 2);
+      }
+    }
+
+    // Secondary echo wave sweeping outward across the ring
+    const echoR = Math.round(r * (0.55 + (1 - f) * 0.55));
+    const echoCount = Math.max(16, Math.round((echoR * Math.PI * 2) / 14));
+    ctx.fillStyle = coreColor;
+    ctx.globalAlpha = f * 0.78;
+    for (let i = 0; i < echoCount; i++) {
+      const ang = (i / echoCount) * Math.PI * 2 + worldTime * 2.5;
+      const px = Math.round((cx + Math.cos(ang) * echoR) / 2) * 2;
+      const py = Math.round((cy + Math.sin(ang) * echoR) / 2) * 2;
+      ctx.fillRect(px - 1, py - 1, 2, 2);
+    }
+
+    // Radial electric discharge spokes from pylon core to ring edge
+    if (f > 0.2) {
+      const spokes = isSuper ? 8 : 6;
+      const rot = Math.floor(worldTime * 24) * 0.18;
+      for (let s = 0; s < spokes; s++) {
+        const baseA = (s / spokes) * Math.PI * 2 + rot;
+        const steps = 6;
+        for (let k = 1; k <= steps; k++) {
+          const frac = k / steps;
+          const jitter = k % 2 === 0 ? 0.08 : -0.08;
+          const dist = r * frac * (0.95 - (1 - f) * 0.15);
+          const sx = Math.round((cx + Math.cos(baseA + jitter) * dist) / 2) * 2;
+          const sy = Math.round((cy + Math.sin(baseA + jitter) * dist) / 2) * 2;
+          ctx.fillStyle = k % 2 === 0 ? coreColor : outerColor;
+          ctx.globalAlpha = f * 0.85;
+          ctx.fillRect(sx - 1, sy - 1, 2, 2);
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
 
   private renderAssembling(ctx: CanvasRenderingContext2D): void {
     const scratch = this.animScratchCanvas;
@@ -1639,10 +1601,24 @@ export class ArenaRenderer {
     this.combinedStaticCanvas = createCanvas(this.artW, this.artH);
     this.animScratchCanvas = createCanvas(this.artW, this.artH);
 
-    // 1. Exterior void backdrop (darker & less saturated than the floor)
-    this.bakeBackdrop(get2D(this.backdropCanvas), pal);
+    const dressingPalette: DressingPaletteInput = {
+      outline: PAL.outline,
+      floorDark: pal.floorBase,
+      floorMid: pal.wallFace,
+      floorLit: pal.wallTopBevel,
+      trimDark: pal.trimDark,
+    };
+    this.lastDressingPalette = dressingPalette;
 
-    // 2. Floor panels extending edge-to-edge across the real play bounds + biome seam + dim conduits + degradation
+    // 1. Exterior void backdrop (darker & less saturated than the floor)
+    const backdropAnims = this.bakeBackdrop(
+      get2D(this.backdropCanvas),
+      pal,
+      dressingPalette,
+      params.dressingContext
+    );
+
+    // 2. Floor panels extending edge-to-edge across the real play bounds + zones/walkways + biome seam + dim conduits + degradation
     this.bakeFloorAndConduits(
       get2D(this.floorCanvas),
       get2D(this.conduitCanvas),
@@ -1650,13 +1626,26 @@ export class ArenaRenderer {
       roomRng,
       degRng,
       pal,
+      dressingPalette,
       quietRect,
       d,
-      params.dressingContext
+      params.dressingContext,
+      backdropAnims
     );
 
     // 3. Thin exterior wall bands + brass trim drawn EXACTLY at real play bounds (with degradation gaps/misalignment)
-    this.bakeWalls(roomRng, degRng, pal, alcoves, d);
+    const wallLeds = this.bakeWalls(
+      roomRng,
+      degRng,
+      pal,
+      alcoves,
+      d,
+      dressingPalette,
+      params.dressingContext
+    );
+    if (this.dressingState) {
+      this.dressingState.wallLeds = wallLeds;
+    }
 
     // 4. Slow drifting corner fragments strictly inside exterior side wall bands (more as degradation rises)
     this.fragments = this.buildDriftingFragments(roomRng, pal, d);
@@ -1715,11 +1704,34 @@ export class ArenaRenderer {
     return result;
   }
 
-  private bakeBackdrop(ctx: CanvasRenderingContext2D, pal: ActivePalette): void {
+  private bakeBackdrop(
+    ctx: CanvasRenderingContext2D,
+    pal: ActivePalette,
+    dressingPalette: DressingPaletteInput,
+    dressingContext?: RoomDressingContext
+  ): BackdropAnim[] {
     ctx.fillStyle = PAL.outline;
     ctx.fillRect(0, 0, this.artW, this.artH);
 
-    // Very subtle low-contrast structural bays outside the play area on wide desktop screens
+    if (dressingContext && isBackdropDressingEnabled()) {
+      return bakeBackdropDressing(
+        ctx,
+        this.artW,
+        this.artH,
+        this.playX,
+        this.playY,
+        this.playX2,
+        this.playY2,
+        this.wallL,
+        this.wallR,
+        this.wallT,
+        this.wallB,
+        dressingPalette,
+        dressingContext
+      );
+    }
+
+    // Fallback subtle low-contrast structural bays when backdrop dressing is off
     ctx.fillStyle = pal.wallFace;
     for (let y = 0; y < this.artH; y += TILE) {
       for (let x = 0; x < this.artW; x += TILE) {
@@ -1734,6 +1746,7 @@ export class ArenaRenderer {
       }
     }
     ctx.globalAlpha = 1;
+    return [];
   }
 
   private bakeFloorAndConduits(
@@ -1743,9 +1756,11 @@ export class ArenaRenderer {
     roomRng: MiniRng,
     degRng: MiniRng,
     pal: ActivePalette,
+    dressingPalette: DressingPaletteInput,
     quietRect: { x0: number; y0: number; x1: number; y1: number },
     d: number,
-    dressingContext?: RoomDressingContext
+    dressingContext?: RoomDressingContext,
+    backdropAnims: BackdropAnim[] = []
   ): void {
     // Clip both floor and conduit layers strictly to real play bounds
     fctx.save();
@@ -1938,6 +1953,26 @@ export class ArenaRenderer {
       fctx.globalAlpha = 1;
     }
 
+    // Visual-only floor zones & faint worn walkways between doors (low contrast, beneath conduits & props)
+    if (dressingContext) {
+      bakeFloorZonesAndWalkways(
+        fctx,
+        this.arena,
+        this.artPx,
+        this.playX,
+        this.playY,
+        this.playW,
+        this.playH,
+        this.tileOriginX,
+        this.tileOriginY,
+        this.tilesX,
+        this.tilesY,
+        TILE,
+        dressingPalette,
+        dressingContext
+      );
+    }
+
     // Faint conduit lines along selected seams (drift toward magenta + more flickering from room 3+)
     const deadChance = d <= 0 ? 0 : d < DEGRADE_HIGH_THRESHOLD ? d * 0.3 : 0.38 + (d - DEGRADE_HIGH_THRESHOLD) * 0.65;
     const maxFlickers = d < DEGRADE_MED_THRESHOLD ? 0 : d < DEGRADE_HIGH_THRESHOLD ? 5 : 7;
@@ -2045,16 +2080,7 @@ export class ArenaRenderer {
       }
     }
 
-    const dressingPalette: DressingPaletteInput = {
-      outline: PAL.outline,
-      floorDark: pal.floorBase,
-      floorMid: pal.wallFace,
-      floorLit: pal.wallTopBevel,
-      trimDark: pal.trimDark,
-    };
-    this.lastDressingPalette = dressingPalette;
-
-    // Isolated visual-only floor decals baked directly into the static floor layer (zero per-frame cost)
+    // Isolated visual-only floor decals, set pieces, Bayer lighting & arrival bay baked onto static floor layer
     if (dressingContext) {
       this.dressingState = bakeRoomDressing(
         fctx,
@@ -2065,7 +2091,9 @@ export class ArenaRenderer {
         this.playW,
         this.playH,
         dressingPalette,
-        dressingContext
+        dressingContext,
+        backdropAnims,
+        []
       );
     } else {
       this.dressingState = null;
@@ -2232,15 +2260,17 @@ export class ArenaRenderer {
     degRng: MiniRng,
     pal: ActivePalette,
     alcoves: AlcoveSpec[],
-    d: number
-  ): void {
+    d: number,
+    dressingPalette: DressingPaletteInput,
+    dressingContext?: RoomDressingContext
+  ): WallLedAnim[] {
     if (
       !this.wallTopCanvas ||
       !this.wallBottomCanvas ||
       !this.wallLeftCanvas ||
       !this.wallRightCanvas
     ) {
-      return;
+      return [];
     }
 
     const tctx = get2D(this.wallTopCanvas);
@@ -2290,6 +2320,31 @@ export class ArenaRenderer {
       }
     }
 
+    // Wall-band architectural dressing strictly inside exterior wall thickness (doors untouched)
+    let wallLeds: WallLedAnim[] = [];
+    if (dressingContext) {
+      wallLeds = bakeWallBandDressing(
+        tctx,
+        bctx,
+        lctx,
+        rctx,
+        this.arena,
+        this.artPx,
+        this.playX,
+        this.playY,
+        this.playX2,
+        this.playY2,
+        this.playW,
+        this.playH,
+        this.wallL,
+        this.wallR,
+        this.wallT,
+        this.wallB,
+        dressingPalette,
+        dressingContext
+      );
+    }
+
     // High degradation: punch larger gaps in exterior wall bands open to the dark void
     if (d >= DEGRADE_HIGH_THRESHOLD) {
       this.punchWallGaps(tctx, bctx, lctx, rctx, degRng, d);
@@ -2297,6 +2352,8 @@ export class ArenaRenderer {
 
     // Thin dim brass trim line seated EXACTLY at real play bounds (no corner brackets, no inward blocks)
     this.drawExactBoundsTrim(tctx, bctx, lctx, rctx, pal, degRng, d);
+
+    return wallLeds;
   }
 
   private punchWallGaps(
@@ -2920,4 +2977,3 @@ export function bakeHubFloorCanvas(
 
   return canvas;
 }
-
