@@ -11,7 +11,15 @@ import {
   SeasonalCoreRecord,
   tierToRarity,
 } from './perkLevels';
-import { ControlMode, GameMode, PendingWeaponCache, PlayerStats, Rarity } from './types';
+import {
+  ControlMode,
+  DifficultyTier,
+  GameMode,
+  LairModifierId,
+  PendingWeaponCache,
+  PlayerStats,
+  Rarity,
+} from './types';
 import { isValidPendingWeaponCache } from './weapons';
 
 export type UpgradeId = 'maxHp' | 'damage' | 'superChargeRate' | 'totemCooldown';
@@ -93,8 +101,15 @@ export interface MetaProgress {
   gameMode: GameMode;
   unlockedLair?: 1 | 2 | 3;
   masteredClasses: ClassId[];
+  classMasteryAchievements: Partial<Record<ClassId, Record<string, number>>>;
+  masteredSkins: Partial<Record<ClassId, boolean>>;
+  selectedSkin: Partial<Record<ClassId, 'default' | 'mastery'>>;
+  characterSkinId?: string | null;
   selectedStartingPerkByClass: Partial<Record<ClassId, string | null>>;
   seasonalCore: SeasonalCoreRecord;
+  highestDifficultyUnlocked: DifficultyTier;
+  selectedDifficultyTier: DifficultyTier;
+  selectedLairModifiers: LairModifierId[];
 }
 
 const META_STORAGE_KEY = 'astral_shaman_meta_v1';
@@ -136,8 +151,15 @@ export function createDefaultMeta(): MetaProgress {
     gameMode: 'boss_lair',
     unlockedLair: 1,
     masteredClasses: [],
+    classMasteryAchievements: {},
+    masteredSkins: {},
+    selectedSkin: {},
+    characterSkinId: null,
     selectedStartingPerkByClass: {},
     seasonalCore: createDefaultSeasonalCore(),
+    highestDifficultyUnlocked: 1,
+    selectedDifficultyTier: 1,
+    selectedLairModifiers: [],
   };
 }
 
@@ -155,6 +177,50 @@ function normalizeMasteredClasses(val: unknown): ClassId[] {
     }
   }
   return CLASS_MASTERY_ORDER.filter((id) => validSet.has(id));
+}
+
+function normalizeClassMasteryAchievements(val: unknown): Partial<Record<ClassId, Record<string, number>>> {
+  if (!val || typeof val !== 'object') return {};
+  const out: Partial<Record<ClassId, Record<string, number>>> = {};
+  for (const cid of ['conduit', 'firewall', 'glitch'] as const) {
+    const classRec = (val as Record<string, unknown>)[cid];
+    if (classRec && typeof classRec === 'object') {
+      const innerOut: Record<string, number> = {};
+      for (const [achId, countVal] of Object.entries(classRec as Record<string, unknown>)) {
+        const num = Number(countVal);
+        if (Number.isFinite(num) && num > 0) {
+          innerOut[achId] = Math.floor(num);
+        }
+      }
+      out[cid] = innerOut;
+    }
+  }
+  return out;
+}
+
+function normalizeMasteredSkins(val: unknown): Partial<Record<ClassId, boolean>> {
+  if (!val || typeof val !== 'object') return {};
+  const out: Partial<Record<ClassId, boolean>> = {};
+  for (const cid of ['conduit', 'firewall', 'glitch'] as const) {
+    if ((val as Record<string, unknown>)[cid] === true) {
+      out[cid] = true;
+    }
+  }
+  return out;
+}
+
+function normalizeSelectedSkin(val: unknown): Partial<Record<ClassId, 'default' | 'mastery'>> {
+  if (!val || typeof val !== 'object') return {};
+  const out: Partial<Record<ClassId, 'default' | 'mastery'>> = {};
+  for (const cid of ['conduit', 'firewall', 'glitch'] as const) {
+    const skin = (val as Record<string, unknown>)[cid];
+    if (skin === 'mastery') {
+      out[cid] = 'mastery';
+    } else {
+      out[cid] = 'default';
+    }
+  }
+  return out;
 }
 
 function normalizeClassId(val: unknown): ClassId {
@@ -175,6 +241,31 @@ export function normalizeControlMode(_val: unknown): ControlMode {
 
 export function normalizeGameMode(val: unknown): GameMode {
   return val === 'gauntlet' ? 'gauntlet' : 'boss_lair';
+}
+
+export function normalizeDifficultyTier(val: unknown): DifficultyTier {
+  return val === 3 ? 3 : val === 2 ? 2 : 1;
+}
+
+const VALID_LAIR_MODIFIERS: readonly LairModifierId[] = [
+  'early_purge',
+  'overclocked_bosses',
+  'greedy_crates',
+];
+
+export function normalizeLairModifiers(val: unknown): LairModifierId[] {
+  if (!Array.isArray(val)) return [];
+  const chosen = new Set<LairModifierId>();
+  for (const item of val) {
+    if (
+      item === 'early_purge' ||
+      item === 'overclocked_bosses' ||
+      item === 'greedy_crates'
+    ) {
+      chosen.add(item);
+    }
+  }
+  return VALID_LAIR_MODIFIERS.filter((id) => chosen.has(id));
 }
 
 function normalizeSelectedStartingPerks(val: unknown): Partial<Record<ClassId, string | null>> {
@@ -214,6 +305,11 @@ export function loadMetaProgress(): MetaProgress {
       }
       const perkProgress = normalizePerkProgress(parsed.perkProgress, keys);
       const weaponProgress = normalizeWeaponProgress(parsed.weaponProgress);
+      const highestDifficultyUnlocked = normalizeDifficultyTier(parsed.highestDifficultyUnlocked);
+      const selectedDifficultyTier = Math.min(
+        highestDifficultyUnlocked,
+        normalizeDifficultyTier(parsed.selectedDifficultyTier)
+      ) as DifficultyTier;
       return {
         bankedShards: Number.isFinite(banked) && banked > 0 ? Math.floor(banked) : 0,
         upgrades,
@@ -239,8 +335,18 @@ export function loadMetaProgress(): MetaProgress {
         unlockedLair:
           parsed.unlockedLair === 3 ? 3 : parsed.unlockedLair === 2 ? 2 : 1,
         masteredClasses: normalizeMasteredClasses(parsed.masteredClasses),
+        classMasteryAchievements: normalizeClassMasteryAchievements(parsed.classMasteryAchievements),
+        masteredSkins: normalizeMasteredSkins(parsed.masteredSkins),
+        selectedSkin: normalizeSelectedSkin(parsed.selectedSkin),
+        characterSkinId:
+          typeof parsed.characterSkinId === 'string' && parsed.characterSkinId.length > 0
+            ? parsed.characterSkinId
+            : null,
         selectedStartingPerkByClass: normalizeSelectedStartingPerks(parsed.selectedStartingPerkByClass),
         seasonalCore: normalizeSeasonalCore(parsed.seasonalCore),
+        highestDifficultyUnlocked,
+        selectedDifficultyTier,
+        selectedLairModifiers: normalizeLairModifiers(parsed.selectedLairModifiers),
       };
     }
 
@@ -271,6 +377,11 @@ export function saveMetaProgress(meta: MetaProgress): void {
     }
     const cleanPerkProgress = normalizePerkProgress(meta.perkProgress, meta.unlockedPerkKeys);
     const cleanWeaponProgress = normalizeWeaponProgress(meta.weaponProgress);
+    const highestDifficultyUnlocked = normalizeDifficultyTier(meta.highestDifficultyUnlocked);
+    const selectedDifficultyTier = Math.min(
+      highestDifficultyUnlocked,
+      normalizeDifficultyTier(meta.selectedDifficultyTier)
+    ) as DifficultyTier;
     const clean: MetaProgress = {
       bankedShards: Math.max(0, Math.floor(meta.bankedShards)),
       upgrades: clampedUpgrades,
@@ -299,8 +410,18 @@ export function saveMetaProgress(meta: MetaProgress): void {
       gameMode: normalizeGameMode(meta.gameMode),
       unlockedLair: meta.unlockedLair === 3 ? 3 : meta.unlockedLair === 2 ? 2 : 1,
       masteredClasses: normalizeMasteredClasses(meta.masteredClasses),
+      classMasteryAchievements: normalizeClassMasteryAchievements(meta.classMasteryAchievements),
+      masteredSkins: normalizeMasteredSkins(meta.masteredSkins),
+      selectedSkin: normalizeSelectedSkin(meta.selectedSkin),
+      characterSkinId:
+        typeof meta.characterSkinId === 'string' && meta.characterSkinId.length > 0
+          ? meta.characterSkinId
+          : null,
       selectedStartingPerkByClass: normalizeSelectedStartingPerks(meta.selectedStartingPerkByClass),
       seasonalCore: normalizeSeasonalCore(meta.seasonalCore),
+      highestDifficultyUnlocked,
+      selectedDifficultyTier,
+      selectedLairModifiers: normalizeLairModifiers(meta.selectedLairModifiers),
     };
     localStorage.setItem(META_STORAGE_KEY, JSON.stringify(clean));
     // Keep legacy key mirrored for continuity

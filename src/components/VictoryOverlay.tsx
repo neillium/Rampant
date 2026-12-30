@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CLASS_MASTERY_DEFS } from '../game/classes';
 import { getPerkTierMeta, getTierProgressView } from '../game/perkLevels';
 import { HudSnapshot, isBossRoomNumber, ROUNDS_PER_ACT } from '../game/types';
 import { FactionResultBanner } from './FactionResultBanner';
+import { InputGlyph } from './InputGlyph';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PixelIcon } from './PixelIcon';
 import { PixelScrollList, UpgradeRow, useIsWideLayout } from './UpgradeRow';
@@ -13,9 +14,28 @@ interface VictoryOverlayProps {
   onRestart: () => void;
 }
 
+type ExtractedTab = 'xp' | 'build';
+
 export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlayProps) {
   const isWide = useIsWideLayout();
-  const [runBuildOverflowing, setRunBuildOverflowing] = useState(false);
+  const [activeTab, setActiveTab] = useState<ExtractedTab>('xp');
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (e.code === 'KeyQ') {
+        setActiveTab('xp');
+      } else if (e.code === 'KeyE') {
+        setActiveTab('build');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const depthLabel =
     hud.bonusDepth > 0
@@ -24,10 +44,10 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
       ? `Act ${hud.act} Boss`
       : `Act ${hud.act} · Round ${hud.roundInAct}/${ROUNDS_PER_ACT}`;
 
-  const hasRightColumn =
-    Boolean(hud.newlyMasteredClass) ||
-    hud.postExfilProgress.length > 0 ||
-    hud.newlyUnlockedPerks.length > 0;
+  const hasXpRightColumn = hud.postExfilProgress.length > 0;
+  const unlockedPerksCount = hud.newlyUnlockedPerks.length;
+  const hasUnlocks = unlockedPerksCount > 0 || Boolean(hud.newlyMasteredClass);
+  const unlockedCount = unlockedPerksCount + (hud.newlyMasteredClass ? 1 : 0);
 
   const bankedSection = (
     <div
@@ -78,41 +98,7 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
     </div>
   );
 
-  const runBuildSection = hud.perks.length > 0 && (
-    <div
-      className={`ui-panel-inner flex flex-col p-3 text-left ${
-        isWide ? 'min-h-0 flex-1' : ''
-      }`}
-      style={{ border: '1px solid var(--ui-outline)' }}
-    >
-      <div className="mb-2 flex shrink-0 items-center justify-between gap-2 font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--ui-text-dim)]">
-        <span>Run Build</span>
-        {isWide && runBuildOverflowing && (
-          <span className="text-[11.5px] font-normal tabular-nums text-[var(--ui-text-dim)]">
-            {hud.perks.length}
-          </span>
-        )}
-      </div>
-      {isWide ? (
-        <PixelScrollList
-          ariaLabel="Run build"
-          snapWholeRows
-          onOverflowChange={setRunBuildOverflowing}
-          contentClassName="flex flex-col gap-1.5"
-        >
-          {hud.perks.map((perk) => (
-            <UpgradeRow key={perk.id} perk={perk} />
-          ))}
-        </PixelScrollList>
-      ) : (
-        <div className="flex flex-col gap-1.5">
-          {hud.perks.map((perk) => (
-            <UpgradeRow key={perk.id} perk={perk} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  const buildCount = hud.perks.length;
 
   const masterySection = hud.newlyMasteredClass && (() => {
     const m = CLASS_MASTERY_DEFS[hud.newlyMasteredClass];
@@ -330,34 +316,170 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
     );
   });
 
-  const unlockedSection = hud.newlyUnlockedPerks.length > 0 && (
+  const tabBar = (
     <div
-      className={`ui-panel-inner flex flex-col p-3 text-left ${
-        isWide ? 'min-h-0 flex-1' : ''
-      }`}
-      style={{ border: '1px solid var(--ui-outline)' }}
+      className="shrink-0 px-3.5 py-2 sm:px-6"
+      style={{ borderBottom: '1px solid var(--ui-outline)' }}
     >
-      <div className="mb-2 flex shrink-0 items-center gap-1.5 font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--ui-text)]">
-        <PixelIcon
-          name="lock-open"
-          className="h-3.5 w-3.5"
-          style={{ color: 'var(--ui-warn)' }}
-        />
-        <span>Unlocked ({hud.newlyUnlockedPerks.length})</span>
-      </div>
-      {isWide ? (
-        <PixelScrollList
-          ariaLabel="Unlocked perks"
-          snapWholeRows
-          contentClassName="grid grid-cols-1 gap-2 min-[520px]:grid-cols-2"
+      <div
+        role="tablist"
+        aria-label="Extraction report sections"
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            e.preventDefault();
+            setActiveTab((prev) => (prev === 'xp' ? 'build' : 'xp'));
+          }
+        }}
+        className="ui-panel-inner grid grid-cols-2 gap-1 p-0.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          id="extracted-tab-xp"
+          aria-selected={activeTab === 'xp'}
+          aria-controls="extracted-panel-xp"
+          onClick={() => setActiveTab('xp')}
+          className={`ms-header ui-tab flex h-9 items-center justify-center gap-1.5 px-2 text-[12px] font-bold uppercase tracking-wider ${
+            activeTab === 'xp' ? 'ui-tab-active' : ''
+          }`}
         >
-          {unlockedGridCards}
-        </PixelScrollList>
+          <InputGlyph
+            keyboard="Q"
+            gamepad="LB"
+            gamepadConnected={hud.gamepadConnected}
+            className="hidden sm:inline-flex"
+          />
+          <span>XP &amp; Rewards</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          id="extracted-tab-build"
+          aria-selected={activeTab === 'build'}
+          aria-controls="extracted-panel-build"
+          onClick={() => setActiveTab('build')}
+          className={`ms-header ui-tab flex h-9 items-center justify-center gap-1.5 px-2 text-[12px] font-bold uppercase tracking-wider ${
+            activeTab === 'build' ? 'ui-tab-active' : ''
+          }`}
+        >
+          {hasUnlocks && (
+            <PixelIcon
+              name="lock-open"
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: 'var(--ui-warn)' }}
+            />
+          )}
+          <span>
+            {hasUnlocks
+              ? `Run Build & Unlocks (${buildCount})`
+              : `Run Build (${buildCount})`}
+          </span>
+          <InputGlyph
+            keyboard="E"
+            gamepad="RB"
+            gamepadConnected={hud.gamepadConnected}
+            className="hidden sm:inline-flex"
+          />
+        </button>
+      </div>
+    </div>
+  );
+
+  const xpTabContent = (
+    <div
+      role="tabpanel"
+      id="extracted-panel-xp"
+      aria-labelledby="extracted-tab-xp"
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      {isWide && hasXpRightColumn ? (
+        <div className="grid flex-1 grid-cols-[44fr_56fr] items-start">
+          {/* LEFT: Banked This Run, Faction Rep, Contract */}
+          <div
+            className="flex h-full flex-col gap-2.5 p-3.5 sm:p-4"
+            style={{ borderRight: '1px solid var(--ui-outline)' }}
+          >
+            {bankedSection}
+            {factionRepSection}
+            {contractSection}
+          </div>
+
+          {/* RIGHT: Season Gear XP cards */}
+          <div className="flex flex-col gap-2.5 p-3.5 sm:p-4">
+            {seasonGearXpSection}
+          </div>
+        </div>
       ) : (
-        <div className="grid grid-cols-1 gap-2 min-[520px]:grid-cols-2">
-          {unlockedGridCards}
+        <div className="flex flex-col gap-2.5 p-3.5 sm:p-4">
+          {bankedSection}
+          {factionRepSection}
+          {contractSection}
+          {seasonGearXpSection}
         </div>
       )}
+    </div>
+  );
+
+  const buildTabContent = (
+    <div
+      role="tabpanel"
+      id="extracted-panel-build"
+      aria-labelledby="extracted-tab-build"
+      className="flex min-h-[280px] flex-1 flex-col gap-3 p-3.5 text-left sm:p-4"
+    >
+      {hasUnlocks && (
+        <div
+          className="ui-panel-inner flex shrink-0 flex-col gap-2 p-3"
+          style={{ border: '1px solid var(--ui-outline)' }}
+        >
+          <div className="flex items-center justify-between gap-2 font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--ui-text)]">
+            <span className="inline-flex items-center gap-1.5">
+              <PixelIcon
+                name="lock-open"
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: 'var(--ui-warn)' }}
+              />
+              <span>Unlocked ({unlockedCount})</span>
+            </span>
+          </div>
+          {masterySection}
+          {unlockedPerksCount > 0 && (
+            <PixelScrollList
+              ariaLabel="Unlocked perks"
+              snapWholeRows
+              className="max-h-[196px]"
+              contentClassName="grid grid-cols-1 gap-1.5 min-[520px]:grid-cols-2 min-[1400px]:grid-cols-3"
+            >
+              {unlockedGridCards}
+            </PixelScrollList>
+          )}
+        </div>
+      )}
+
+      <div
+        className="ui-panel-inner flex min-h-[200px] flex-1 flex-col overflow-hidden p-3"
+        style={{ border: '1px solid var(--ui-outline)' }}
+      >
+        <div className="mb-2 flex shrink-0 items-center justify-between gap-2 font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--ui-text)]">
+          <span>Run Build ({buildCount})</span>
+        </div>
+        {buildCount > 0 ? (
+          <PixelScrollList
+            ariaLabel="Run build"
+            snapWholeRows
+            contentClassName="grid grid-cols-1 gap-1.5 min-[520px]:grid-cols-2 min-[1400px]:grid-cols-3"
+          >
+            {hud.perks.map((perk) => (
+              <UpgradeRow key={perk.id} perk={perk} />
+            ))}
+          </PixelScrollList>
+        ) : (
+          <div className="flex flex-1 items-center justify-center font-mono text-[12.5px] text-[var(--ui-text-dim)]">
+            No upgrades collected this run
+          </div>
+        )}
+      </div>
     </div>
   );
 
@@ -365,10 +487,7 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
     <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-3 py-3 font-mono text-[var(--ui-text)] sm:px-6">
       <div aria-hidden="true" className="ms-menu-glitch absolute inset-0 z-0" />
 
-      <div
-        className="ui-panel relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden"
-        style={{ maxWidth: 'min(1040px, 92vw)' }}
-      >
+      <div className="ui-panel relative z-10 flex max-h-[88vh] w-full max-w-[min(1040px,92vw)] flex-col overflow-hidden min-[1400px]:max-w-[min(1260px,92vw)]">
         {/* Pinned Header with Title + Run Telemetry Box */}
         <div
           className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6"
@@ -408,40 +527,13 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
           </div>
         </div>
 
-        {/* Body */}
-        {isWide && hasRightColumn ? (
-          <div className="grid min-h-0 flex-1 grid-cols-[44fr_56fr] items-stretch overflow-hidden">
-            {/* LEFT column: Banked, Faction Rep, Contract, Run Build (fills remaining height) */}
-            <div
-              className="flex min-h-0 flex-col gap-3 overflow-hidden p-4"
-              style={{ borderRight: '1px solid var(--ui-outline)' }}
-            >
-              {bankedSection}
-              {factionRepSection}
-              {contractSection}
-              {runBuildSection}
-            </div>
+        {/* Pinned 2-Tab Selector */}
+        {tabBar}
 
-            {/* RIGHT column: Mastery, Season Gear XP, Unlocked (fills remaining height) */}
-            <div className="flex min-h-0 flex-col gap-3 overflow-hidden p-4">
-              {masterySection}
-              {seasonGearXpSection}
-              {unlockedSection}
-            </div>
-          </div>
-        ) : (
-          <div className="ui-pixel-scroll min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="flex flex-col gap-3">
-              {bankedSection}
-              {factionRepSection}
-              {contractSection}
-              {masterySection}
-              {seasonGearXpSection}
-              {unlockedSection}
-              {runBuildSection}
-            </div>
-          </div>
-        )}
+        {/* Active Tab Body */}
+        <div className="ui-pixel-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {activeTab === 'xp' ? xpTabContent : buildTabContent}
+        </div>
 
         {/* Pinned Footer Actions */}
         <div

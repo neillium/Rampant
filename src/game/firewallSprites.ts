@@ -42,6 +42,13 @@ import armedShieldLanceUrl from '../assets/images/firewall_px_shield_lance.png';
 import armedBackLanceUrl from '../assets/images/firewall_px_back_lance.png';
 
 import { HERO_PIXEL_SCALE, type HeroPoseBundle, type HeroView, type HeroWeaponPose } from './heroSprites';
+import {
+  finalizeWeaponMask,
+  getSkinMap,
+  getSkinnedSprite,
+  registerWeaponVariant,
+  subscribeSkinMasksReady,
+} from './characterSkins';
 
 export type FirewallPoseKey = 'idle' | 'shield-up' | 'walk' | 'melee-slam' | 'back-idle';
 export type FirewallArmedViewKey = HeroView | 'shield';
@@ -251,6 +258,36 @@ function buildBundle(img: HTMLImageElement, fallbackW = FIREWALL_FRAME_W, fallba
   };
 }
 
+const skinnedBundleCache = new Map<string, HeroPoseBundle>();
+
+subscribeSkinMasksReady(() => {
+  skinnedBundleCache.clear();
+});
+
+function skinFirewallBundle(
+  base: HeroPoseBundle,
+  skinId: string | null | undefined,
+  weaponKey: string | undefined,
+  sourceUrl: string
+): HeroPoseBundle {
+  if (!skinId || !base.sprite || !getSkinMap('firewall', skinId)) {
+    return base;
+  }
+  const cacheKey = `${skinId}|${weaponKey ?? ''}|${sourceUrl}`;
+  const cached = skinnedBundleCache.get(cacheKey);
+  if (cached) return cached;
+
+  const skinnedSprite = getSkinnedSprite(base.sprite, 'firewall', skinId, weaponKey, sourceUrl);
+  const out: HeroPoseBundle = {
+    sprite: skinnedSprite,
+    rim: base.rim,
+    flash: base.flash,
+    dashGhost: base.dashGhost,
+  };
+  skinnedBundleCache.set(cacheKey, out);
+  return out;
+}
+
 export function loadFirewallSprites(): void {
   if (loadingStarted || typeof window === 'undefined') return;
   loadingStarted = true;
@@ -284,6 +321,7 @@ export function loadFirewallSprites(): void {
       tasks.push(
         loadImage(ARMED_URLS[vKey][wKey])
           .then((img) => {
+            registerWeaponVariant('firewall', vKey, wKey, img);
             state.armed[vKey][wKey] = buildBundle(img, FIREWALL_ARMED_W, FIREWALL_ARMED_H);
           })
           .catch(() => {
@@ -300,6 +338,7 @@ export function loadFirewallSprites(): void {
     tasks.push(
       loadImage(url)
         .then((img) => {
+          registerWeaponVariant('firewall', 'side1', wKey, img);
           state.armedSide1[wKey] = buildBundle(img, FIREWALL_ARMED_W, FIREWALL_ARMED_H);
         })
         .catch(() => {
@@ -309,6 +348,10 @@ export function loadFirewallSprites(): void {
   }
 
   Promise.allSettled(tasks).then(() => {
+    for (const vKey of armedViews) {
+      finalizeWeaponMask('firewall', vKey);
+    }
+    finalizeWeaponMask('firewall', 'side1');
     state.ready = Boolean(state.armed.front.rifle || state.frontIdle[0]);
   });
 }
@@ -329,42 +372,60 @@ export interface FirewallAnimState {
 /**
  * Selects a specific base frame bundle (used for melee-slam and fallback).
  */
-export function getFirewallPoseFrame(pose: FirewallPoseKey, frameIndex = 0): HeroPoseBundle {
-  const fallback: HeroPoseBundle = state.frontIdle[0] ??
+export function getFirewallPoseFrame(
+  pose: FirewallPoseKey,
+  frameIndex = 0,
+  skinId: string | null = null
+): HeroPoseBundle {
+  const fallbackRaw: HeroPoseBundle = state.frontIdle[0] ??
     state.frontIdle[1] ?? {
       sprite: null,
       rim: null,
       flash: null,
       dashGhost: null,
     };
+  const fallbackUrl = state.frontIdle[0]
+    ? FIREWALL_POSE_URLS.idle[0]
+    : FIREWALL_POSE_URLS.idle[1];
   const group = state.poses[pose];
-  if (!group || group.length === 0) return fallback;
+  if (!group || group.length === 0) {
+    return skinFirewallBundle(fallbackRaw, skinId, undefined, fallbackUrl);
+  }
   const safeIdx = ((Math.floor(frameIndex) % group.length) + group.length) % group.length;
-  return group[safeIdx] ?? group[0] ?? fallback;
+  if (group[safeIdx]) {
+    return skinFirewallBundle(group[safeIdx]!, skinId, undefined, FIREWALL_POSE_URLS[pose][safeIdx]);
+  }
+  if (group[0]) {
+    return skinFirewallBundle(group[0]!, skinId, undefined, FIREWALL_POSE_URLS[pose][0]);
+  }
+  return skinFirewallBundle(fallbackRaw, skinId, undefined, fallbackUrl);
 }
 
-export function getFirewallFrame(anim: FirewallAnimState): HeroPoseBundle {
+export function getFirewallFrame(
+  anim: FirewallAnimState,
+  skinId: string | null = null
+): HeroPoseBundle {
   if (anim.slamFrame !== null) {
-    return getFirewallPoseFrame('melee-slam', anim.slamFrame);
+    return getFirewallPoseFrame('melee-slam', anim.slamFrame, skinId);
   }
 
   if (anim.shieldUp && anim.view !== 'back') {
     const idx = Math.floor(anim.idlePhase / 0.35) % 2;
-    return getFirewallPoseFrame('shield-up', idx);
+    return getFirewallPoseFrame('shield-up', idx, skinId);
   }
 
   if (anim.view === 'back') {
     const idx = Math.floor(anim.idlePhase / (anim.moving ? 0.24 : 0.72)) % 2;
-    return getFirewallPoseFrame('back-idle', idx);
+    return getFirewallPoseFrame('back-idle', idx, skinId);
   }
 
   if (anim.view === 'side' && anim.moving) {
     const step = Math.floor(((((anim.stridePhase / (Math.PI * 2)) % 1) + 1) % 1) * 4) % 4;
-    return getFirewallPoseFrame('walk', step);
+    return getFirewallPoseFrame('walk', step, skinId);
   }
 
   const idleIdx = Math.floor(anim.idlePhase / 0.78) % 2;
-  return getFirewallPoseFrame('idle', idleIdx);
+  return getFirewallPoseFrame('idle', idleIdx, skinId);
 }
 
 export interface FirewallArmedFrameInfo {
@@ -383,7 +444,8 @@ export function getFirewallArmedFrame(
   view: HeroView,
   shieldUp: boolean,
   moving: boolean,
-  stridePhase: number
+  stridePhase: number,
+  skinId: string | null = null
 ): FirewallArmedFrameInfo {
   const armedView: FirewallArmedViewKey =
     shieldUp && view !== 'back' ? 'shield' : view;
@@ -391,18 +453,44 @@ export function getFirewallArmedFrame(
     armedView === 'side' &&
     moving &&
     Math.floor(((((stridePhase / (Math.PI * 2)) % 1) + 1) % 1) * 2) === 1;
-  const bundle =
-    (useAltStride ? state.armedSide1[weaponPose] : undefined) ??
-    state.armed[armedView][weaponPose] ??
-    state.armed[armedView].rifle ??
-    state.armed.front[weaponPose] ??
-    state.armed.front.rifle ??
-    getFirewallPoseFrame(view === 'back' ? 'back-idle' : shieldUp ? 'shield-up' : 'idle', 0);
+
+  let bundle: HeroPoseBundle | undefined;
+  let sourceUrl: string | undefined;
+  let maskViewKey: string | undefined = armedView;
+
+  if (useAltStride && state.armedSide1[weaponPose]) {
+    bundle = state.armedSide1[weaponPose];
+    sourceUrl = ARMED_SIDE1_URLS[weaponPose];
+    maskViewKey = 'side1';
+  } else if (state.armed[armedView][weaponPose]) {
+    bundle = state.armed[armedView][weaponPose];
+    sourceUrl = ARMED_URLS[armedView][weaponPose];
+  } else if (state.armed[armedView].rifle) {
+    bundle = state.armed[armedView].rifle;
+    sourceUrl = ARMED_URLS[armedView].rifle;
+  } else if (state.armed.front[weaponPose]) {
+    bundle = state.armed.front[weaponPose];
+    sourceUrl = ARMED_URLS.front[weaponPose];
+    maskViewKey = 'front';
+  } else if (state.armed.front.rifle) {
+    bundle = state.armed.front.rifle;
+    sourceUrl = ARMED_URLS.front.rifle;
+    maskViewKey = 'front';
+  }
+
+  const resolvedBundle =
+    bundle && sourceUrl
+      ? skinFirewallBundle(bundle, skinId, maskViewKey, sourceUrl)
+      : getFirewallPoseFrame(
+          view === 'back' ? 'back-idle' : shieldUp ? 'shield-up' : 'idle',
+          0,
+          skinId
+        );
 
   return {
-    bundle,
+    bundle: resolvedBundle,
     muzzle: FIREWALL_ARMED_MUZZLE[armedView][weaponPose],
-    anchorX: bundle.sprite?.width === FIREWALL_ARMED_W ? FIREWALL_ARMED_ANCHOR_X : FIREWALL_BODY_ANCHOR_X,
+    anchorX: resolvedBundle.sprite?.width === FIREWALL_ARMED_W ? FIREWALL_ARMED_ANCHOR_X : FIREWALL_BODY_ANCHOR_X,
     originY: FIREWALL_ARMED_ORIGIN_Y,
   };
 }
@@ -412,13 +500,22 @@ export function getFirewallArmedFrame(
  */
 export function getFirewallPoseBundle(
   pose: HeroWeaponPose,
-  view: HeroView = 'front'
+  view: HeroView = 'front',
+  skinId: string | null = null
 ): HeroPoseBundle {
-  return state.armed[view][pose] ?? getFirewallPoseFrame(view === 'back' ? 'back-idle' : view === 'side' ? 'walk' : 'idle', 0);
+  const armed = state.armed[view][pose];
+  if (armed) {
+    return skinFirewallBundle(armed, skinId, view, ARMED_URLS[view][pose]);
+  }
+  return getFirewallPoseFrame(view === 'back' ? 'back-idle' : view === 'side' ? 'walk' : 'idle', 0, skinId);
 }
 
-export function getFirewallCastBundle(): HeroPoseBundle {
-  return state.armed.shield.rifle ?? getFirewallPoseFrame('shield-up', 0);
+export function getFirewallCastBundle(skinId: string | null = null): HeroPoseBundle {
+  const shieldRifle = state.armed.shield.rifle;
+  if (shieldRifle) {
+    return skinFirewallBundle(shieldRifle, skinId, 'shield', ARMED_URLS.shield.rifle);
+  }
+  return getFirewallPoseFrame('shield-up', 0, skinId);
 }
 
 export function getFirewallPortraitUrl(): string {

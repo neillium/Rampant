@@ -682,6 +682,98 @@ export function drawArchiveTerminal(
   ctx.restore();
 }
 
+/**
+ * Renders the Hub Operative Lockers bank (3 steel locker bays for Conduit, Firewall, Glitch)
+ * strictly on the 2px art-pixel grid (1px #0B1020 outline, zero blur, zero gradients, zero red).
+ */
+export function drawLockers(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number
+): void {
+  const { x, y, w, h } = item.rect;
+  const sx = snap(x / P) * P;
+  const sy = snap(y / P) * P;
+  const sw = snap(w / P) * P;
+  const sh = snap(h / P) * P;
+  const blink = Math.floor(time * 2) % 2 === 0;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  // Main locker bank casing
+  drawOutlinedRect(ctx, sx, sy, sw, sh, METAL_MID);
+  // 1px art-pixel top-left bright rim & bottom-right dark shade
+  ctx.fillStyle = PORTAL_PAL.gunBright;
+  ctx.fillRect(sx, sy, sw, P);
+  ctx.fillRect(sx, sy, P, sh);
+  ctx.fillStyle = PANEL_BG;
+  ctx.fillRect(sx, sy + sh - P, sw, P);
+  ctx.fillRect(sx + sw - P, sy, P, sh);
+
+  // Brass header nameplate trim strip
+  ctx.fillStyle = PORTAL_PAL.brass;
+  ctx.fillRect(sx + P, sy + P, sw - P * 2, P);
+  ctx.fillStyle = PORTAL_PAL.brassLight;
+  ctx.fillRect(sx + P, sy + P, sw - P * 2, 1);
+
+  // Base plinth kickplate
+  ctx.fillStyle = METAL_DARK;
+  ctx.fillRect(sx + P, sy + sh - P * 3, sw - P * 2, P * 2);
+  ctx.fillStyle = PORTAL_PAL.gunLight;
+  ctx.fillRect(sx + P, sy + sh - P * 3, sw - P * 2, 1);
+
+  // 3 operative locker bays (Conduit cyan, Firewall amber, Glitch violet)
+  const bayColors = ['#22d3ee', '#f59e0b', '#a855f7'] as const;
+  const bayGap = P;
+  const innerW = sw - P * 4;
+  const bayW = Math.floor((innerW - bayGap * 2) / 3);
+  const bayTop = sy + P * 3;
+  const bayH = sh - P * 7;
+
+  for (let i = 0; i < 3; i++) {
+    const bx = sx + P * 2 + i * (bayW + bayGap);
+    // Recessed door seam
+    drawOutlinedRect(ctx, bx, bayTop, bayW, bayH, PORTAL_PAL.gun);
+    // Top-left door highlight
+    ctx.fillStyle = PORTAL_PAL.gunLight;
+    ctx.fillRect(bx, bayTop, bayW, P);
+    ctx.fillRect(bx, bayTop, P, bayH - P);
+    ctx.fillStyle = PORTAL_PAL.gunDark;
+    ctx.fillRect(bx + bayW - P, bayTop + P, P, bayH - P);
+
+    // Top louver vents
+    ctx.fillStyle = PANEL_BG;
+    ctx.fillRect(bx + P * 2, bayTop + P * 2, Math.max(P, bayW - P * 4), P);
+    ctx.fillRect(bx + P * 2, bayTop + P * 4, Math.max(P, bayW - P * 4), P);
+
+    // Class-colored indicator pip (subtle stepped pulse on active locker)
+    ctx.fillStyle = isActive && blink ? IVORY : bayColors[i];
+    ctx.fillRect(bx + P * 2, bayTop + P * 6, P * 2, P);
+
+    // Vertical brass handle on right edge of each door
+    ctx.fillStyle = PORTAL_PAL.brassLight;
+    ctx.fillRect(bx + bayW - P * 2, bayTop + Math.round(bayH * 0.5), P, P * 3);
+    ctx.fillStyle = OUTLINE_DARK;
+    ctx.fillRect(bx + bayW - P * 2, bayTop + Math.round(bayH * 0.5) + P * 3, P, 1);
+
+    // Lower vent slot
+    ctx.fillStyle = PANEL_BG;
+    ctx.fillRect(bx + P * 2, bayTop + bayH - P * 3, Math.max(P, bayW - P * 4), P);
+  }
+
+  // Side corner bolts
+  ctx.fillStyle = PORTAL_PAL.brassLight;
+  ctx.fillRect(sx + P, sy + sh - P * 2, P, P);
+  ctx.fillRect(sx + sw - P * 2, sy + sh - P * 2, P, P);
+
+  if (isActive) {
+    drawActiveOutline(ctx, sx - 3, sy - 3, sw + 6, sh + 6, item.color, PORTAL_PAL.brassLight);
+  }
+  ctx.restore();
+}
+
 function getDoorPalette(item: HubInteractableInstance): {
   rim: string;
   alt: string;
@@ -755,8 +847,8 @@ export function drawDoor(
   let ly = y - bh - 10;
 
   if (isMendersExit) {
-    // Wall plate positioned cleanly on the East wall just above the door frame (zero doorway overlap)
-    lx = snap(x + w - bw + 2);
+    // Wall plate just above the door frame, swung outward past the East wall (edges only slightly onto floor)
+    lx = snap(x - 4);
     ly = snap(y - bh - 12);
   } else if (dir === 'west') {
     lx = x + w + 8;
@@ -805,13 +897,15 @@ export function drawDoor(
   ctx.textBaseline = 'middle';
   ctx.fillText(
     item.label,
-    lx + Math.round((bw - arrowZoneW) / 2) + (isMendersExit ? 2 : 0),
+    isMendersExit
+      ? lx + arrowZoneW + Math.round((bw - arrowZoneW) / 2) - 2
+      : lx + Math.round(bw / 2),
     ly + Math.round(bh / 2) + 1
   );
 
   if (isMendersExit) {
-    // Small pixel brass arrow pointing down-right into the doorway frame
-    const ax = snap(lx + bw - 13);
+    // Small pixel brass arrow on the doorway-aligned left side pointing down into the door frame
+    const ax = snap(lx + 6);
     const ay = snap(ly + 6);
     ctx.fillStyle = PORTAL_PAL.brass;
     ctx.fillRect(ax + 2, ay, 2, 5); // vertical shaft
@@ -916,6 +1010,9 @@ export function drawHubInteractables(
         break;
       case 'archive':
         drawArchiveTerminal(ctx, item, isActive, time);
+        break;
+      case 'lockers':
+        drawLockers(ctx, item, isActive, time);
         break;
       case 'door':
         drawDoor(ctx, item, isActive, time);

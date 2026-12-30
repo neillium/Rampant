@@ -15,6 +15,14 @@ import backRifleUrl from '../assets/images/conduit_px_back_rifle.png';
 import backShotgunUrl from '../assets/images/conduit_px_back_shotgun.png';
 import type { FactionId } from './factions';
 import type { WeaponId } from './types';
+import type { ClassId } from './classes';
+import {
+  finalizeWeaponMask,
+  getSkinMap,
+  getSkinnedSprite,
+  registerWeaponVariant,
+  subscribeSkinMasksReady,
+} from './characterSkins';
 
 export type HeroWeaponPose = 'rifle' | 'pistol' | 'shotgun' | 'launcher' | 'lance';
 export type HeroView = 'front' | 'side' | 'back';
@@ -869,6 +877,36 @@ const SHEET_URLS: Record<HeroView, Record<HeroWeaponPose, string>> = {
   },
 };
 
+const skinnedPoseBundleCache = new Map<string, HeroPoseBundle>();
+const skinnedCastBundleCache = new Map<string, HeroPoseBundle>();
+
+subscribeSkinMasksReady(() => {
+  skinnedPoseBundleCache.clear();
+});
+
+function getCachedSkinnedPoseBundle(
+  base: HeroPoseBundle,
+  skinId: string,
+  viewKey: string | undefined,
+  sourceUrl: string,
+  cache: Map<string, HeroPoseBundle>
+): HeroPoseBundle {
+  if (!base.sprite) return base;
+  const cacheKey = `${skinId}|${viewKey ?? ''}|${sourceUrl}`;
+  const cached = cache.get(cacheKey);
+  if (cached) return cached;
+
+  const skinnedSprite = getSkinnedSprite(base.sprite, 'conduit', skinId, viewKey, sourceUrl);
+  const out: HeroPoseBundle = {
+    sprite: skinnedSprite,
+    rim: base.rim,
+    flash: base.flash,
+    dashGhost: base.dashGhost,
+  };
+  cache.set(cacheKey, out);
+  return out;
+}
+
 export function loadHeroSprites(): void {
   if (loadingStarted || typeof window === 'undefined') return;
   loadingStarted = true;
@@ -953,6 +991,7 @@ export function loadHeroSprites(): void {
       tasks.push(
         loadImage(SHEET_URLS[view][pose])
           .then((img) => {
+            registerWeaponVariant('conduit', view, pose, img);
             const bundle = buildPoseBundle(img);
             if (!spriteState.views[view]) spriteState.views[view] = {};
             spriteState.views[view]![pose] = bundle;
@@ -975,6 +1014,9 @@ export function loadHeroSprites(): void {
   }
 
   Promise.allSettled(tasks).then(() => {
+    for (const view of views) {
+      finalizeWeaponMask('conduit', view);
+    }
     spriteState.ready = Boolean(
       spriteState.poses.rifle || spriteState.idle || spriteState.cast
     );
@@ -985,18 +1027,45 @@ export function getHeroSprites(): HeroSpriteSet {
   return spriteState;
 }
 
-export function getHeroPoseBundle(pose: HeroWeaponPose, view: HeroView = 'front'): HeroPoseBundle {
-  const fromView = spriteState.views[view]?.[pose] ?? spriteState.views[view]?.rifle;
-  if (fromView) return fromView;
-  return (
-    spriteState.poses[pose] ??
-    spriteState.poses.rifle ?? {
-      sprite: spriteState.idle,
-      rim: null,
-      flash: spriteState.idleFlash,
-      dashGhost: spriteState.idleDashGhost,
-    }
-  );
+export function getHeroPoseBundle(
+  pose: HeroWeaponPose,
+  view: HeroView = 'front',
+  skinId: string | null = null
+): HeroPoseBundle {
+  let base: HeroPoseBundle | undefined;
+  let resolvedView: HeroView = view;
+  let resolvedPose: HeroWeaponPose = pose;
+  if (spriteState.views[view]?.[pose]) {
+    base = spriteState.views[view]![pose];
+  } else if (spriteState.views[view]?.rifle) {
+    base = spriteState.views[view]!.rifle;
+    resolvedPose = 'rifle';
+  } else if (spriteState.poses[pose]) {
+    base = spriteState.poses[pose];
+    resolvedView = 'front';
+  } else if (spriteState.poses.rifle) {
+    base = spriteState.poses.rifle;
+    resolvedView = 'front';
+    resolvedPose = 'rifle';
+  }
+
+  const out: HeroPoseBundle = base ?? {
+    sprite: spriteState.idle,
+    rim: null,
+    flash: spriteState.idleFlash,
+    dashGhost: spriteState.idleDashGhost,
+  };
+
+  if (skinId && out.sprite && getSkinMap('conduit', skinId)) {
+    return getCachedSkinnedPoseBundle(
+      out,
+      skinId,
+      resolvedView,
+      SHEET_URLS[resolvedView][resolvedPose],
+      skinnedPoseBundleCache
+    );
+  }
+  return out;
 }
 
 /**
@@ -1034,13 +1103,27 @@ export interface ConduitCastFrameInfo {
 export function getConduitCastFrame(
   view: HeroView,
   progress: number,
-  durationSec: number
+  durationSec: number,
+  skinId: string | null = null
 ): ConduitCastFrameInfo | null {
   const frameIdx = resolveConduitCastFrameIndex(progress, durationSec);
+  const viewBundle = spriteState.castFrames[view][frameIdx];
+  const resolvedView: HeroView = viewBundle?.sprite ? view : 'front';
+  const rawBundle = viewBundle?.sprite
+    ? viewBundle
+    : spriteState.castFrames.front[frameIdx];
+  if (!rawBundle?.sprite) return null;
+
   const bundle =
-    spriteState.castFrames[view][frameIdx] ??
-    spriteState.castFrames.front[frameIdx];
-  if (!bundle?.sprite) return null;
+    skinId && getSkinMap('conduit', skinId)
+      ? getCachedSkinnedPoseBundle(
+          rawBundle,
+          skinId,
+          undefined,
+          `${CONDUIT_CAST_URLS[resolvedView]}#${frameIdx}`,
+          skinnedCastBundleCache
+        )
+      : rawBundle;
 
   const cfg = CONDUIT_CAST_CONFIG;
   const hands = cfg.handAnchorByView[view];

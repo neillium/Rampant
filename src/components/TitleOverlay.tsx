@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import compilerPixelSpriteUrl from '../assets/images/compiler_px_front_rifle.png';
 import conduitPixelSpriteUrl from '../assets/images/conduit_px_front_rifle.png';
+import {
+  getSkinDef,
+  getSkinnedSprite,
+  isSkinClassId,
+  resolveEquippedSkinId,
+  subscribeSkinMasksReady,
+} from '../game/characterSkins';
 import type { ClassId } from '../game/classes';
-import { CLASS_CARD_DEFS, CLASS_MASTERY_DEFS, CLASS_MASTERY_ORDER } from '../game/classes';
+import { CLASS_CARD_DEFS, CLASS_MASTERY_DEFS } from '../game/classes';
 import type { FactionId } from '../game/factions';
 import { getFirewallPortraitUrl } from '../game/firewallSprites';
 import { getGlitchPortraitUrl } from '../game/glitchSprites';
@@ -11,10 +18,14 @@ import { getUnlockedStartingPerks } from '../game/loot';
 import { createDefaultSeasonalCore, type UpgradeId } from '../game/meta';
 import {
   ControlMode,
+  DIFFICULTY_TIER_META,
+  DifficultyTier,
   EquippedWeapon,
   GameMode,
   HudSnapshot,
   isBossRoomNumber,
+  LAIR_MODIFIER_DEFS,
+  LairModifierId,
   LootCard,
   ROUNDS_PER_ACT,
   SavedRunSummary,
@@ -69,6 +80,8 @@ interface TitleOverlayProps {
   onSelectControlMode?: (mode: ControlMode) => void;
   onToggleMute?: () => void;
   onResetAll?: () => void;
+  onSelectDifficultyTier?: (tier: DifficultyTier) => void;
+  onToggleLairModifier?: (id: LairModifierId) => void;
 }
 
 const FACTION_TERMINAL_LOGS: Record<FactionId, readonly [string, string]> = {
@@ -102,6 +115,90 @@ function getClassPortraitUrl(id: ClassId): string {
   }
 }
 
+function ClassPortraitGraphic({
+  classId,
+  name,
+  skinId,
+  onError,
+}: {
+  classId: ClassId;
+  name: string;
+  skinId?: string | null;
+  onError: () => void;
+}) {
+  const url = getClassPortraitUrl(classId);
+  const activeSkin = isSkinClassId(classId) ? getSkinDef(classId, skinId)?.id ?? null : null;
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [maskTick, setMaskTick] = useState(0);
+
+  useEffect(() => {
+    if (!activeSkin) return;
+    return subscribeSkinMasksReady(() => setMaskTick((t) => t + 1));
+  }, [activeSkin]);
+
+  useEffect(() => {
+    if (!activeSkin) return;
+    let cancelled = false;
+
+    const paint = (img: HTMLImageElement) => {
+      if (cancelled || !img.complete || img.naturalWidth <= 0) return;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const skinned = getSkinnedSprite(img, classId, activeSkin, 'front', url);
+      if (canvas.width !== skinned.width || canvas.height !== skinned.height) {
+        canvas.width = skinned.width;
+        canvas.height = skinned.height;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(skinned, 0, 0);
+    };
+
+    const existing = imgRef.current;
+    if (existing && existing.src === url && existing.complete && existing.naturalWidth > 0) {
+      paint(existing);
+      return;
+    }
+
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => paint(img);
+    img.onerror = () => {
+      if (!cancelled) onError();
+    };
+    img.src = url;
+    imgRef.current = img;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSkin, classId, url, maskTick, onError]);
+
+  if (!activeSkin) {
+    return (
+      <img
+        src={url}
+        alt={`${name} sprite`}
+        onError={onError}
+        className="h-9 w-9 object-contain"
+        style={{ imageRendering: 'pixelated' }}
+      />
+    );
+  }
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-label={`${name} sprite`}
+      className="h-9 w-9 object-contain"
+      style={{ imageRendering: 'pixelated' }}
+    />
+  );
+}
+
 export function TitleOverlay({
   factionId,
   classId = 'conduit',
@@ -126,6 +223,8 @@ export function TitleOverlay({
   onSelectControlMode,
   onToggleMute,
   onResetAll,
+  onSelectDifficultyTier,
+  onToggleLairModifier,
 }: TitleOverlayProps) {
   const [activeTab, setActiveTab] = useState<TerminalTab>(lockedTab ?? 'loadout');
   const [failedPortraits, setFailedPortraits] = useState<Partial<Record<ClassId, boolean>>>({});
@@ -339,6 +438,13 @@ export function TitleOverlay({
       <TitleHubScene
         factionId={factionId}
         classId={hubClassId}
+        skinId={resolveEquippedSkinId(
+          hubClassId,
+          hud?.characterSkinId,
+          hud?.selectedSkin,
+          hud?.masteredSkins,
+          hud?.masteredClasses
+        )}
         anchorRef={hubAnchorRef}
         layoutKey={0}
       />
@@ -554,14 +660,19 @@ export function TitleOverlay({
                                 style={{ color: isSelected ? 'var(--ui-accent)' : undefined }}
                               />
                             ) : (
-                              <img
-                                src={getClassPortraitUrl(cls.id)}
-                                alt={`${cls.name} sprite`}
+                              <ClassPortraitGraphic
+                                classId={cls.id}
+                                name={cls.name}
+                                skinId={resolveEquippedSkinId(
+                                  cls.id,
+                                  hud?.characterSkinId,
+                                  hud?.selectedSkin,
+                                  hud?.masteredSkins,
+                                  hud?.masteredClasses
+                                )}
                                 onError={() =>
                                   setFailedPortraits((prev) => ({ ...prev, [cls.id]: true }))
                                 }
-                                className="h-9 w-9 object-contain"
-                                style={{ imageRendering: 'pixelated' }}
                               />
                             )}
                           </div>
@@ -608,50 +719,6 @@ export function TitleOverlay({
                       );
                     })}
                   </div>
-
-                  {/* Roster Mastery Account-Wide Bonuses */}
-                  <div className="ui-panel-inner shrink-0 px-2.5 py-2">
-                    <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] font-bold uppercase tracking-wider">
-                      <span className="text-[var(--ui-text-dim)]">Roster Mastery</span>
-                      <span className="tabular-nums text-[var(--ui-warn)]">
-                        {CLASS_MASTERY_ORDER.filter((cid) => hud?.masteredClasses?.includes(cid)).length}/
-                        {CLASS_MASTERY_ORDER.length}
-                      </span>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      {CLASS_MASTERY_ORDER.map((cid) => {
-                        const def = CLASS_MASTERY_DEFS[cid];
-                        const active = hud?.masteredClasses?.includes(cid) ?? false;
-                        return (
-                          <div
-                            key={cid}
-                            title={
-                              active
-                                ? `${def.name} Mastered · Active on ALL classes: ${def.bonusLabel}`
-                                : `Clear Lair 3 with ${def.name} to unlock ${def.bonusLabel} for ALL classes`
-                            }
-                            className="flex items-center justify-between gap-2 rounded-none border px-2 py-1 font-mono text-[11px]"
-                            style={{
-                              borderColor: active ? def.color : 'var(--ui-locked-border)',
-                              backgroundColor: active ? 'var(--ui-panel-soft)' : 'var(--ui-locked-bg)',
-                              color: active ? 'var(--ui-text)' : 'var(--ui-locked-text)',
-                            }}
-                          >
-                            <span className="truncate font-bold">
-                              {active ? '★ ' : ''}
-                              {def.name.replace('The ', '')}
-                            </span>
-                            <span
-                              className="shrink-0 font-bold tabular-nums"
-                              style={{ color: active ? def.color : 'var(--ui-locked)' }}
-                            >
-                              {def.shortBonus}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
                 </aside>
 
                 {/* Weapon Cache column */}
@@ -690,6 +757,99 @@ export function TitleOverlay({
                   )}
                 </div>
               </div>
+
+              {/* Compact Difficulty Tier (1 / 2 / 3) + Protocol Toggle Strip right above Deploy */}
+              {hud && !showResumeRun && (
+                <div
+                  aria-label="Run difficulty and protocols"
+                  className="ui-panel-inner flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[var(--ui-text-dim)]">
+                      Tier
+                    </span>
+                    {([1, 2, 3] as const).map((tier) => {
+                      const meta = DIFFICULTY_TIER_META[tier];
+                      const highest = hud.highestDifficultyUnlocked ?? 1;
+                      const unlocked = tier <= highest;
+                      const selected = (hud.selectedDifficultyTier ?? 1) === tier;
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          disabled={!unlocked || !onSelectDifficultyTier}
+                          aria-pressed={selected}
+                          onClick={() => unlocked && onSelectDifficultyTier?.(tier)}
+                          title={
+                            unlocked
+                              ? `${meta.name} (${meta.bonusLabel} Shards/Rep/XP): ${meta.summary}`
+                              : `Locked — ${meta.unlockCondition}`
+                          }
+                          className={`flex h-7 items-center gap-1.5 border px-2 font-mono text-[11px] font-bold uppercase tracking-wide transition ${
+                            selected
+                              ? 'border-[var(--ui-accent)] bg-[var(--ui-bg)] text-[var(--ui-accent)]'
+                              : unlocked
+                              ? 'border-[var(--ui-outline)] bg-[var(--ui-bg)] text-[var(--ui-text)] hover:border-[var(--ui-accent)]'
+                              : 'cursor-not-allowed border-[var(--ui-outline)] bg-[var(--ui-bg)] text-[var(--ui-text-dim)] opacity-50'
+                          }`}
+                        >
+                          <span>{meta.shortLabel}</span>
+                          <span className="text-[10px] font-normal text-[var(--ui-text-dim)]">
+                            {unlocked ? meta.bonusLabel : meta.unlockCondition}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[var(--ui-text-dim)]">
+                      Protocols
+                    </span>
+                    {LAIR_MODIFIER_DEFS.map((mod) => {
+                      const active = (hud.selectedLairModifiers ?? []).includes(mod.id);
+                      return (
+                        <button
+                          key={mod.id}
+                          type="button"
+                          disabled={!onToggleLairModifier}
+                          aria-pressed={active}
+                          onClick={() => onToggleLairModifier?.(mod.id)}
+                          title={`${mod.name} (${mod.bonusLabel} Shards/Rep): ${mod.description}`}
+                          className={`flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-bold uppercase tracking-wide transition ${
+                            active
+                              ? 'border-[var(--ui-warn)] bg-[var(--ui-warn-bg)] text-[var(--ui-warn)]'
+                              : 'border-[var(--ui-outline)] bg-[var(--ui-bg)] text-[var(--ui-text-dim)] hover:border-[var(--ui-text)] hover:text-[var(--ui-text)]'
+                          }`}
+                        >
+                          <span>{mod.shortLabel}</span>
+                          <span className="text-[10px] opacity-85">{mod.bonusLabel}</span>
+                        </button>
+                      );
+                    })}
+                    {(() => {
+                      const tierMult =
+                        DIFFICULTY_TIER_META[hud.selectedDifficultyTier ?? 1].rewardMult;
+                      const modBonus = (hud.selectedLairModifiers?.length ?? 0) * 0.1;
+                      const totalMult = Math.round((tierMult + modBonus) * 100) / 100;
+                      if (totalMult <= 1) return null;
+                      return (
+                        <span
+                          className="ui-tag px-1.5 py-0.5 font-mono text-[10.5px] font-bold tabular-nums"
+                          style={{
+                            borderColor: 'var(--ui-accent)',
+                            color: 'var(--ui-accent)',
+                            backgroundColor: 'var(--ui-bg)',
+                          }}
+                          title="Active exfil Shards & Rep multiplier"
+                        >
+                          {totalMult.toFixed(2).replace(/\.00$/, '')}x
+                        </span>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

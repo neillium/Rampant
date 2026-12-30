@@ -19,6 +19,9 @@ import { UpgradeScreen } from './components/UpgradeScreen';
 import { VictoryOverlay } from './components/VictoryOverlay';
 import { WeaponCacheScreen } from './components/WeaponCacheScreen';
 import { CorruptedAnomalyModal } from './components/CorruptedAnomalyModal';
+import { DevSandboxPanel } from './components/DevSandboxPanel';
+import { MasteryLockersOverlay } from './components/MasteryLockersOverlay';
+import { resolveEquippedSkinId } from './game/characterSkins';
 import { GameEngine } from './game/engine';
 import type { ClassId } from './game/classes';
 import { createDefaultFactionRep, FactionId } from './game/factions';
@@ -34,7 +37,16 @@ import { sound } from './game/sound';
 import { getFactionCssVars } from './game/theme';
 import { getSectorDoorSprite } from './game/doorSprites';
 import type { LairIndex } from './game/sectorMap';
-import { ControlMode, EquippedWeapon, GameMode, HudSnapshot, LootCard, SectorModifier } from './game/types';
+import {
+  ControlMode,
+  DifficultyTier,
+  EquippedWeapon,
+  GameMode,
+  HudSnapshot,
+  LairModifierId,
+  LootCard,
+  SectorModifier,
+} from './game/types';
 import { useGamepadMenuNav } from './hooks/useGamepadMenuNav';
 import { useMenuKeyboardNav } from './hooks/useMenuKeyboardNav';
 
@@ -126,11 +138,20 @@ const INITIAL_HUD: HudSnapshot = {
   overshieldHp: 0,
   gameMode: 'boss_lair',
   masteredClasses: [],
+  classMasteryAchievements: {},
+  masteredSkins: {},
+  selectedSkin: {},
   newlyMasteredClass: null,
   selectedStartingPerkByClass: {},
   pendingCorruptedAnomaly: null,
   corruptedAnomaly: null,
   seasonalCore: createDefaultSeasonalCore(),
+  highestDifficultyUnlocked: 1,
+  selectedDifficultyTier: 1,
+  selectedLairModifiers: [],
+  activeDifficultyTier: 1,
+  activeLairModifiers: [],
+  characterSkinId: null,
 };
 
 function BossDoorSpritePreview({ lairIndex }: { lairIndex?: number }) {
@@ -193,10 +214,31 @@ export default function App() {
   const [dismissedQuotePhase, setDismissedQuotePhase] = useState<'extracted' | 'gameover' | null>(null);
   const [showLaunchMenu, setShowLaunchMenu] = useState(false);
   const [hubLockedTab, setHubLockedTab] = useState<TerminalTab | null>(null);
+  const [hubLockersOpen, setHubLockersOpen] = useState(false);
+  const [lockersDetailClass, setLockersDetailClass] = useState<'conduit' | 'firewall' | 'glitch' | null>(null);
   const [muted, setMuted] = useState(false);
+  const [devSandboxOpen, setDevSandboxOpen] = useState(false);
   const [topInset, setTopInset] = useState(46);
   const [bottomInset, setBottomInset] = useState(130);
   const insetsRef = useRef({ top: 46, bottom: 130 });
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const onDevHotkey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === '`' || e.code === 'Backquote' || e.key === 'F9') {
+        e.preventDefault();
+        setDevSandboxOpen((open) => !open);
+      } else if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        engineRef.current?.devCycleCharacterSkin();
+      }
+    };
+    window.addEventListener('keydown', onDevHotkey);
+    return () => window.removeEventListener('keydown', onDevHotkey);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -217,7 +259,15 @@ export default function App() {
 
     engineRef.current = engine;
     engine.setHubInteractHandler((tab) => {
-      setHubLockedTab(tab);
+      if (tab === 'lockers') {
+        setHubLockedTab(null);
+        setLockersDetailClass(null);
+        setHubLockersOpen(true);
+      } else {
+        setHubLockersOpen(false);
+        setLockersDetailClass(null);
+        setHubLockedTab(tab);
+      }
     });
     engine.setInsets(insetsRef.current.top, insetsRef.current.bottom);
     engine.startLoop();
@@ -323,6 +373,14 @@ export default function App() {
     []
   );
 
+  const handleSelectDifficultyTier = useCallback((tier: DifficultyTier) => {
+    engineRef.current?.setDifficultyTier(tier);
+  }, []);
+
+  const handleToggleLairModifier = useCallback((id: LairModifierId) => {
+    engineRef.current?.toggleLairModifier(id);
+  }, []);
+
   const handleSelectGameMode = useCallback((mode: GameMode) => {
     engineRef.current?.setGameMode(mode);
   }, []);
@@ -359,8 +417,15 @@ export default function App() {
     setHubLockedTab('settings');
   }, []);
 
+  const handleCloseHubLockers = useCallback(() => {
+    setLockersDetailClass(null);
+    setHubLockersOpen(false);
+  }, []);
+
   const handleReturnToOriginAfterRun = useCallback((fallbackAction: () => void) => {
     setHubLockedTab(null);
+    setHubLockersOpen(false);
+    setLockersDetailClass(null);
     if (engineRef.current?.getMenuOrigin() === 'hub') {
       engineRef.current.enterHub(true);
       return;
@@ -370,14 +435,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setHubMenuOpen(Boolean(hubLockedTab));
-  }, [hubLockedTab]);
+    engineRef.current?.setHubMenuOpen(Boolean(hubLockedTab) || hubLockersOpen);
+  }, [hubLockedTab, hubLockersOpen]);
 
   useEffect(() => {
-    if (hud.phase !== 'hub' && hubLockedTab !== null) {
-      setHubLockedTab(null);
+    if (hud.phase !== 'hub') {
+      if (hubLockedTab !== null) setHubLockedTab(null);
+      if (hubLockersOpen) {
+        setHubLockersOpen(false);
+        setLockersDetailClass(null);
+      }
     }
-  }, [hud.phase, hubLockedTab]);
+  }, [hud.phase, hubLockedTab, hubLockersOpen]);
 
   useEffect(() => {
     const menuOrigin = engineRef.current?.getMenuOrigin() ?? 'launch_menu';
@@ -524,7 +593,7 @@ export default function App() {
 
   const anomalyPromptOpen = hud.phase === 'playing' && Boolean(hud.pendingCorruptedAnomaly);
   const bossPromptOpen = hud.phase === 'playing' && Boolean(hud.bossPrompt);
-  const hubTerminalOpen = hud.phase === 'hub' && hubLockedTab !== null;
+  const hubTerminalOpen = hud.phase === 'hub' && (hubLockedTab !== null || hubLockersOpen);
   const isMenuOpen =
     (hud.phase !== 'playing' && hud.phase !== 'hub') ||
     hubTerminalOpen ||
@@ -541,7 +610,11 @@ export default function App() {
     dismissedReturnPhase === 'gameover' &&
     dismissedQuotePhase !== 'gameover';
 
-  const menuResetKey = anomalyPromptOpen
+  const menuResetKey = hubLockersOpen
+    ? lockersDetailClass
+      ? `hub_lockers_${lockersDetailClass}`
+      : 'hub_lockers_overview'
+    : anomalyPromptOpen
     ? `anomaly_${hud.pendingCorruptedAnomaly?.anomaly.id ?? 'prompt'}`
     : bossPromptOpen
     ? 'boss_prompt'
@@ -564,6 +637,14 @@ export default function App() {
     : hud.phase;
 
   const handleMenuCancel = useCallback(() => {
+    if (hubLockersOpen) {
+      if (lockersDetailClass !== null) {
+        setLockersDetailClass(null);
+      } else {
+        handleCloseHubLockers();
+      }
+      return;
+    }
     if (anomalyPromptOpen) {
       handleSalvageAnomaly();
       return;
@@ -614,12 +695,15 @@ export default function App() {
         break;
     }
   }, [
+    hubLockersOpen,
+    lockersDetailClass,
     anomalyPromptOpen,
     bossPromptOpen,
     hubTerminalOpen,
     hud.phase,
     dismissedReturnPhase,
     dismissedQuotePhase,
+    handleCloseHubLockers,
     handleSalvageAnomaly,
     handleDeclineBoss,
     handleCloseHubTerminal,
@@ -775,6 +859,13 @@ export default function App() {
             <SimpleTitleScreen
               factionId={hud.factionId}
               classId={hud.classId}
+              skinId={resolveEquippedSkinId(
+                hud.classId,
+                hud.characterSkinId,
+                hud.selectedSkin,
+                hud.masteredSkins,
+                hud.masteredClasses
+              )}
               savedRunSummary={hud.savedRunSummary}
               gamepadConnected={hud.gamepadConnected}
               onEnterHub={handleEnterHub}
@@ -804,6 +895,8 @@ export default function App() {
               onSelectControlMode={handleSelectControlMode}
               onToggleMute={handleToggleMute}
               onResetAll={handleResetAllProgress}
+              onSelectDifficultyTier={handleSelectDifficultyTier}
+              onToggleLairModifier={handleToggleLairModifier}
             />
           ))}
 
@@ -838,6 +931,24 @@ export default function App() {
                 onSelectControlMode={handleSelectControlMode}
                 onToggleMute={handleToggleMute}
                 onResetAll={handleResetAllProgress}
+                onSelectDifficultyTier={handleSelectDifficultyTier}
+                onToggleLairModifier={handleToggleLairModifier}
+              />
+            )}
+            {hubLockersOpen && (
+              <MasteryLockersOverlay
+                activeClassId={hud.classId}
+                selectedDetailClassId={lockersDetailClass}
+                onSelectDetailClass={setLockersDetailClass}
+                classMasteryAchievements={hud.classMasteryAchievements}
+                masteredClasses={hud.masteredClasses}
+                masteredSkins={hud.masteredSkins}
+                selectedSkin={hud.selectedSkin}
+                onSelectSkin={(cid, skin) => {
+                  engineRef.current?.setSelectedSkin(cid, skin);
+                }}
+                onClose={handleCloseHubLockers}
+                gamepadConnected={hud.gamepadConnected}
               />
             )}
           </>
@@ -963,6 +1074,14 @@ export default function App() {
               kind="extract"
               shardsAmount={hud.extractedShards}
               unsecuredCount={hud.newlyUnlockedPerks.length}
+              classId={hud.classId}
+              skinId={resolveEquippedSkinId(
+                hud.classId,
+                hud.characterSkinId,
+                hud.selectedSkin,
+                hud.masteredSkins,
+                hud.masteredClasses
+              )}
               onComplete={handleDismissExtractReturn}
             />
           ) : isExtractQuoteOpen ? (
@@ -985,6 +1104,14 @@ export default function App() {
               kind="desync"
               shardsAmount={hud.lostShards}
               unsecuredCount={hud.lostPerks.length}
+              classId={hud.classId}
+              skinId={resolveEquippedSkinId(
+                hud.classId,
+                hud.characterSkinId,
+                hud.selectedSkin,
+                hud.masteredSkins,
+                hud.masteredClasses
+              )}
               onComplete={handleDismissDesyncReturn}
             />
           ) : isDesyncQuoteOpen ? (
@@ -1001,6 +1128,14 @@ export default function App() {
             />
           ))}
       </div>
+
+      {import.meta.env.DEV && devSandboxOpen && engineRef.current && (
+        <DevSandboxPanel
+          engine={engineRef.current}
+          hud={hud}
+          onClose={() => setDevSandboxOpen(false)}
+        />
+      )}
     </main>
   );
 }

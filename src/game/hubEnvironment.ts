@@ -2263,6 +2263,7 @@ function bakeDecalsAndCables(
   const collections = items.find((i) => i.id === 'collections');
   const upgrades = items.find((i) => i.id === 'upgrades');
   const archive = items.find((i) => i.id === 'archive');
+  const lockers = items.find((i) => i.id === 'lockers');
   const westDoor = items.find((i) => i.id === 'door_menders');
   const eastDoor = items.find((i) => i.id === 'door_chorus');
   const southDoor = items.find((i) => i.id === 'door_harvest');
@@ -2324,6 +2325,10 @@ function bakeDecalsAndCables(
   if (archive) {
     const al = toLocal(archive.cx, archive.cy);
     drawInteractablePad(al.x - 16, al.y - 12, 32, 28, C.gunTrim, C.menderCyan);
+  }
+  if (lockers) {
+    const ll = toLocal(lockers.cx, lockers.cy);
+    drawInteractablePad(ll.x - 19, ll.y - 13, 38, 28, C.gunTrim, C.brass);
   }
 
   // 3. Faction door floor moods + clear threshold pads (NO gradients — flat Bayer pixel dither)

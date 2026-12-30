@@ -9,6 +9,7 @@ export type HubInteractableId =
   | 'collections'
   | 'upgrades'
   | 'archive'
+  | 'lockers'
   | 'door_menders'
   | 'door_harvest'
   | 'door_chorus'
@@ -21,6 +22,7 @@ export type HubMainInteractableId =
   | 'collections'
   | 'upgrades'
   | 'archive'
+  | 'lockers'
   | 'door_menders'
   | 'door_harvest'
   | 'door_chorus';
@@ -30,7 +32,7 @@ export type MendersInteractableId =
   | 'menders_bench'
   | 'door_menders_exit';
 
-export type HubTargetTab = 'loadout' | 'perks' | 'upgrades' | 'factions' | 'archive';
+export type HubTargetTab = 'loadout' | 'perks' | 'upgrades' | 'factions' | 'archive' | 'lockers';
 
 export type HubInteractAction = 'open_tab' | 'enter_room' | 'inspect';
 
@@ -39,6 +41,7 @@ export type HubObjectKind =
   | 'collections'
   | 'upgrades'
   | 'archive'
+  | 'lockers'
   | 'door'
   | 'menders_cradle'
   | 'menders_bench';
@@ -129,6 +132,16 @@ export const HUB_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
     label: 'ARCHIVE',
     action: 'open_tab',
     targetTab: 'archive',
+    alwaysShowLabel: false,
+    interactRadius: 68,
+  },
+  {
+    id: 'lockers',
+    kind: 'lockers',
+    label: 'LOCKERS',
+    action: 'open_tab',
+    targetTab: 'lockers',
+    promptVerb: 'OPEN',
     alwaysShowLabel: false,
     interactRadius: 68,
   },
@@ -232,6 +245,9 @@ function resolveHubColors(def: HubInteractableDef): { color: string; accentColor
   if (def.kind === 'archive') {
     return { color: '#3FE0E0', accentColor: '#C4B5FD' };
   }
+  if (def.kind === 'lockers') {
+    return { color: '#ECC978', accentColor: '#3FE0E0' };
+  }
   return { color: menderTheme.primary, accentColor: menderTheme.secondary };
 }
 
@@ -331,11 +347,27 @@ export function buildHubLayout(arena: ArenaRect): HubInteractableInstance[] {
     h: archiveH,
   };
 
+  // Operative Lockers bank in the open SE pocket mirroring Archive (3 bays: Conduit, Firewall, Glitch)
+  const lockersW = 54;
+  const lockersH = 44;
+  const lockersMinX = southDoorRect.x + southDoorRect.w + 118;
+  const lockersHardMinX = southDoorRect.x + southDoorRect.w + 32;
+  const lockersRect: HubRect = {
+    x: Math.max(
+      lockersHardMinX,
+      Math.min(ax + aw - 168 - lockersW, Math.max(lockersMinX, cxRoom + sideOffset - Math.round(lockersW / 2)))
+    ),
+    y: Math.max(cyRoom + 56, ay + ah - 134 - lockersH),
+    w: lockersW,
+    h: lockersH,
+  };
+
   const rectsById: Record<HubMainInteractableId, HubRect> = {
     tether_portal: portalRect,
     collections: collectionsRect,
     upgrades: upgradesRect,
     archive: archiveRect,
+    lockers: lockersRect,
     door_menders: westDoorRect,
     door_harvest: southDoorRect,
     door_chorus: eastDoorRect,

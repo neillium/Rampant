@@ -86,7 +86,7 @@ export interface MendersProp {
 
 export interface MendersDecorProp {
   id: string;
-  kind: 'crystal_cradle' | 'healing_bay_piece';
+  kind: 'crystal_cradle' | 'healing_bay_piece' | 'bench_stool' | 'floor_lantern';
   crystalTone?: 'teal' | 'amber';
   x: number; // CSS px
   y: number; // CSS px
@@ -117,6 +117,7 @@ export interface MendersEnvironmentData {
   colliders: HubRect[];
   amberLampPos: { x: number; y: number };
   shrineCenter: { x: number; y: number };
+  doorCenter: { x: number; y: number };
   pylonLeftCenter: { x: number; y: number };
   pylonRightCenter: { x: number; y: number };
 }
@@ -181,18 +182,20 @@ const BAYER_4X4: readonly (readonly number[])[] = [
   [15, 7, 13, 5],
 ];
 
-function drawOrderedDitherEllipse(
+/** 2x2-cell ordered Bayer dithered ellipse (strictly 2x2 art-pixel cell blocks, zero gradients/blur). */
+function drawBayer2x2DitherEllipse(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   rx: number,
   ry: number,
-  bands: ReadonlyArray<{ frac: number; threshold: number; color: string }>
+  bands: ReadonlyArray<{ frac: number; threshold: number; color: string }>,
+  clip?: { minX: number; maxX: number; minY: number; maxY: number }
 ): void {
-  const x0 = Math.floor(cx - rx);
-  const x1 = Math.ceil(cx + rx);
-  const y0 = Math.floor(cy - ry);
-  const y1 = Math.ceil(cy + ry);
+  const x0 = Math.max(clip ? clip.minX : -9999, Math.floor(cx - rx));
+  const x1 = Math.min(clip ? clip.maxX : 9999, Math.ceil(cx + rx));
+  const y0 = Math.max(clip ? clip.minY : -9999, Math.floor(cy - ry));
+  const y1 = Math.min(clip ? clip.maxY : 9999, Math.ceil(cy + ry));
   for (let py = y0; py <= y1; py++) {
     for (let px = x0; px <= x1; px++) {
       const dx = (px - cx) / rx;
@@ -200,7 +203,9 @@ function drawOrderedDitherEllipse(
       const r2 = dx * dx + dy * dy;
       if (r2 > 1) continue;
       const distFrac = Math.sqrt(r2);
-      const bVal = BAYER_4X4[((py % 4) + 4) % 4][((px % 4) + 4) % 4];
+      const cellX = Math.floor(px / 2);
+      const cellY = Math.floor(py / 2);
+      const bVal = BAYER_4X4[((cellY % 4) + 4) % 4][((cellX % 4) + 4) % 4];
       for (let i = 0; i < bands.length; i++) {
         const b = bands[i];
         if (distFrac <= b.frac && bVal <= b.threshold) {
@@ -211,6 +216,17 @@ function drawOrderedDitherEllipse(
       }
     }
   }
+}
+
+function drawOrderedDitherEllipse(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  bands: ReadonlyArray<{ frac: number; threshold: number; color: string }>
+): void {
+  drawBayer2x2DitherEllipse(ctx, cx, cy, rx, ry, bands);
 }
 
 /** Draws a 1px pixel-stepped circular/elliptical arc using integer art pixels (never vector arc). */
@@ -603,6 +619,56 @@ function bakeFoldedLinenShelf(): HTMLCanvasElement {
   return c;
 }
 
+function bakeWorkshopStool(variant: 0 | 1): HTMLCanvasElement {
+  // 7 x 7 art px = 14 x 14 CSS px (non-solid wooden & brass workbench stool)
+  const [c, ctx] = makeCanvas(7, 7);
+  // Splayed legs + brass footrest bar
+  oRect(ctx, 1, 3, 1, 3, MENDERS_PAL.timberDim);
+  oRect(ctx, 5, 3, 1, 3, MENDERS_PAL.timberDim);
+  ctx.fillStyle = MENDERS_PAL.brassDark;
+  ctx.fillRect(2, 4, 3, 1);
+  // Stool seat with 1px #0B1020 outline
+  oRect(ctx, 1, 1, 5, 2, MENDERS_PAL.timber);
+  ctx.fillStyle = MENDERS_PAL.brass;
+  ctx.fillRect(1, 1, 1, 1);
+  ctx.fillRect(5, 1, 1, 1);
+  if (variant === 1) {
+    // Folded Menders teal cloth cushion corner for asymmetric visual character
+    ctx.fillStyle = MENDERS_PAL.menderDim;
+    ctx.fillRect(2, 1, 3, 1);
+    ctx.fillStyle = MENDERS_PAL.mender;
+    ctx.fillRect(2, 1, 2, 1);
+  } else {
+    ctx.fillStyle = MENDERS_PAL.ivoryShade;
+    ctx.fillRect(2, 1, 3, 1);
+  }
+  return c;
+}
+
+function bakeFloorBrassLantern(): HTMLCanvasElement {
+  // 7 x 9 art px = 14 x 18 CSS px (non-solid brass floor lantern)
+  const [c, ctx] = makeCanvas(7, 9);
+  // Stepped tarnished brass base
+  oRect(ctx, 1, 6, 5, 2, MENDERS_PAL.tarnishedBrass);
+  ctx.fillStyle = MENDERS_PAL.brassDark;
+  ctx.fillRect(1, 7, 5, 1);
+  // Lantern glass housing & vertical brass corner bars
+  oRect(ctx, 2, 3, 3, 3, MENDERS_PAL.amberBright);
+  ctx.fillStyle = MENDERS_PAL.amberCore;
+  ctx.fillRect(3, 4, 1, 2);
+  ctx.fillStyle = MENDERS_PAL.brass;
+  ctx.fillRect(1, 3, 1, 3);
+  ctx.fillRect(5, 3, 1, 3);
+  // Peaked brass cap & carry ring
+  oRect(ctx, 1, 2, 5, 1, MENDERS_PAL.brass);
+  oRect(ctx, 2, 1, 3, 1, MENDERS_PAL.brassLight);
+  ctx.fillStyle = MENDERS_PAL.outline;
+  ctx.fillRect(2, 0, 3, 1);
+  ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
+  ctx.fillRect(3, 0, 1, 1);
+  return c;
+}
+
 // ==================== MAIN FLOOR & WALLS BAKER ====================
 
 function bakeMendersFloorAndWalls(
@@ -613,6 +679,7 @@ function bakeMendersFloorAndWalls(
   shrineCenterCss: { x: number; y: number },
   doorCenterCss: { x: number; y: number },
   cradleLights: ReadonlyArray<{ x: number; y: number; tone: 'teal' | 'amber' }>,
+  lanternLights: ReadonlyArray<{ x: number; y: number }>,
   showHealingBayMat: boolean
 ): { canvas: HTMLCanvasElement; wallAnims: MendersWallAnim[] } {
   const artW = Math.max(64, Math.ceil(viewW / PX));
@@ -669,57 +736,153 @@ function bakeMendersFloorAndWalls(
     MENDERS_PAL.floorPlate,
     MENDERS_PAL.warmSteel,
   ];
-  // North wall brass-trimmed panels + ivory ceramic dado molding
-  for (let px = wx + 2; px < wr - 4; px += 20) {
-    const pw = Math.min(18, wr - 4 - px);
+  const panelSpans = [12, 16, 20, 24] as const;
+
+  // Helper: varied wall bay masonry + irregular brass-trimmed dark recessed panels
+  const drawBrassTrimmedPanel = (px: number, py: number, pw: number, ph: number) => {
+    if (pw < 5 || ph < 5) return;
+    // 1px brass edge
+    ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
+    ctx.fillRect(px, py, pw, ph);
+    ctx.fillStyle = MENDERS_PAL.brass;
+    ctx.fillRect(px, py, pw, 1);
+    ctx.fillRect(px, py, 1, ph);
+    ctx.fillStyle = MENDERS_PAL.brassLight;
+    ctx.fillRect(px, py, 1, 1);
+    // Dark recessed center with top/left shadow bevel
+    ctx.fillStyle = MENDERS_PAL.outline;
+    ctx.fillRect(px + 1, py + 1, pw - 2, ph - 2);
+    ctx.fillStyle = MENDERS_PAL.panelBg;
+    ctx.fillRect(px + 2, py + 2, Math.max(1, pw - 3), Math.max(1, ph - 3));
+  };
+
+  // North wall varied masonry + brass-trimmed panels + ivory dado + brass base rail
+  let nCurX = wx + 2;
+  let nGap = 1;
+  while (nCurX < wr - 4) {
+    const rawSpan = rng.pick(panelSpans);
+    const pw = Math.min(rawSpan, wr - 4 - nCurX);
     const panelH = Math.max(4, ay - wy - 4);
     ctx.fillStyle = rng.pick(wallColors);
-    ctx.fillRect(px, wy + 2, pw, panelH);
-    // Brass panel trim top & sides
+    ctx.fillRect(nCurX, wy + 2, pw, panelH);
     ctx.fillStyle = MENDERS_PAL.brassDark;
-    ctx.fillRect(px, wy + 2, pw, 1);
-    ctx.fillRect(px + pw, wy + 2, 1, panelH);
-    ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
-    ctx.fillRect(px + 2, wy + 3, 1, 1);
-    if (pw > 10) ctx.fillRect(px + pw - 3, wy + 3, 1, 1);
-    // Ceramic wainscot line along bottom of North wall
+    ctx.fillRect(nCurX, wy + 2, pw, 1);
+    ctx.fillRect(nCurX + pw, wy + 2, 1, panelH);
+    nGap--;
+    if (nGap <= 0 && pw >= 12 && panelH >= 9) {
+      drawBrassTrimmedPanel(nCurX + 2, wy + 4, pw - 4, panelH - 6);
+      nGap = 1 + rng.int(2);
+    } else {
+      ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
+      ctx.fillRect(nCurX + 2, wy + 3, 1, 1);
+      if (pw > 10) ctx.fillRect(nCurX + pw - 3, wy + 3, 1, 1);
+    }
+    // Ceramic wainscot + brass rail along base of North wall
     ctx.fillStyle = MENDERS_PAL.ceramicShade;
-    ctx.fillRect(px + 1, ay - 5, Math.max(2, pw - 2), 1);
+    ctx.fillRect(nCurX, ay - 5, pw, 1);
     ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
-    ctx.fillRect(px + 1, ay - 4, Math.max(2, pw - 2), 1);
-  }
-  // West & East wall brass-trimmed panels (skip east door span cleanly)
-  for (let py = ay; py < ay + ah; py += 20) {
-    const ph = Math.min(18, ay + ah - py);
-    const wSpan = Math.max(4, ax - wx - 4);
-    ctx.fillStyle = rng.pick(wallColors);
-    ctx.fillRect(wx + 2, py, wSpan, ph);
-    ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
-    ctx.fillRect(ax - 4, py + 1, 1, Math.max(2, ph - 2));
-    ctx.fillStyle = MENDERS_PAL.floorSeam;
-    ctx.fillRect(wx + 2, py + ph, wSpan, 1);
-
-    const eSpan = Math.max(4, wr - (ax + aw) - 4);
-    ctx.fillStyle = rng.pick(wallColors);
-    ctx.fillRect(ax + aw + 2, py, eSpan, ph);
-    ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
-    ctx.fillRect(ax + aw + 3, py + 1, 1, Math.max(2, ph - 2));
-    ctx.fillStyle = MENDERS_PAL.floorSeam;
-    ctx.fillRect(ax + aw + 2, py + ph, eSpan, 1);
-  }
-  // South wall brass-trimmed panels
-  for (let px = ax; px < ax + aw; px += 20) {
-    const pw = Math.min(18, ax + aw - px);
-    const sSpan = Math.max(4, wb - (ay + ah) - 4);
-    ctx.fillStyle = rng.pick(wallColors);
-    ctx.fillRect(px, ay + ah + 2, pw, sSpan);
-    ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
-    ctx.fillRect(px + 1, ay + ah + 3, Math.max(2, pw - 2), 1);
-    ctx.fillStyle = MENDERS_PAL.floorSeam;
-    ctx.fillRect(px + pw, ay + ah + 2, 1, sSpan);
+    ctx.fillRect(nCurX, ay - 4, pw, 1);
+    if (rng.next() < 0.55) {
+      ctx.fillStyle = MENDERS_PAL.brass;
+      ctx.fillRect(nCurX + Math.floor(pw / 2), ay - 4, Math.min(3, pw), 1);
+    }
+    nCurX += pw + 1;
   }
 
-  // Outer floor rim bevel & warm brass corner gussets
+  // West wall varied masonry + brass-trimmed recessed panels + dado + brass base rail
+  const wSpan = Math.max(4, ax - wx - 4);
+  let wCurY = wy + 4;
+  let wGap = 0;
+  while (wCurY < wb - 4) {
+    const rawSpan = rng.pick(panelSpans);
+    const ph = Math.min(rawSpan, wb - 4 - wCurY);
+    ctx.fillStyle = rng.pick(wallColors);
+    ctx.fillRect(wx + 2, wCurY, wSpan, ph);
+    ctx.fillStyle = MENDERS_PAL.floorSeam;
+    ctx.fillRect(wx + 2, wCurY + ph, wSpan, 1);
+    wGap--;
+    if (wGap <= 0 && ph >= 12 && wSpan >= 9 && wCurY >= ay && wCurY + ph <= ay + ah) {
+      drawBrassTrimmedPanel(wx + 4, wCurY + 2, wSpan - 6, ph - 4);
+      wGap = 1 + rng.int(2);
+    }
+    if (wCurY + ph > ay && wCurY < ay + ah) {
+      const y0 = Math.max(ay, wCurY);
+      const y1 = Math.min(ay + ah, wCurY + ph);
+      ctx.fillStyle = MENDERS_PAL.ceramicShade;
+      ctx.fillRect(ax - 5, y0, 1, y1 - y0);
+      ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
+      ctx.fillRect(ax - 4, y0, 1, y1 - y0);
+      if (rng.next() < 0.5 && y1 - y0 >= 4) {
+        ctx.fillStyle = MENDERS_PAL.brass;
+        ctx.fillRect(ax - 4, y0 + 1, 1, 2);
+      }
+    }
+    wCurY += ph + 1;
+  }
+
+  // East wall varied masonry + brass-trimmed recessed panels + brass base rail (skipping East door span)
+  const eSpan = Math.max(4, wr - (ax + aw) - 4);
+  const doorClearMinY = dcy - 21;
+  const doorClearMaxY = dcy + 21;
+  let eCurY = wy + 4;
+  let eGap = 1;
+  while (eCurY < wb - 4) {
+    const rawSpan = rng.pick(panelSpans);
+    const ph = Math.min(rawSpan, wb - 4 - eCurY);
+    const overlapsDoor = eCurY < doorClearMaxY && eCurY + ph > doorClearMinY;
+    ctx.fillStyle = rng.pick(wallColors);
+    ctx.fillRect(ax + aw + 2, eCurY, eSpan, ph);
+    ctx.fillStyle = MENDERS_PAL.floorSeam;
+    ctx.fillRect(ax + aw + 2, eCurY + ph, eSpan, 1);
+    eGap--;
+    if (!overlapsDoor && eGap <= 0 && ph >= 12 && eSpan >= 9 && eCurY >= ay && eCurY + ph <= ay + ah) {
+      drawBrassTrimmedPanel(ax + aw + 5, eCurY + 2, eSpan - 6, ph - 4);
+      eGap = 1 + rng.int(2);
+    }
+    if (eCurY + ph > ay && eCurY < ay + ah) {
+      for (let ry = Math.max(ay, eCurY); ry < Math.min(ay + ah, eCurY + ph); ry++) {
+        if (ry >= doorClearMinY && ry <= doorClearMaxY) continue;
+        ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
+        ctx.fillRect(ax + aw + 3, ry, 1, 1);
+        ctx.fillStyle = MENDERS_PAL.ceramicShade;
+        ctx.fillRect(ax + aw + 4, ry, 1, 1);
+      }
+      if (!overlapsDoor && rng.next() < 0.5 && ph >= 4) {
+        ctx.fillStyle = MENDERS_PAL.brass;
+        ctx.fillRect(ax + aw + 3, Math.max(ay, eCurY) + 1, 1, 2);
+      }
+    }
+    eCurY += ph + 1;
+  }
+
+  // South wall varied masonry + brass-trimmed recessed panels + ceramic dado + brass base rail
+  const sSpan = Math.max(4, wb - (ay + ah) - 4);
+  let sCurX = ax;
+  let sGap = 0;
+  while (sCurX < ax + aw) {
+    const rawSpan = rng.pick(panelSpans);
+    const pw = Math.min(rawSpan, ax + aw - sCurX);
+    ctx.fillStyle = rng.pick(wallColors);
+    ctx.fillRect(sCurX, ay + ah + 2, pw, sSpan);
+    ctx.fillStyle = MENDERS_PAL.floorSeam;
+    ctx.fillRect(sCurX + pw, ay + ah + 2, 1, sSpan);
+    sGap--;
+    if (sGap <= 0 && pw >= 12 && sSpan >= 9) {
+      drawBrassTrimmedPanel(sCurX + 2, ay + ah + 5, pw - 4, sSpan - 6);
+      sGap = 1 + rng.int(2);
+    }
+    ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
+    ctx.fillRect(sCurX, ay + ah + 3, pw, 1);
+    ctx.fillStyle = MENDERS_PAL.ceramicShade;
+    ctx.fillRect(sCurX, ay + ah + 4, pw, 1);
+    if (rng.next() < 0.55 && pw >= 4) {
+      ctx.fillStyle = MENDERS_PAL.brass;
+      ctx.fillRect(sCurX + Math.floor(pw / 2), ay + ah + 3, Math.min(3, pw), 1);
+    }
+    sCurX += pw + 1;
+  }
+
+  // Outer floor rim bevel & warm brass corner gussets (preserving East doorway threshold)
   ctx.fillStyle = MENDERS_PAL.outline;
   ctx.fillRect(ax - 3, ay - 3, aw + 6, ah + 6);
   ctx.fillStyle = MENDERS_PAL.ivoryShade;
@@ -728,6 +891,15 @@ function bakeMendersFloorAndWalls(
   ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
   ctx.fillRect(ax - 2, ay + ah, aw + 4, 2);
   ctx.fillRect(ax + aw, ay - 2, 2, ah + 4);
+  // Crisp brass trim rail highlighting the inner base edge of all 4 walls
+  ctx.fillStyle = MENDERS_PAL.brass;
+  ctx.fillRect(ax, ay - 1, aw, 1);
+  ctx.fillRect(ax, ay + ah, aw, 1);
+  ctx.fillRect(ax - 1, ay, 1, ah);
+  for (let ry = ay; ry < ay + ah; ry++) {
+    if (ry >= doorClearMinY && ry <= doorClearMaxY) continue;
+    ctx.fillRect(ax + aw, ry, 1, 1);
+  }
 
   const drawBrassGusset = (gx: number, gy: number) => {
     ctx.fillStyle = MENDERS_PAL.tarnishedBrass;
@@ -903,6 +1075,26 @@ function bakeMendersFloorAndWalls(
     );
   }
 
+  // Warm 2-band 2x2-cell ordered Bayer light pool(s) under non-solid floor brass lantern(s)
+  const floorClip = { minX: ax, maxX: ax + aw - 1, minY: ay, maxY: ay + ah - 1 };
+  for (let i = 0; i < lanternLights.length; i++) {
+    const ll = lanternLights[i];
+    const lx = Math.round(ll.x / PX);
+    const ly = Math.round(ll.y / PX);
+    drawBayer2x2DitherEllipse(
+      ctx,
+      lx,
+      ly + 1,
+      13,
+      9,
+      [
+        { frac: 0.48, threshold: 10, color: MENDERS_PAL.amberDim },
+        { frac: 1.0, threshold: 5, color: MENDERS_PAL.brassDark },
+      ],
+      floorClip
+    );
+  }
+
   // Healing Bay floor mat in NW corner (low-contrast teal-ivory woven trim, walk-through)
   if (showHealingBayMat) {
     oRect(ctx, ax + 5, ay + 2, 48, 26, MENDERS_PAL.floorTealMid, MENDERS_PAL.floorSeam);
@@ -1040,6 +1232,118 @@ function bakeMendersFloorAndWalls(
     ctx.fillRect(cxRoom + 10, wy + 3, 1, 8);
   }
 
+  // 5. THREE SMALL RECESSED WALL ALCOVES (West, South, East) WITH CANDLE/CRYSTAL & 2-BAND 2x2 BAYER LIGHT POOLS
+  const drawWallAlcoveAndPool = (
+    wall: 'west' | 'south' | 'east',
+    posArt: number,
+    kind: 'candle' | 'crystal',
+    phase: number
+  ) => {
+    if (wall === 'west' && ax - wx >= 10) {
+      const nX = ax - 11;
+      const nY = posArt - 4;
+      // Brass-trimmed recessed niche cavity on West wall band
+      oRect(ctx, nX, nY, 6, 8, MENDERS_PAL.brassDark);
+      ctx.fillStyle = MENDERS_PAL.brass;
+      ctx.fillRect(nX, nY, 6, 1);
+      ctx.fillStyle = MENDERS_PAL.void;
+      ctx.fillRect(nX + 1, nY + 1, 4, 6);
+      if (kind === 'candle') {
+        ctx.fillStyle = MENDERS_PAL.ivory;
+        ctx.fillRect(nX + 2, nY + 4, 2, 3);
+        ctx.fillStyle = MENDERS_PAL.amberCore;
+        ctx.fillRect(nX + 2, nY + 2, 2, 2);
+        wallAnims.push({ kind: 'lantern', x: (nX + 2) * PX, y: (nY + 2) * PX, phaseOffset: phase });
+      } else {
+        ctx.fillStyle = MENDERS_PAL.menderDim;
+        ctx.fillRect(nX + 2, nY + 3, 2, 4);
+        ctx.fillStyle = MENDERS_PAL.menderCyan;
+        ctx.fillRect(nX + 2, nY + 2, 1, 3);
+      }
+      drawBayer2x2DitherEllipse(
+        ctx,
+        ax + 3,
+        posArt,
+        10,
+        7,
+        [
+          { frac: 0.48, threshold: 10, color: MENDERS_PAL.amberDim },
+          { frac: 1.0, threshold: 5, color: MENDERS_PAL.brassDark },
+        ],
+        floorClip
+      );
+    } else if (wall === 'east' && wr - (ax + aw) >= 10) {
+      const nX = ax + aw + 5;
+      const nY = posArt - 4;
+      oRect(ctx, nX, nY, 6, 8, MENDERS_PAL.brassDark);
+      ctx.fillStyle = MENDERS_PAL.brass;
+      ctx.fillRect(nX, nY, 6, 1);
+      ctx.fillStyle = MENDERS_PAL.void;
+      ctx.fillRect(nX + 1, nY + 1, 4, 6);
+      if (kind === 'candle') {
+        ctx.fillStyle = MENDERS_PAL.ivory;
+        ctx.fillRect(nX + 2, nY + 4, 2, 3);
+        ctx.fillStyle = MENDERS_PAL.amberCore;
+        ctx.fillRect(nX + 2, nY + 2, 2, 2);
+        wallAnims.push({ kind: 'lantern', x: (nX + 2) * PX, y: (nY + 2) * PX, phaseOffset: phase });
+      } else {
+        ctx.fillStyle = MENDERS_PAL.menderDim;
+        ctx.fillRect(nX + 2, nY + 3, 2, 4);
+        ctx.fillStyle = MENDERS_PAL.menderCyan;
+        ctx.fillRect(nX + 2, nY + 2, 1, 3);
+      }
+      drawBayer2x2DitherEllipse(
+        ctx,
+        ax + aw - 4,
+        posArt,
+        10,
+        7,
+        [
+          { frac: 0.48, threshold: 10, color: MENDERS_PAL.amberDim },
+          { frac: 1.0, threshold: 5, color: MENDERS_PAL.brassDark },
+        ],
+        floorClip
+      );
+    } else if (wall === 'south' && wb - (ay + ah) >= 10) {
+      const nX = posArt - 4;
+      const nY = ay + ah + 5;
+      oRect(ctx, nX, nY, 8, 6, MENDERS_PAL.brassDark);
+      ctx.fillStyle = MENDERS_PAL.brass;
+      ctx.fillRect(nX, nY, 8, 1);
+      ctx.fillStyle = MENDERS_PAL.void;
+      ctx.fillRect(nX + 1, nY + 1, 6, 4);
+      if (kind === 'crystal') {
+        ctx.fillStyle = MENDERS_PAL.amberWarm;
+        ctx.fillRect(nX + 3, nY + 2, 2, 3);
+        ctx.fillStyle = MENDERS_PAL.amberCore;
+        ctx.fillRect(nX + 3, nY + 1, 1, 2);
+      } else {
+        ctx.fillStyle = MENDERS_PAL.ivory;
+        ctx.fillRect(nX + 3, nY + 3, 2, 2);
+        ctx.fillStyle = MENDERS_PAL.amberCore;
+        ctx.fillRect(nX + 3, nY + 1, 2, 2);
+        wallAnims.push({ kind: 'lantern', x: (nX + 3) * PX, y: (nY + 1) * PX, phaseOffset: phase });
+      }
+      drawBayer2x2DitherEllipse(
+        ctx,
+        posArt,
+        ay + ah - 3,
+        11,
+        7,
+        [
+          { frac: 0.48, threshold: 10, color: MENDERS_PAL.amberDim },
+          { frac: 1.0, threshold: 5, color: MENDERS_PAL.brassDark },
+        ],
+        floorClip
+      );
+    }
+  };
+
+  // West wall alcove south of bench, South wall alcove left-of-center, East wall alcove south of door frame
+  drawWallAlcoveAndPool('west', Math.min(ay + ah - 22, cyRoom + 26), 'candle', 0.5);
+  drawWallAlcoveAndPool('south', ax + Math.round(aw * 0.37), 'crystal', 1.3);
+  drawWallAlcoveAndPool('east', Math.max(doorClearMaxY + 12, ay + ah - 20), 'candle', 2.1);
+
   return { canvas, wallAnims };
 }
 
@@ -1053,6 +1357,7 @@ function buildMendersPropsAndDecor(
   decorProps: MendersDecorProp[];
   colliders: HubRect[];
   cradleLights: Array<{ x: number; y: number; tone: 'teal' | 'amber' }>;
+  lanternLights: Array<{ x: number; y: number }>;
   pylonLeftCenter: { x: number; y: number };
   pylonRightCenter: { x: number; y: number };
   showHealingBay: boolean;
@@ -1068,6 +1373,7 @@ function buildMendersPropsAndDecor(
   const decorProps: MendersDecorProp[] = [];
   const colliders: HubRect[] = [];
   const cradleLights: Array<{ x: number; y: number; tone: 'teal' | 'amber' }> = [];
+  const lanternLights: Array<{ x: number; y: number }> = [];
 
   // ---- A. EXISTING SOLID PROPS (positions & colliders 100% UNCHANGED) ----
   const pylonSprite = bakeBioMechanicalPylon();
@@ -1287,11 +1593,87 @@ function buildMendersPropsAndDecor(
     });
   }
 
+  // ---- D. NON-SOLID WORKBENCH ACCENTS (2 staggered stools + floor brass lantern, outside radii, clear path) ----
+  const stool0 = bakeWorkshopStool(0);
+  const stool1 = bakeWorkshopStool(1);
+  const sw = stool0.width * PX; // 14 CSS px
+  const sh = stool0.height * PX; // 14 CSS px
+  const lanternSprite = bakeFloorBrassLantern();
+  const lw = lanternSprite.width * PX; // 14 CSS px
+  const lh = lanternSprite.height * PX; // 18 CSS px
+
+  const benchAccents: ReadonlyArray<{
+    id: string;
+    kind: 'bench_stool' | 'floor_lantern';
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    sprite: HTMLCanvasElement;
+    phase: number;
+  }> = [
+    {
+      id: 'bench_stool_north',
+      kind: 'bench_stool',
+      x: snapPx(ax + 94),
+      y: snapPx(bayCheckClear ? Math.max(ay + 66, cyRoom - 80) : Math.min(cyRoom - 78, ay + 38)),
+      w: sw,
+      h: sh,
+      sprite: stool1,
+      phase: 0,
+    },
+    {
+      id: 'bench_stool_south',
+      kind: 'bench_stool',
+      x: snapPx(ax + 68),
+      y: snapPx(ay + ah - 32),
+      w: sw,
+      h: sh,
+      sprite: stool0,
+      phase: 0,
+    },
+    {
+      id: 'bench_floor_lantern',
+      kind: 'floor_lantern',
+      x: snapPx(ax + 96),
+      y: snapPx(Math.min(ay + ah - 36, Math.max(ay + ah - 76, cyRoom + 76))),
+      w: lw,
+      h: lh,
+      sprite: lanternSprite,
+      phase: 0.9,
+    },
+  ];
+
+  for (let i = 0; i < benchAccents.length; i++) {
+    const ba = benchAccents[i];
+    const centerX = ba.x + ba.w / 2;
+    const centerY = ba.y + ba.h / 2;
+    if (!isDecorSpotClear(centerX, centerY, items, 114)) continue;
+
+    if (ba.kind === 'floor_lantern') {
+      lanternLights.push({ x: centerX, y: ba.y + ba.h - 2 });
+    }
+    decorProps.push({
+      id: ba.id,
+      kind: ba.kind,
+      x: ba.x,
+      y: ba.y,
+      w: ba.w,
+      h: ba.h,
+      sortY: ba.y + ba.h,
+      sprite: ba.sprite,
+      phaseOffset: ba.phase,
+      animAx: ba.kind === 'floor_lantern' ? 3 : undefined,
+      animAy: ba.kind === 'floor_lantern' ? 4 : undefined,
+    });
+  }
+
   return {
     props,
     decorProps,
     colliders,
     cradleLights,
+    lanternLights,
     pylonLeftCenter,
     pylonRightCenter,
     showHealingBay: bayCheckClear,
@@ -1336,6 +1718,7 @@ export function ensureMendersEnvironment(
     shrineCenter,
     doorCenter,
     built.cradleLights,
+    built.lanternLights,
     built.showHealingBay
   );
 
@@ -1352,6 +1735,7 @@ export function ensureMendersEnvironment(
       y: snapPx(mendersArena.y - 12),
     },
     shrineCenter,
+    doorCenter,
     pylonLeftCenter: built.pylonLeftCenter,
     pylonRightCenter: built.pylonRightCenter,
   };
@@ -1390,41 +1774,42 @@ export function renderMendersEnvironmentBase(
     env.floorAndWalls.height * PX
   );
 
-  // 2. Two slow concentric stepped floor ring pulses around the central shrine (one every 4 seconds)
+  // 2. Single thin expanding ring (2x2-dither, 1px wide) once per 4s cycle out to first brass inlay (no ring when reducedMotion)
   const scx = Math.round(env.shrineCenter.x / PX) * PX;
   const scy = Math.round(env.shrineCenter.y / PX) * PX;
-  if (reducedMotion) {
-    // Calm static stepped shrine ring
-    ctx.fillStyle = MENDERS_PAL.menderDim;
-    const statCount = 24;
-    for (let k = 0; k < statCount; k++) {
-      const a = (k / statCount) * Math.PI * 2;
-      const rx = snapPx(scx + Math.cos(a) * 52);
-      const ry = snapPx(scy + Math.sin(a) * 34);
-      ctx.fillRect(rx, ry, PX, PX);
-    }
-  } else {
-    for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
-      // Staggered 4.0s cycle, stepped at 3 discrete ticks/sec so never smooth/jittery
-      const steppedT = Math.floor(time * 3) / 3;
-      const frac = ((steppedT + ringIdx * 2.0) % 4.0) / 4.0;
-      const radX = 24 + frac * 54;
-      const radY = 16 + frac * 34;
-      const ringCol =
-        frac < 0.35
-          ? MENDERS_PAL.menderIce
-          : frac < 0.72
-          ? MENDERS_PAL.mender
-          : MENDERS_PAL.menderDim;
-      ctx.fillStyle = ringCol;
-      const dotCount = 28;
-      for (let k = 0; k < dotCount; k++) {
-        // Sparse outer decay dots toward end of 4s expansion
-        if (frac > 0.78 && k % 2 === 1) continue;
-        const a = (k / dotCount) * Math.PI * 2;
-        const rx = snapPx(scx + Math.cos(a) * radX);
-        const ry = snapPx(scy + Math.sin(a) * radY);
-        ctx.fillRect(rx, ry, PX, PX);
+  if (!reducedMotion) {
+    const cycleFrac = (((time % 4.0) + 4.0) % 4.0) / 4.0;
+    const stepIdx = Math.floor(cycleFrac * 9); // 9 steps in 4.0s = 2.25 steps/sec (<= 3/sec)
+    const ringFrac = stepIdx / 8;
+    const rxArt = Math.round(16 + ringFrac * (42 - 16)); // reaches first brass inlay circle (42, 28 art px)
+    const ryArt = Math.round(11 + ringFrac * (28 - 11));
+    const fadeStage = ringFrac < 0.34 ? 0 : ringFrac < 0.68 ? 1 : 2;
+    const ringCol =
+      fadeStage === 0
+        ? MENDERS_PAL.menderIce
+        : fadeStage === 1
+        ? MENDERS_PAL.mender
+        : MENDERS_PAL.menderDim;
+    const bayerThresh = fadeStage === 0 ? 12 : fadeStage === 1 ? 8 : 4;
+
+    ctx.fillStyle = ringCol;
+    const scxArt = Math.round(scx / PX);
+    const scyArt = Math.round(scy / PX);
+    let lastAx = -9999;
+    let lastAy = -9999;
+    const sampleCount = 160;
+    for (let k = 0; k < sampleCount; k++) {
+      const a = (k / sampleCount) * Math.PI * 2;
+      const ax = Math.round(scxArt + Math.cos(a) * rxArt);
+      const ay = Math.round(scyArt + Math.sin(a) * ryArt);
+      if (ax === lastAx && ay === lastAy) continue;
+      lastAx = ax;
+      lastAy = ay;
+      const cellX = Math.floor(ax / 2);
+      const cellY = Math.floor(ay / 2);
+      const bVal = BAYER_4X4[((cellY % 4) + 4) % 4][((cellX % 4) + 4) % 4];
+      if (bVal <= bayerThresh) {
+        ctx.fillRect(ax * PX, ay * PX, PX, PX);
       }
     }
   }
@@ -1594,6 +1979,15 @@ export function drawMendersDecorProp(
       PX,
       PX
     );
+  } else if (
+    prop.kind === 'floor_lantern' &&
+    prop.animAx !== undefined &&
+    prop.animAy !== undefined
+  ) {
+    // Slow stepped floor lantern flame (2.2 steps/sec < 3/sec; static when reducedMotion)
+    const lStep = reducedMotion ? 0 : Math.floor((time + prop.phaseOffset) * 2.2) % 3;
+    ctx.fillStyle = lStep === 2 ? MENDERS_PAL.amberBright : MENDERS_PAL.amberCore;
+    ctx.fillRect(px + prop.animAx * PX, py + prop.animAy * PX, PX, PX * 2);
   }
 }
 
@@ -1620,10 +2014,9 @@ export function drawMendersCradle(
   const ox = Math.round(item.rect.x / PX) * PX;
   const oy = Math.round(item.rect.y / PX) * PX;
 
-  const shardCurve = [0, 1, 2, 1, 0, 1, 1, 2] as const;
-  const shardLevel = reducedMotion
-    ? 1
-    : shardCurve[Math.floor(time * 2.5) % shardCurve.length];
+  const cycleFrac = (((time % 4.0) + 4.0) % 4.0) / 4.0;
+  // Gem brightens through 3 steps (0 -> 1 -> 2) on a 4.0s cycle; static middle brightness (1) under reducedMotion
+  const shardLevel = reducedMotion ? 1 : Math.min(2, Math.floor(cycleFrac * 3));
   const lampDim = isAmberWorkLightDimmed(time, reducedMotion);
 
   const pr = (ax: number, ay: number, aw: number, ah: number, col: string) => {
@@ -1791,22 +2184,31 @@ export function drawMendersBench(
   pr(25, 5, 1, 2, MENDERS_PAL.kintsugiGold);
   pr(26, 7, 2, 1, MENDERS_PAL.kintsugiGold);
 
-  opr(2, 4, 7, 5, MENDERS_PAL.ivory);
-  opr(4, 2, 7, 5, MENDERS_PAL.ivory);
-  pr(5, 3, 4, 1, MENDERS_PAL.menderDim);
-  pr(5, 5, 1, 1, MENDERS_PAL.mender);
-  pr(7, 5, 3, 1, MENDERS_PAL.ceramicShade);
-  pr(6, 1, 3, 1, MENDERS_PAL.tarnishedBrass);
+  // Stacked maintenance checklists (left)
+  opr(2, 4, 6, 4, MENDERS_PAL.ivory);
+  opr(3, 2, 5, 4, MENDERS_PAL.ivory);
+  pr(4, 3, 3, 1, MENDERS_PAL.menderDim);
+  pr(4, 4, 1, 1, MENDERS_PAL.mender);
 
-  opr(13, 2, 6, 4, MENDERS_PAL.leather);
-  pr(14, 2, 4, 1, MENDERS_PAL.brass);
-  opr(14, 5, 6, 3, MENDERS_PAL.ivoryShade);
-  opr(19, 4, 7, 4, MENDERS_PAL.leather);
-  pr(20, 4, 2, 3, MENDERS_PAL.ivory);
-  pr(23, 4, 2, 3, MENDERS_PAL.ivory);
-  pr(20, 5, 2, 1, MENDERS_PAL.menderDim);
-  pr(23, 6, 2, 1, MENDERS_PAL.tarnishedBrass);
+  // Rolled parchment scroll with brass/teal tie (left-center)
+  opr(9, 4, 7, 3, MENDERS_PAL.ivoryShade);
+  pr(9, 4, 7, 1, MENDERS_PAL.ivory);
+  pr(9, 5, 1, 1, MENDERS_PAL.ceramicShade);
+  pr(15, 5, 1, 1, MENDERS_PAL.ceramicShade);
+  pr(12, 4, 1, 3, MENDERS_PAL.tarnishedBrass);
+  pr(12, 5, 1, 1, MENDERS_PAL.mender);
 
+  // Open Keeper ledger with wide ivory pages & ink markings (right-center)
+  opr(17, 3, 7, 5, MENDERS_PAL.leather);
+  pr(18, 3, 2, 4, MENDERS_PAL.ivory);
+  pr(21, 3, 2, 4, MENDERS_PAL.ivory);
+  pr(20, 3, 1, 4, MENDERS_PAL.ceramicShade);
+  pr(18, 4, 2, 1, MENDERS_PAL.menderDim);
+  pr(18, 6, 1, 1, MENDERS_PAL.tarnishedBrass);
+  pr(21, 4, 2, 1, MENDERS_PAL.timberDim);
+  pr(21, 5, 2, 1, MENDERS_PAL.mender);
+
+  // Warm brass bench lamp (far right)
   opr(25, -2, 3, 5, MENDERS_PAL.tarnishedBrass);
   opr(23, -3, 4, 2, MENDERS_PAL.brass);
   pr(23, -1, 2, 1, lampDim ? MENDERS_PAL.amberWarm : MENDERS_PAL.amberCore);

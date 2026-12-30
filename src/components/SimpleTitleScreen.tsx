@@ -9,6 +9,7 @@ import { TitleHubScene } from './TitleHubScene';
 interface SimpleTitleScreenProps {
   factionId: FactionId;
   classId: ClassId;
+  skinId?: string | null;
   savedRunSummary: SavedRunSummary | null;
   gamepadConnected?: boolean;
   onEnterHub: () => void;
@@ -19,6 +20,7 @@ interface SimpleTitleScreenProps {
 export function SimpleTitleScreen({
   factionId,
   classId,
+  skinId = null,
   savedRunSummary,
   gamepadConnected = false,
   onEnterHub,
@@ -33,6 +35,7 @@ export function SimpleTitleScreen({
       <TitleHubScene
         factionId={factionId}
         classId={savedRunSummary?.classId ?? classId}
+        skinId={skinId}
         anchorRef={hubAnchorRef}
         layoutKey={0}
       />

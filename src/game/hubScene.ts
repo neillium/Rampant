@@ -63,6 +63,7 @@ import {
   drawHubActivePrompt,
   drawHubInspectQuote,
   drawHubMinimap,
+  drawLockers,
   drawMendersBenchItem,
   drawMendersCradleItem,
   drawTetherPortal,
@@ -497,6 +498,7 @@ function updateHubAmbientParticles(
   } else if (
     activeId !== 'door_harvest' &&
     activeId !== 'door_chorus' &&
+    activeId !== 'lockers' &&
     pointInHubRect(state.playerX, state.playerY, zones.mess)
   ) {
     zoneKind = 'mess';
@@ -790,7 +792,8 @@ function drawHubPlayerSprite(
   ctx: CanvasRenderingContext2D,
   state: HubState,
   classId: ClassId,
-  devLegSeamDebug = false
+  devLegSeamDebug = false,
+  skinId: string | null = null
 ): void {
   const px = Math.round(state.playerX);
   const py = Math.round(state.playerY);
@@ -821,14 +824,17 @@ function drawHubPlayerSprite(
     const fwView: HeroView =
       isMoving && state.view !== 'back' ? 'side' : state.view;
     const flipX: 1 | -1 = fwView === 'back' ? 1 : state.facingDir;
-    const bundle = getFirewallFrame({
-      view: fwView,
-      moving: isMoving,
-      idlePhase: state.worldTime,
-      stridePhase: state.stridePhase,
-      shieldUp: false,
-      slamFrame: null,
-    });
+    const bundle = getFirewallFrame(
+      {
+        view: fwView,
+        moving: isMoving,
+        idlePhase: state.worldTime,
+        stridePhase: state.stridePhase,
+        shieldUp: false,
+        slamFrame: null,
+      },
+      skinId
+    );
     if (bundle.sprite) {
       const scale = FIREWALL_PIXEL_SCALE;
       const drawW = bundle.sprite.width * scale;
@@ -846,7 +852,7 @@ function drawHubPlayerSprite(
     const glView: HeroView = state.view;
     const flipX: 1 | -1 = glView === 'back' ? 1 : state.facingDir;
     const composite = isMoving
-      ? getGlitchCompositeWalkFrame('rifle', glView, state.walkDist)
+      ? getGlitchCompositeWalkFrame('rifle', glView, state.walkDist, skinId)
       : null;
 
     let debugBobArtPx = 0;
@@ -882,13 +888,16 @@ function drawHubPlayerSprite(
       const fallbackView: HeroView =
         isMoving && state.view !== 'back' ? 'side' : state.view;
       const fallbackFlipX: 1 | -1 = fallbackView === 'back' ? 1 : state.facingDir;
-      const resolved = resolveGlitchFrame({
-        view: fallbackView,
-        moving: isMoving,
-        idlePhase: state.worldTime,
-        walkDist: state.walkDist,
-        lungeFrame: null,
-      });
+      const resolved = resolveGlitchFrame(
+        {
+          view: fallbackView,
+          moving: isMoving,
+          idlePhase: state.worldTime,
+          walkDist: state.walkDist,
+          lungeFrame: null,
+        },
+        skinId
+      );
       if (resolved.bundle.sprite) {
         const drawW = resolved.bundle.sprite.width * scale;
         const drawH = resolved.bundle.sprite.height * scale;
@@ -928,7 +937,7 @@ function drawHubPlayerSprite(
     }
   } else {
     const flipX: 1 | -1 = state.view === 'back' ? 1 : state.facingDir;
-    const bundle = getHeroPoseBundle('rifle', state.view);
+    const bundle = getHeroPoseBundle('rifle', state.view, skinId);
     const hover = computeConduitHoverOffsets(
       state.worldTime,
       isMoving,
@@ -1012,7 +1021,8 @@ export function renderHubScene(
   gamepadConnected: boolean,
   topAnchorY?: number,
   devLegSeamDebug = false,
-  reducedMotion = false
+  reducedMotion = false,
+  skinId: string | null = null
 ): void {
   const activeId = state.activeInteractable?.id ?? null;
   const mendersArena = getMendersRoomArena(arena);
@@ -1113,6 +1123,9 @@ export function renderHubScene(
         case 'archive':
           drawArchiveTerminal(ctx, item, isActive, state.worldTime);
           break;
+        case 'lockers':
+          drawLockers(ctx, item, isActive, state.worldTime);
+          break;
         case 'door':
           drawDoor(ctx, item, isActive, state.worldTime);
           break;
@@ -1124,7 +1137,7 @@ export function renderHubScene(
           break;
       }
     } else if (entry.kind === 'player') {
-      drawHubPlayerSprite(ctx, state, classId, devLegSeamDebug);
+      drawHubPlayerSprite(ctx, state, classId, devLegSeamDebug, skinId);
     }
   }
 

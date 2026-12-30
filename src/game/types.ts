@@ -29,6 +29,81 @@ export type GameMode = 'boss_lair' | 'gauntlet';
 
 export type SectorModifier = 'standard' | 'storm_surge' | 'mender';
 
+export type DifficultyTier = 1 | 2 | 3;
+
+export type LairModifierId = 'early_purge' | 'overclocked_bosses' | 'greedy_crates';
+
+export const DIFFICULTY_TIER_META: Record<
+  DifficultyTier,
+  {
+    tier: DifficultyTier;
+    name: string;
+    shortLabel: string;
+    rewardMult: number;
+    bonusLabel: string;
+    summary: string;
+    unlockCondition: string;
+  }
+> = {
+  1: {
+    tier: 1,
+    name: 'Standard',
+    shortLabel: 'T1',
+    rewardMult: 1.0,
+    bonusLabel: '1.0x',
+    summary: 'Baseline Lair threat & standard anomalies',
+    unlockCondition: 'Unlocked',
+  },
+  2: {
+    tier: 2,
+    name: 'Overdrive',
+    shortLabel: 'T2',
+    rewardMult: 1.25,
+    bonusLabel: '1.25x',
+    summary: '~1.3x mobs · Room 1 & stronger anomalies',
+    unlockCondition: 'Clear Lair 3',
+  },
+  3: {
+    tier: 3,
+    name: 'Lockdown',
+    shortLabel: 'T3',
+    rewardMult: 1.5,
+    bonusLabel: '1.5x',
+    summary: '~1.55x mobs · Elite waves & heavy anomalies',
+    unlockCondition: 'Clear T2 Lair 3',
+  },
+};
+
+export const LAIR_MODIFIER_DEFS: ReadonlyArray<{
+  id: LairModifierId;
+  name: string;
+  shortLabel: string;
+  description: string;
+  bonusLabel: string;
+}> = [
+  {
+    id: 'early_purge',
+    name: 'Early Purge',
+    shortLabel: 'Early Purge',
+    description: '-25% Purge countdown clock in every Lair',
+    bonusLabel: '+10%',
+  },
+  {
+    id: 'overclocked_bosses',
+    name: 'Overclocked',
+    shortLabel: 'Overclock Boss',
+    description: 'Lair Bosses spawn with Purge Overclock active',
+    bonusLabel: '+10%',
+  },
+  {
+    id: 'greedy_crates',
+    name: 'Greedy Crates',
+    shortLabel: 'Greedy Crates',
+    description: 'More Trap Crates · Big Shard burst & 3-pick Upgrade Draft',
+    bonusLabel: '+10%',
+  },
+];
+
 export const TOTAL_ACTS = 3;
 export const ROUNDS_PER_ACT = 3;
 export const ROOMS_PER_ACT = ROUNDS_PER_ACT + 1; // 3 combat rounds + 1 boss room
@@ -420,6 +495,10 @@ export interface HudSnapshot {
   overshieldHp?: number;
   gameMode: GameMode;
   masteredClasses: ClassId[];
+  classMasteryAchievements: Partial<Record<ClassId, Record<string, number>>>;
+  masteredSkins: Partial<Record<ClassId, boolean>>;
+  selectedSkin: Partial<Record<ClassId, 'default' | 'mastery'>>;
+  characterSkinId?: string | null;
   newlyMasteredClass?: ClassId | null;
   selectedStartingPerkByClass?: Partial<Record<ClassId, string | null>>;
   pendingCorruptedAnomaly?: {
@@ -447,11 +526,17 @@ export interface HudSnapshot {
   lowGravityRoomKey?: string;
   seasonalCore: SeasonalCoreRecord;
   runSeasonalCoreXp?: number;
+  runWeaponXp?: number;
   stabilizerCharges?: number;
   stabilizerMaxCharges?: number;
   stabilizerCooldownLeft?: number;
   stabilizerOverclockLeft?: number;
   stabilizerCheatDeathUsed?: boolean;
+  highestDifficultyUnlocked: DifficultyTier;
+  selectedDifficultyTier: DifficultyTier;
+  selectedLairModifiers: LairModifierId[];
+  activeDifficultyTier: DifficultyTier;
+  activeLairModifiers: LairModifierId[];
 }
 
 export interface SavedSalvageBeaconState {
@@ -533,6 +618,8 @@ export interface SavedRunSnapshot {
   sectorLootCount?: number;
   sectorLootUpgradeBias?: number;
   gameMode?: GameMode;
+  difficultyTier?: DifficultyTier;
+  activeLairModifiers?: LairModifierId[];
   stormSpikePatches?: StormSpikePatch[];
   sectorMap?: SectorMapState | null;
   sectorRoomEnemies?: Record<number, SavedEnemyState[]>;

@@ -47,6 +47,13 @@ import {
   type HeroView,
   type HeroWeaponPose,
 } from './heroSprites';
+import {
+  finalizeWeaponMask,
+  getSkinMap,
+  getSkinnedSprite,
+  registerWeaponVariant,
+  subscribeSkinMasksReady,
+} from './characterSkins';
 
 export type GlitchPoseKey =
   | 'idle'
@@ -348,6 +355,39 @@ const state: GlitchFrameSet = {
 
 let loadingStarted = false;
 const crashedEnemyCache = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+const rawLegSheets: Partial<Record<HeroView, HTMLImageElement>> = {};
+const skinnedPoseBundleCache = new Map<string, HeroPoseBundle>();
+const skinnedUpperBundleCache = new Map<string, HeroPoseBundle>();
+const skinnedLegFramesCache = new Map<string, (HeroPoseBundle | null)[]>();
+
+subscribeSkinMasksReady(() => {
+  skinnedPoseBundleCache.clear();
+  skinnedUpperBundleCache.clear();
+});
+
+function skinGlitchBundle(
+  base: HeroPoseBundle,
+  skinId: string | null | undefined,
+  weaponKey: string | undefined,
+  sourceUrl: string
+): HeroPoseBundle {
+  if (!skinId || !base.sprite || !getSkinMap('glitch', skinId)) {
+    return base;
+  }
+  const cacheKey = `${skinId}|${weaponKey ?? ''}|${sourceUrl}`;
+  const cached = skinnedPoseBundleCache.get(cacheKey);
+  if (cached) return cached;
+
+  const skinnedSprite = getSkinnedSprite(base.sprite, 'glitch', skinId, weaponKey, sourceUrl);
+  const out: HeroPoseBundle = {
+    sprite: skinnedSprite,
+    rim: base.rim,
+    flash: base.flash,
+    dashGhost: base.dashGhost,
+  };
+  skinnedPoseBundleCache.set(cacheKey, out);
+  return out;
+}
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -645,7 +685,10 @@ function buildGlitchUpperBodyCanvas(
  * Slices a horizontal leg sprite sheet into individual crisp 28x11 square-pixel
  * frame bundles using integer nearest-neighbor row sampling (shadow rows excluded).
  */
-function bakeLegSheetFrames(img: HTMLImageElement, view: HeroView): (HeroPoseBundle | null)[] {
+function bakeLegSheetFrames(
+  img: HTMLImageElement | HTMLCanvasElement,
+  view: HeroView
+): (HeroPoseBundle | null)[] {
   const cfg = COMPOSITE_WALK_CONFIG.glitch;
   const viewCfg = cfg.views[view];
   const cellW = cfg.rawCellW;
@@ -872,6 +915,7 @@ export function loadGlitchSprites(): void {
       tasks.push(
         loadImage(ARMED_URLS[view][weapon])
           .then((img) => {
+            registerWeaponVariant('glitch', view, weapon, img);
             const full = buildBundle(img, GLITCH_FRAME_W, GLITCH_FRAME_H);
             state.armed[view][weapon] = full;
             if (full.sprite) {
@@ -894,6 +938,7 @@ export function loadGlitchSprites(): void {
     tasks.push(
       loadImage(GLITCH_LEG_SHEET_URLS[view])
         .then((img) => {
+          rawLegSheets[view] = img;
           state.legFrames[view] = bakeLegSheetFrames(img, view);
         })
         .catch(() => {
@@ -903,6 +948,9 @@ export function loadGlitchSprites(): void {
   }
 
   Promise.allSettled(tasks).then(() => {
+    for (const view of views) {
+      finalizeWeaponMask('glitch', view);
+    }
     state.ready = Boolean(state.frontIdle[0] || state.armed.front.rifle);
   });
 }
@@ -929,22 +977,40 @@ export interface GlitchResolvedFrame {
   handSocket: { x: number; y: number } | null;
 }
 
-export function getGlitchPoseFrame(pose: GlitchPoseKey, frameIndex = 0): HeroPoseBundle {
-  const fallback: HeroPoseBundle = state.frontIdle[0] ??
+export function getGlitchPoseFrame(
+  pose: GlitchPoseKey,
+  frameIndex = 0,
+  skinId: string | null = null
+): HeroPoseBundle {
+  const fallbackRaw: HeroPoseBundle = state.frontIdle[0] ??
     state.frontIdle[1] ?? {
       sprite: null,
       rim: null,
       flash: null,
       dashGhost: null,
     };
+  const fallbackUrl = state.frontIdle[0]
+    ? GLITCH_POSE_URLS.idle[0]
+    : GLITCH_POSE_URLS.idle[1];
   const group = state.poses[pose];
-  if (!group || group.length === 0) return fallback;
+  if (!group || group.length === 0) {
+    return skinGlitchBundle(fallbackRaw, skinId, undefined, fallbackUrl);
+  }
   const safeIdx = ((Math.floor(frameIndex) % group.length) + group.length) % group.length;
-  return group[safeIdx] ?? group[0] ?? fallback;
+  if (group[safeIdx]) {
+    return skinGlitchBundle(group[safeIdx]!, skinId, undefined, GLITCH_POSE_URLS[pose][safeIdx]);
+  }
+  if (group[0]) {
+    return skinGlitchBundle(group[0]!, skinId, undefined, GLITCH_POSE_URLS[pose][0]);
+  }
+  return skinGlitchBundle(fallbackRaw, skinId, undefined, fallbackUrl);
 }
 
-export function getGlitchDecoyFrame(frameIndex = 0): HeroPoseBundle {
-  return getGlitchPoseFrame('decoy', frameIndex);
+export function getGlitchDecoyFrame(
+  frameIndex = 0,
+  skinId: string | null = null
+): HeroPoseBundle {
+  return getGlitchPoseFrame('decoy', frameIndex, skinId);
 }
 
 export function getGlitchDecoyAlertCanvas(frameIndex = 0): HTMLCanvasElement | null {
@@ -956,12 +1022,15 @@ export function getGlitchDecoyAlertCanvas(frameIndex = 0): HTMLCanvasElement | n
  * Selects the exact Glitch sprite frame + anchor + right-hand weapon socket,
  * stepping idle/ability frames at 8-12 fps and driving the 6-frame run cycle by distance travelled.
  */
-export function resolveGlitchFrame(anim: GlitchAnimState): GlitchResolvedFrame {
+export function resolveGlitchFrame(
+  anim: GlitchAnimState,
+  skinId: string | null = null
+): GlitchResolvedFrame {
   if (anim.superFrame !== undefined && anim.superFrame !== null) {
     return {
       pose: 'system-crash',
       frameIdx: anim.superFrame,
-      bundle: getGlitchPoseFrame('system-crash', anim.superFrame),
+      bundle: getGlitchPoseFrame('system-crash', anim.superFrame, skinId),
       anchorX: GLITCH_SUPER_ANCHOR_X,
       handSocket: null,
     };
@@ -971,7 +1040,7 @@ export function resolveGlitchFrame(anim: GlitchAnimState): GlitchResolvedFrame {
     return {
       pose: 'echo',
       frameIdx: idx,
-      bundle: getGlitchPoseFrame('echo', idx),
+      bundle: getGlitchPoseFrame('echo', idx, skinId),
       anchorX: GLITCH_LUNGE_ANCHOR_X[idx],
       handSocket: null,
     };
@@ -981,7 +1050,7 @@ export function resolveGlitchFrame(anim: GlitchAnimState): GlitchResolvedFrame {
     return {
       pose: 'blink-strike',
       frameIdx: idx,
-      bundle: getGlitchPoseFrame('blink-strike', idx),
+      bundle: getGlitchPoseFrame('blink-strike', idx, skinId),
       anchorX: GLITCH_LUNGE_ANCHOR_X[idx],
       handSocket: null,
     };
@@ -993,7 +1062,7 @@ export function resolveGlitchFrame(anim: GlitchAnimState): GlitchResolvedFrame {
     return {
       pose: 'run',
       frameIdx: runStep,
-      bundle: getGlitchPoseFrame('run', runStep),
+      bundle: getGlitchPoseFrame('run', runStep, skinId),
       anchorX: GLITCH_SIDE_RUN_ANCHOR_X[runStep],
       handSocket: GLITCH_SIDE_RUN_HAND_SOCKET[runStep],
     };
@@ -1007,7 +1076,7 @@ export function resolveGlitchFrame(anim: GlitchAnimState): GlitchResolvedFrame {
     return {
       pose: 'back-idle',
       frameIdx: step,
-      bundle: getGlitchPoseFrame('back-idle', step),
+      bundle: getGlitchPoseFrame('back-idle', step, skinId),
       anchorX: GLITCH_VIEW_BODY_ANCHOR_X.back,
       handSocket: GLITCH_IDLE_HAND_SOCKET.back,
     };
@@ -1018,14 +1087,17 @@ export function resolveGlitchFrame(anim: GlitchAnimState): GlitchResolvedFrame {
   return {
     pose: 'idle',
     frameIdx: idleIdx,
-    bundle: getGlitchPoseFrame('idle', idleIdx),
+    bundle: getGlitchPoseFrame('idle', idleIdx, skinId),
     anchorX: GLITCH_VIEW_BODY_ANCHOR_X.front,
     handSocket: GLITCH_IDLE_HAND_SOCKET.front,
   };
 }
 
-export function getGlitchFrame(anim: GlitchAnimState): HeroPoseBundle {
-  return resolveGlitchFrame(anim).bundle;
+export function getGlitchFrame(
+  anim: GlitchAnimState,
+  skinId: string | null = null
+): HeroPoseBundle {
+  return resolveGlitchFrame(anim, skinId).bundle;
 }
 
 export interface GlitchArmedFrameInfo {
@@ -1037,14 +1109,30 @@ export interface GlitchArmedFrameInfo {
 
 export function getGlitchArmedFrame(
   weaponPose: HeroWeaponPose,
-  view: HeroView
+  view: HeroView,
+  skinId: string | null = null
 ): GlitchArmedFrameInfo {
-  const bundle =
-    state.armed[view][weaponPose] ??
-    state.armed[view].rifle ??
-    state.armed.front[weaponPose] ??
-    state.armed.front.rifle ??
-    getGlitchPoseFrame(view === 'back' ? 'back-idle' : view === 'side' ? 'run' : 'idle', 0);
+  let rawBundle: HeroPoseBundle | undefined;
+  let resolvedView: HeroView = view;
+  let resolvedWeapon: HeroWeaponPose = weaponPose;
+
+  if (state.armed[view][weaponPose]) {
+    rawBundle = state.armed[view][weaponPose];
+  } else if (state.armed[view].rifle) {
+    rawBundle = state.armed[view].rifle;
+    resolvedWeapon = 'rifle';
+  } else if (state.armed.front[weaponPose]) {
+    rawBundle = state.armed.front[weaponPose];
+    resolvedView = 'front';
+  } else if (state.armed.front.rifle) {
+    rawBundle = state.armed.front.rifle;
+    resolvedView = 'front';
+    resolvedWeapon = 'rifle';
+  }
+
+  const bundle = rawBundle
+    ? skinGlitchBundle(rawBundle, skinId, resolvedView, ARMED_URLS[resolvedView][resolvedWeapon])
+    : getGlitchPoseFrame(view === 'back' ? 'back-idle' : view === 'side' ? 'run' : 'idle', 0, skinId);
 
   return {
     bundle,
@@ -1066,6 +1154,66 @@ export interface GlitchCompositeWalkFrame {
   legFrameIdx: number;
 }
 
+function getSkinnedUpperBodyBundle(
+  weaponPose: HeroWeaponPose,
+  view: HeroView,
+  skinId: string
+): HeroPoseBundle | undefined {
+  const resolvedWeapon: HeroWeaponPose = state.armed[view][weaponPose] ? weaponPose : 'rifle';
+  const baseFull = state.armed[view][resolvedWeapon];
+  if (!baseFull?.sprite) return undefined;
+
+  const cacheKey = `${skinId}|${view}|${resolvedWeapon}`;
+  const cached = skinnedUpperBundleCache.get(cacheKey);
+  if (cached) return cached;
+
+  const skinnedFull = getSkinnedSprite(
+    baseFull.sprite,
+    'glitch',
+    skinId,
+    view,
+    ARMED_URLS[view][resolvedWeapon]
+  );
+  const cropped = buildGlitchUpperBodyCanvas(
+    skinnedFull,
+    view,
+    COMPOSITE_WALK_CONFIG.glitch.hipLineRow
+  );
+  const baseUpper = state.armedUpper[view][resolvedWeapon];
+  const out: HeroPoseBundle = baseUpper
+    ? {
+        sprite: cropped,
+        rim: baseUpper.rim,
+        flash: baseUpper.flash,
+        dashGhost: baseUpper.dashGhost,
+      }
+    : buildBundleFromCanvas(cropped, '#FF4FD8');
+  skinnedUpperBundleCache.set(cacheKey, out);
+  return out;
+}
+
+function getSkinnedLegFrames(
+  view: HeroView,
+  skinId: string
+): (HeroPoseBundle | null)[] | null {
+  const rawImg = rawLegSheets[view];
+  if (!rawImg) return null;
+  const cacheKey = `${skinId}|${view}`;
+  const cached = skinnedLegFramesCache.get(cacheKey);
+  if (cached) return cached;
+
+  const skinnedSheet = getSkinnedSprite(
+    rawImg,
+    'glitch',
+    skinId,
+    undefined,
+    GLITCH_LEG_SHEET_URLS[view]
+  );
+  const baked = bakeLegSheetFrames(skinnedSheet, view);
+  skinnedLegFramesCache.set(cacheKey, baked);
+  return baked;
+}
+
 /**
  * Returns the composited moving frame (cropped upper body + separate leg frame)
  * driven by distance travelled. Returns null until both assets finish loading so
@@ -1074,14 +1222,18 @@ export interface GlitchCompositeWalkFrame {
 export function getGlitchCompositeWalkFrame(
   weaponPose: HeroWeaponPose,
   view: HeroView,
-  walkDist: number
+  walkDist: number,
+  skinId: string | null = null
 ): GlitchCompositeWalkFrame | null {
   const cfg = COMPOSITE_WALK_CONFIG.glitch;
   const viewCfg = cfg.views[view];
-  const legList = state.legFrames[view];
-  const upper =
-    state.armedUpper[view][weaponPose] ??
-    state.armedUpper[view].rifle;
+  const useSkin = Boolean(skinId && getSkinMap('glitch', skinId));
+  const legList = useSkin && skinId
+    ? getSkinnedLegFrames(view, skinId) ?? state.legFrames[view]
+    : state.legFrames[view];
+  const upper = useSkin && skinId
+    ? getSkinnedUpperBodyBundle(weaponPose, view, skinId)
+    : state.armedUpper[view][weaponPose] ?? state.armedUpper[view].rifle;
 
   if (!upper?.sprite || !legList || legList.length === 0) return null;
 

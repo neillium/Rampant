@@ -14,6 +14,7 @@ import {
   GLITCH_POSE_URLS,
   GLITCH_VIEW_BODY_ANCHOR_X,
 } from '../game/glitchSprites';
+import { getSkinMap, getSkinnedSprite } from '../game/characterSkins';
 import { HERO_VIEW_BODY_ANCHOR_X } from '../game/heroSprites';
 import { getFactionTheme } from '../game/theme';
 import {
@@ -86,6 +87,7 @@ export const TITLE_HEROES: Partial<Record<ClassId, TitleHeroEntry>> = {
 interface TitleHubSceneProps {
   factionId: FactionId;
   classId: ClassId;
+  skinId?: string | null;
   /** Layout anchor retained for caller compatibility. */
   anchorRef: RefObject<HTMLDivElement | null>;
   /** Changes when layout height shifts so the display canvas re-measures cleanly. */
@@ -256,6 +258,7 @@ function formatTransmission(line: string, cycleT: number, stepTick: number): { t
 export function TitleHubScene({
   factionId,
   classId = 'conduit',
+  skinId = null,
   anchorRef,
   layoutKey = 0,
 }: TitleHubSceneProps) {
@@ -539,15 +542,29 @@ export function TitleHubScene({
       }
     };
 
-    const getHeroDrawInfo = (): { img: HTMLImageElement | null; key: string; anchorX: number; groundOffset: number } => {
+    const getHeroDrawInfo = (): {
+      img: HTMLImageElement | null;
+      url: string;
+      resolvedClass: ClassId;
+      activeSkin: string | null;
+      key: string;
+      anchorX: number;
+      groundOffset: number;
+    } => {
       // Compiler is suppressed -> fall back to Conduit per spec
       const resolvedClass: ClassId = classId === 'compiler' ? 'conduit' : classId;
+      const activeSkin = getSkinMap(resolvedClass, skinId) ? skinId : null;
+      const skinTag = activeSkin ?? 'default';
       if (resolvedClass === 'firewall') {
         const idx = reducedMotion ? 0 : Math.floor(elapsed * 1.4) % 2;
         const img = firewallImgsRef.current[idx] ?? firewallImgsRef.current[0] ?? null;
+        const url = FIREWALL_POSE_URLS['back-idle'][idx] ?? FIREWALL_POSE_URLS['back-idle'][0];
         return {
           img,
-          key: `fw_${idx}_${factionId}`,
+          url,
+          resolvedClass,
+          activeSkin,
+          key: `fw_${idx}_${factionId}_${skinTag}`,
           anchorX: FIREWALL_VIEW_BODY_ANCHOR_X.back,
           groundOffset: FIREWALL_GROUND_OFFSET_PX,
         };
@@ -555,16 +572,23 @@ export function TitleHubScene({
       if (resolvedClass === 'glitch') {
         const idx = reducedMotion ? 0 : Math.floor(elapsed * 1.8) % 2;
         const img = glitchImgsRef.current[idx] ?? glitchImgsRef.current[0] ?? null;
+        const url = GLITCH_POSE_URLS['back-idle'][idx] ?? GLITCH_POSE_URLS['back-idle'][0];
         return {
           img,
-          key: `gl_${idx}_${factionId}`,
+          url,
+          resolvedClass,
+          activeSkin,
+          key: `gl_${idx}_${factionId}_${skinTag}`,
           anchorX: GLITCH_VIEW_BODY_ANCHOR_X.back,
           groundOffset: GLITCH_GROUND_OFFSET_PX,
         };
       }
       return {
         img: conduitImgRef.current,
-        key: `cd_0_${factionId}`,
+        url: conduitBackRifleUrl,
+        resolvedClass,
+        activeSkin,
+        key: `cd_0_${factionId}_${skinTag}`,
         anchorX: HERO_VIEW_BODY_ANCHOR_X.back,
         groundOffset: 1,
       };
@@ -726,10 +750,14 @@ export function TitleHubScene({
             // High-fidelity 1:1 title hero sprite: draw nothing until preloaded
             const heroImg = titleHeroImgsRef.current[resolvedClass];
             if (heroImg && heroImg.complete && heroImg.naturalWidth > 0) {
-              const cacheKey = `${resolvedClass}_${factionId}_${titleEntry.flipX ? 'flip' : 'norm'}`;
+              const activeSkin = getSkinMap(resolvedClass, skinId) ? skinId : null;
+              const cacheKey = `${resolvedClass}_${factionId}_${activeSkin ?? 'default'}_${titleEntry.flipX ? 'flip' : 'norm'}`;
               let halves = titleHeroHalvesCacheRef.current.get(cacheKey);
               if (!halves) {
-                const baked = bakeTitleHeroHalves(heroImg, factionId, Boolean(titleEntry.flipX));
+                const drawSrcImg = activeSkin
+                  ? getSkinnedSprite(heroImg, resolvedClass, activeSkin, undefined, titleEntry.src)
+                  : heroImg;
+                const baked = bakeTitleHeroHalves(drawSrcImg, factionId, Boolean(titleEntry.flipX));
                 if (baked) {
                   titleHeroHalvesCacheRef.current.set(cacheKey, baked);
                   halves = baked;
@@ -758,7 +786,7 @@ export function TitleHubScene({
             }
           } else {
             // Fallback to existing baked gameplay sprite at integer scale
-            const { img, key, anchorX, groundOffset } = getHeroDrawInfo();
+            const { img, url, resolvedClass: fbClass, activeSkin, key, anchorX, groundOffset } = getHeroDrawInfo();
 
             // Ordered-dither cast shadow ellipse (3 bands, cached)
             const shadowShiftX = factionId === 'vanguard' ? 6 : -6;
@@ -769,9 +797,12 @@ export function TitleHubScene({
             }
 
             if (img && img.complete && img.naturalWidth > 0) {
+              const sourceImg = activeSkin
+                ? getSkinnedSprite(img, fbClass, activeSkin, undefined, url)
+                : img;
               let baked = rimCacheRef.current.get(key);
               if (!baked) {
-                const created = bakeRimLitHeroSprite(img, factionId, true);
+                const created = bakeRimLitHeroSprite(sourceImg, factionId, true);
                 if (created) {
                   if (rimCacheRef.current.size > 16) {
                     rimCacheRef.current.clear();
@@ -780,7 +811,7 @@ export function TitleHubScene({
                   baked = created;
                 }
               }
-              const drawSrc: CanvasImageSource = baked ?? img;
+              const drawSrc: CanvasImageSource = baked ?? sourceImg;
               const drawW = img.naturalWidth * HERO_SPRITE_SCALE;
               const drawH = img.naturalHeight * HERO_SPRITE_SCALE;
               const bobPx = reducedMotion ? 0 : Math.floor(elapsed) % 2 === 1 ? -1 : 0;
@@ -991,7 +1022,7 @@ export function TitleHubScene({
         img.removeEventListener('load', handleImgLoad);
       }
     };
-  }, [factionId, classId, anchorRef, bootReplayCount]);
+  }, [factionId, classId, skinId, anchorRef, bootReplayCount]);
 
   return (
     <>

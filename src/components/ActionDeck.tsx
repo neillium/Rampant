@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  getDefaultWeaponTier,
   getPerkTierMeta,
   getTierProgressView,
+  type PerkTier,
   rarityToPerkTier,
 } from '../game/perkLevels';
 import { getActiveSynergies, type SynergyDef } from '../game/synergies';
@@ -290,6 +292,178 @@ function SuperChargedBurst({ step, color }: { step: number; color: string }) {
   );
 }
 
+/**
+ * Crisp 6x7 pixel amber droplet badge for Firewall molten ammo on the weapon chip corner.
+ * Baked 1px #0B1020 outline, amber #F59E0B fill, #FDE68A highlight pixel.
+ */
+function MoltenDropletBadge() {
+  return (
+    <svg
+      width="8"
+      height="9"
+      viewBox="0 0 8 9"
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+      className="px-pixelated pointer-events-none block h-[9px] w-[8px]"
+      style={{ imageRendering: 'pixelated' }}
+    >
+      {/* Baked 1px #0B1020 outline */}
+      <rect x="3" y="0" width="2" height="1" fill="#0B1020" />
+      <rect x="2" y="1" width="4" height="1" fill="#0B1020" />
+      <rect x="1" y="2" width="6" height="2" fill="#0B1020" />
+      <rect x="0" y="4" width="8" height="3" fill="#0B1020" />
+      <rect x="1" y="7" width="6" height="1" fill="#0B1020" />
+      <rect x="2" y="8" width="4" height="1" fill="#0B1020" />
+      {/* Amber droplet body */}
+      <rect x="3" y="1" width="2" height="1" fill="#F59E0B" />
+      <rect x="2" y="2" width="4" height="2" fill="#F59E0B" />
+      <rect x="1" y="4" width="6" height="3" fill="#F59E0B" />
+      <rect x="2" y="7" width="4" height="1" fill="#F59E0B" />
+      {/* Highlight */}
+      <rect x="2" y="4" width="1" height="2" fill="#FDE68A" />
+      <rect x="3" y="5" width="1" height="1" fill="#FDE68A" />
+      <rect x="3" y="3" width="1" height="1" fill="#FDE68A" />
+    </svg>
+  );
+}
+
+/**
+ * 1px dithered (alternating-pixel) amber inner frame for the weapon chip interior (26x24 above the 2px XP bar).
+ * Uses currentColor so CSS steps(1) animation pulses between #F59E0B and #FDE68A at <=2 steps/sec.
+ * Static #F59E0B under prefers-reduced-motion: reduce.
+ */
+function MoltenInnerDitherFrame({
+  showBottomBar,
+  reducedMotion,
+}: {
+  showBottomBar: boolean;
+  reducedMotion: boolean;
+}) {
+  const h = showBottomBar ? 24 : 26;
+  const pixels: Array<[number, number]> = [];
+  for (let x = 0; x < 26; x += 2) {
+    pixels.push([x, 0]);
+    if (x + 1 < 26) pixels.push([x + 1, h - 1]);
+  }
+  for (let y = 2; y < h - 1; y += 2) {
+    pixels.push([0, y]);
+    if (y + 1 < h) pixels.push([25, y + 1]);
+  }
+
+  return (
+    <svg
+      width="26"
+      height={h}
+      viewBox={`0 0 26 ${h}`}
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+      className={`px-pixelated pointer-events-none absolute top-0 left-0 z-10 block w-[26px] ${
+        reducedMotion ? '' : 'animate-molten-chip-pulse'
+      }`}
+      style={{ height: `${h}px`, color: '#F59E0B', imageRendering: 'pixelated' }}
+    >
+      {pixels.map(([x, y], i) => (
+        <rect key={i} x={x} y={y} width="1" height="1" fill="currentColor" />
+      ))}
+    </svg>
+  );
+}
+
+/**
+ * Compact 26x2 pixel-grid XP bar for the bottom of the weapon chip:
+ * - solid: banked progress toward next tier
+ * - hatched 2x2 ordered dither: this run's unbanked weapon XP
+ * - small pixel chevron at right end when banked + unbanked would pass next tier
+ */
+function WeaponChipXpBar({
+  bankedPct,
+  runXp,
+  xpRequired,
+  bankedCurrentXp,
+  solidColor,
+  hatchColor,
+}: {
+  bankedPct: number;
+  runXp: number;
+  xpRequired: number;
+  bankedCurrentXp: number;
+  solidColor: string;
+  hatchColor: string;
+}) {
+  const barW = 26;
+  const wouldPass = bankedCurrentXp + runXp >= xpRequired;
+  const bankedPx = Math.max(0, Math.min(barW, Math.round((bankedPct / 100) * barW)));
+  const rawRunPx = runXp > 0 ? Math.max(1, Math.round((runXp / xpRequired) * barW)) : 0;
+  const hatchedPx = Math.max(0, Math.min(barW - bankedPx, rawRunPx));
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute right-0 bottom-0 left-0 z-20 h-[2px] w-[26px] bg-[#0B1020]"
+    >
+      <svg
+        width="26"
+        height="2"
+        viewBox="0 0 26 2"
+        shapeRendering="crispEdges"
+        className="px-pixelated block h-[2px] w-[26px]"
+        style={{ imageRendering: 'pixelated' }}
+      >
+        <defs>
+          <pattern
+            id="weapon-chip-xp-hatch"
+            width="2"
+            height="2"
+            patternUnits="userSpaceOnUse"
+          >
+            <rect x="0" y="0" width="1" height="1" fill={hatchColor} />
+            <rect x="1" y="1" width="1" height="1" fill={hatchColor} />
+          </pattern>
+        </defs>
+        <rect x="0" y="0" width="26" height="2" fill="#0B1020" />
+        {bankedPx > 0 && (
+          <rect x="0" y="0" width={bankedPx} height="2" fill={solidColor} />
+        )}
+        {hatchedPx > 0 && (
+          <rect
+            x={bankedPx}
+            y="0"
+            width={hatchedPx}
+            height="2"
+            fill="url(#weapon-chip-xp-hatch)"
+          />
+        )}
+      </svg>
+      {wouldPass && (
+        <svg
+          width="4"
+          height="5"
+          viewBox="0 0 4 5"
+          shapeRendering="crispEdges"
+          className="px-pixelated absolute -top-[2px] right-0 z-30 block h-[5px] w-[4px]"
+          style={{ imageRendering: 'pixelated' }}
+        >
+          {/* Crisp 1px #0B1020 backing */}
+          <rect x="0" y="0" width="3" height="1" fill="#0B1020" />
+          <rect x="1" y="1" width="3" height="3" fill="#0B1020" />
+          <rect x="0" y="4" width="3" height="1" fill="#0B1020" />
+          {/* Right-pointing pixel chevron '>' */}
+          <rect x="1" y="1" width="1" height="1" fill={hatchColor} />
+          <rect x="2" y="2" width="1" height="1" fill="#ECE6D4" />
+          <rect x="1" y="3" width="1" height="1" fill={hatchColor} />
+        </svg>
+      )}
+    </div>
+  );
+}
+
+const NAME_FLASH_OPACITY: Record<'hold' | 'fade1' | 'fade2' | 'fade3', number> = {
+  hold: 1,
+  fade1: 0.66,
+  fade2: 0.33,
+  fade3: 0.12,
+};
+
 export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: ActionDeckProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const reducedMotion = usePrefersReducedMotion();
@@ -395,14 +569,60 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
   const kineticStacks =
     hud.classId === 'firewall' ? Math.max(0, Math.min(kineticMax, hud.kineticStacks || 0)) : 0;
 
-  const showWeaponSlot = Boolean(hud.weapon);
+  const showWeaponChip = Boolean(hud.weapon);
   const showAbilitySlot = Boolean(onAbility && hud.classId !== 'compiler');
   const showSuperSlot = Boolean(onSuper);
 
-  const showWeaponRail = showWeaponSlot && moltenPrimed;
+  // Brief stepped weapon name flash on run start & weapon change (1.5s hold + 3 fade steps; static in reduced motion)
+  const currentWeaponId = hud.weapon?.id ?? null;
+  const currentWeaponName = hud.weapon?.name ?? '';
+  const prevWeaponIdRef = useRef<string | null>(null);
+  const [nameFlash, setNameFlash] = useState<{
+    name: string;
+    phase: 'hold' | 'fade1' | 'fade2' | 'fade3';
+  } | null>(null);
+
+  useEffect(() => {
+    if (!currentWeaponId) {
+      prevWeaponIdRef.current = null;
+      setNameFlash(null);
+      return;
+    }
+
+    if (prevWeaponIdRef.current === currentWeaponId) return;
+    prevWeaponIdRef.current = currentWeaponId;
+    setNameFlash({ name: currentWeaponName, phase: 'hold' });
+
+    if (reducedMotion) {
+      const hideId = window.setTimeout(() => setNameFlash(null), 1500);
+      return () => window.clearTimeout(hideId);
+    }
+
+    const timers = [
+      window.setTimeout(
+        () => setNameFlash({ name: currentWeaponName, phase: 'fade1' }),
+        1500
+      ),
+      window.setTimeout(
+        () => setNameFlash({ name: currentWeaponName, phase: 'fade2' }),
+        1650
+      ),
+      window.setTimeout(
+        () => setNameFlash({ name: currentWeaponName, phase: 'fade3' }),
+        1800
+      ),
+      window.setTimeout(() => setNameFlash(null), 1950),
+    ];
+
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [currentWeaponId, currentWeaponName, reducedMotion]);
+
+  const showMoltenRail = showWeaponChip && moltenPrimed;
   const showAbilityRail = showAbilitySlot && abilityMaxCharges >= 1;
   const showDashRail = hud.classId === 'firewall' && kineticMax > 0;
-  const hasAnyRail = showWeaponRail || showAbilityRail || showDashRail;
+  const hasAnyRail = showAbilityRail || showDashRail;
 
   useLayoutEffect(() => {
     if (!onHeightChange) return;
@@ -431,7 +651,7 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
       window.removeEventListener('orientationchange', measure);
       vv?.removeEventListener('resize', measure);
     };
-  }, [onHeightChange, hasAnyRail, showWeaponRail, showAbilityRail, showDashRail, showAbilitySlot]);
+  }, [onHeightChange, showWeaponChip, hasAnyRail, showMoltenRail, showAbilityRail, showDashRail, showAbilitySlot]);
 
   const weaponSynergies: SynergyDef[] = [
     ...(stormfrontSyn ? [stormfrontSyn] : []),
@@ -456,13 +676,17 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
         : `${hud.weapon.name} (${weaponMeta.label}) · Max tier`
       : hud.weapon?.name ?? '';
 
-  const weaponRimClass = moltenPrimed
-    ? 'syn-rim-slag-primed'
-    : slagSyn
-    ? 'syn-rim-slag-idle'
-    : stormfrontSyn
-    ? 'syn-rim-stormfront'
-    : '';
+  // Read-only banked vs unbanked run XP breakdown for the weapon chip's 2px progress bar
+  const savedWeaponRecord = hud.weapon ? hud.weaponProgress[hud.weapon.id] : undefined;
+  const bankedWeaponTier: PerkTier = savedWeaponRecord?.tier ?? getDefaultWeaponTier();
+  const bankedWeaponXp = savedWeaponRecord?.xp ?? 0;
+  const bankedWeaponProg = hud.weapon
+    ? getTierProgressView(bankedWeaponTier, bankedWeaponXp)
+    : null;
+  const runWeaponXp = Math.max(0, hud.runWeaponXp ?? 0);
+  const showWeaponXpBar = Boolean(
+    bankedWeaponProg && !bankedWeaponProg.isMax && bankedWeaponProg.xpRequired !== null
+  );
 
   const abilityRimClass = thermalShockSyn ? 'syn-rim-thermal-shock' : '';
 
@@ -489,8 +713,7 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
     overshieldHp > 0
       ? `HP ${Math.ceil(hud.hp)}/${hud.maxHp} (+${overshieldHp} Overshield)`
       : `HP ${Math.ceil(hud.hp)}/${hud.maxHp}`;
-  const slotCount =
-    (showWeaponSlot ? 1 : 0) + (showAbilitySlot ? 1 : 0) + (showSuperSlot ? 1 : 0) + 1;
+  const slotCount = (showAbilitySlot ? 1 : 0) + (showSuperSlot ? 1 : 0) + 1;
 
   // Color swap (no opacity dimming for cooling states)
   const abilityGlyphColor = abilityReady
@@ -534,58 +757,12 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
         ref={rootRef}
         className="safe-bottom pointer-events-none absolute bottom-0 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center pt-1"
       >
-        <div className="flex flex-col items-stretch">
-          {/* ROW 1: HP bar — exact width of the slot row, green -> amber <50% -> hard 2-frame pulse <35% (no red) */}
-          <div
-            className="hud-bar-flat pointer-events-auto relative mb-[8px] h-[12px] w-full overflow-hidden"
-            role="progressbar"
-            title={hpTitle}
-            aria-label={
-              overshieldHp > 0
-                ? `Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}, plus ${overshieldHp} overshield`
-                : `Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}`
-            }
-            aria-valuemin={0}
-            aria-valuemax={hud.maxHp}
-            aria-valuenow={Math.ceil(hud.hp)}
-            style={{
-              borderColor: overshieldHp > 0 ? '#3FE0E0' : isCriticalHp ? '#F59E0B' : '#0B1020',
-            }}
-          >
-            <div
-              className={`h-full ${isCriticalHp ? 'animate-hp-low-pulse' : ''}`}
-              style={{
-                width: `${hud.hp > 0 ? Math.max(2, Math.round(hpPct / 2) * 2) : 0}%`,
-                backgroundColor: isAmberHp ? '#F59E0B' : '#34D399',
-              }}
-            />
-            {overshieldHp > 0 && (
+        <div className={`flex flex-col items-stretch ${showWeaponChip ? 'pt-[8px]' : ''}`}>
+          {/* ROW 1: Compact 28x28 Weapon Chip at left end of HP bar + HP bar matching the 3-slot row width */}
+          <div className="relative mb-[8px] flex h-[12px] w-full items-center">
+            {showWeaponChip && hud.weapon && weaponMeta && (
               <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 left-0"
-                style={{
-                  width: `${Math.max(4, Math.round(overshieldPct / 2) * 2)}%`,
-                  backgroundColor: '#3FE0E0',
-                  borderRight: '2px solid #FFFFFF',
-                  opacity: 0.85,
-                }}
-              />
-            )}
-            {/* Crisp 2px pixel segment notches at 25%, 50%, 75% */}
-            <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/4 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
-            <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
-            <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3/4 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
-          </div>
-
-          {/* ROW 2: Equal 64x64 SQUARE slots — [ Weapon ] [ Ability ] [ Super ] [ Dash ] */}
-          <div
-            className="grid gap-[8px]"
-            style={{ gridTemplateColumns: `repeat(${slotCount}, ${SLOT_SIZE}px)` }}
-          >
-            {/* Weapon Slot (non-clickable, no cooldown, 3x = 48px integer-scaled baked-outline WeaponIcon) */}
-            {showWeaponSlot && hud.weapon && (
-              <div
-                className="group pointer-events-auto relative h-[64px] w-[64px]"
+                className="group pointer-events-auto absolute top-1/2 right-full mr-[6px] h-[28px] w-[28px] -translate-y-1/2"
                 tabIndex={weaponSynergies.length > 0 ? 0 : -1}
                 title={
                   weaponSynergies.length > 0
@@ -599,40 +776,148 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
                 }
               >
                 <SynergyTooltip synergies={weaponSynergies} />
+
+                {/* Stepped weapon name flash plate above chip (out of flow so room bounds never jump) */}
+                {nameFlash && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-full left-0 z-30 mb-[4px] whitespace-nowrap rounded-none border bg-[#090E1A] px-1.5 py-[2px] font-mono text-[10px] font-bold uppercase tracking-wider text-[#ECE6D4]"
+                    style={{
+                      borderColor: weaponMeta.color,
+                      boxShadow: '0 0 0 1px #0B1020, 1px 1px 0 #0B1020',
+                      opacity: NAME_FLASH_OPACITY[nameFlash.phase],
+                    }}
+                  >
+                    {nameFlash.name}
+                  </div>
+                )}
+
+                {/* Firewall special ammo: amber droplet badge at top-right corner */}
+                {moltenPrimed && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-[4px] -right-[4px] z-30"
+                  >
+                    <MoltenDropletBadge />
+                  </span>
+                )}
+
+                {/* 28x28 Weapon Chip frame: 1px tier border + 1px #0B1020 outer outline */}
                 <div
-                  className={`px-slot hud-slot-frame relative flex h-[64px] w-[64px] select-none items-center justify-center overflow-hidden rounded-none border-2 bg-[#090E1A] ${weaponRimClass}`}
+                  className="relative flex h-[28px] w-[28px] select-none items-center justify-center overflow-hidden rounded-none border bg-[#090E1A]"
                   style={{
-                    borderColor: weaponRimClass
-                      ? undefined
-                      : weaponMeta?.border ?? '#334155',
+                    borderColor: weaponMeta.color,
+                    boxShadow: '0 0 0 1px #0B1020',
                   }}
                 >
+                  {/* Firewall special ammo: 1px dithered amber inner frame */}
                   {moltenPrimed && (
-                    <div
-                      className="pointer-events-none absolute inset-0 bg-[#F59E0B]/20"
-                      aria-hidden="true"
+                    <MoltenInnerDitherFrame
+                      showBottomBar={showWeaponXpBar}
+                      reducedMotion={reducedMotion}
                     />
                   )}
-                  {stormfrontSyn && slagSyn && (
-                    <div
-                      className="pointer-events-none absolute inset-[2px] border border-[#38BDF8]"
-                      aria-hidden="true"
-                    />
-                  )}
+
+                  {/* 1 to 5 tier pips (2x2px each) in the top-left corner */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-[1px] left-[1px] z-20 flex items-center gap-[1px] bg-[#0B1020] p-[1px]"
+                  >
+                    {Array.from({ length: weaponMeta.rank }).map((_, idx) => (
+                      <span
+                        key={idx}
+                        className="block h-[2px] w-[2px]"
+                        style={{ backgroundColor: weaponMeta.color }}
+                      />
+                    ))}
+                  </div>
+
+                  {/* ~20px WeaponIcon in tier color */}
                   <WeaponIcon
                     weaponId={hud.weapon.id}
-                    className="px-pixelated relative z-10 h-12 w-12"
-                    color={
-                      moltenPrimed
-                        ? '#FDE68A'
-                        : stormfrontSyn
-                        ? '#E0F2FE'
-                        : weaponMeta?.color ?? '#ECE6D4'
-                    }
+                    className={`px-pixelated relative z-10 h-[20px] w-[20px] ${
+                      showWeaponXpBar ? '-translate-y-[1px]' : ''
+                    }`}
+                    color={stormfrontSyn ? '#E0F2FE' : weaponMeta.color}
                   />
+
+                  {/* 2px bottom XP progress bar (solid banked + 2x2 hatched unbanked; hidden at max tier) */}
+                  {showWeaponXpBar &&
+                    bankedWeaponProg &&
+                    bankedWeaponProg.xpRequired !== null && (
+                      <WeaponChipXpBar
+                        bankedPct={bankedWeaponProg.pct}
+                        runXp={runWeaponXp}
+                        xpRequired={bankedWeaponProg.xpRequired}
+                        bankedCurrentXp={bankedWeaponProg.currentXp}
+                        solidColor={bankedWeaponProg.tierMeta.color}
+                        hatchColor={bankedWeaponProg.nextTierMeta?.color ?? '#ECE6D4'}
+                      />
+                    )}
                 </div>
+
+                {/* Firewall special ammo: one molten pip per remaining shot beneath the chip */}
+                {showMoltenRail && (
+                  <div
+                    className="absolute top-full left-1/2 mt-[4px] flex -translate-x-1/2 items-center justify-center gap-[2px]"
+                    title={`Molten shots: ${moltenShotsLeft}`}
+                    aria-label={`Molten shots ${moltenShotsLeft}`}
+                  >
+                    {Array.from({ length: Math.min(moltenShotsLeft, 5) }).map((_, idx) => (
+                      <MoltenPipGlyph key={idx} filled />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
+
+            <div
+              className="hud-bar-flat pointer-events-auto relative h-[12px] w-full overflow-hidden"
+              role="progressbar"
+              title={hpTitle}
+              aria-label={
+                overshieldHp > 0
+                  ? `Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}, plus ${overshieldHp} overshield`
+                  : `Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}`
+              }
+              aria-valuemin={0}
+              aria-valuemax={hud.maxHp}
+              aria-valuenow={Math.ceil(hud.hp)}
+              style={{
+                borderColor: overshieldHp > 0 ? '#3FE0E0' : isCriticalHp ? '#F59E0B' : '#0B1020',
+              }}
+            >
+              <div
+                className={`h-full ${isCriticalHp ? 'animate-hp-low-pulse' : ''}`}
+                style={{
+                  width: `${hud.hp > 0 ? Math.max(2, Math.round(hpPct / 2) * 2) : 0}%`,
+                  backgroundColor: isAmberHp ? '#F59E0B' : '#34D399',
+                }}
+              />
+              {overshieldHp > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0"
+                  style={{
+                    width: `${Math.max(4, Math.round(overshieldPct / 2) * 2)}%`,
+                    backgroundColor: '#3FE0E0',
+                    borderRight: '2px solid #FFFFFF',
+                    opacity: 0.85,
+                  }}
+                />
+              )}
+              {/* Crisp 2px pixel segment notches at 25%, 50%, 75% */}
+              <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/4 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3/4 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
+            </div>
+          </div>
+
+          {/* ROW 2: Equal 64x64 SQUARE slots — [ Ability ] [ Super ] [ Dash ] */}
+          <div
+            className="grid gap-[8px]"
+            style={{ gridTemplateColumns: `repeat(${slotCount}, ${SLOT_SIZE}px)` }}
+          >
 
             {/* Ability Slot (Barricade / Decoy / Totem) */}
             {showAbilitySlot && onAbility && (
@@ -885,23 +1170,6 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
             aria-hidden={!hasAnyRail || undefined}
             style={{ gridTemplateColumns: `repeat(${slotCount}, ${SLOT_SIZE}px)` }}
           >
-            {/* Weapon Rail: Molten flame pips (only when Slag synergy active and shots > 0) */}
-            {showWeaponSlot && (
-              <div className="flex min-h-[10px] w-[64px] items-center justify-center">
-                {showWeaponRail && (
-                  <div
-                    className="flex items-center justify-center gap-[2px]"
-                    title={`Molten shots: ${moltenShotsLeft}`}
-                    aria-label={`Molten shots ${moltenShotsLeft}`}
-                  >
-                    {Array.from({ length: Math.min(moltenShotsLeft, 5) }).map((_, idx) => (
-                      <MoltenPipGlyph key={idx} filled />
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
             {/* Ability Rail: Charges (all classes) as 8x8 square pips */}
             {showAbilitySlot && (
               <div className="flex min-h-[10px] w-[64px] items-center justify-center">

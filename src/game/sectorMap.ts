@@ -808,7 +808,16 @@ function generateOrganicRoomGraph(
  * - Boss Sanctum is placed at the greatest BFS distance from Spawn (preferring a leaf).
  * - Preserves at least one dead-end side branch whenever possible for risk/reward detours.
  */
-export function buildBossLair(lairIndex: LairIndex, rng: SeededRng): SectorMapState {
+export interface BuildBossLairOptions {
+  allowRoom1Anomalies?: boolean;
+  earlyPurge?: boolean;
+}
+
+export function buildBossLair(
+  lairIndex: LairIndex,
+  rng: SeededRng,
+  options?: BuildBossLairOptions
+): SectorMapState {
   const cfg = LAIR_CONFIGS[lairIndex];
   const targetCount = cfg.targetRoomCount;
   const { cells, bossCellIdx, distFromSpawn } = generateOrganicRoomGraph(targetCount, rng);
@@ -1035,9 +1044,10 @@ export function buildBossLair(lairIndex: LairIndex, rng: SeededRng): SectorMapSt
     }
   }
 
-  // Flag up to 2 deeper explore rooms (distance >= 2 from Spawn) as hidden Anomaly rooms
+  // Flag up to 2 explore rooms as hidden Anomaly rooms (Tier 1: distance >= 2 from Spawn; Tier 2+: Room 1 allowed)
   const deepExplore = exploreRooms.filter((r) => (roomDist.get(r.id) ?? 0) >= 2);
-  const anomalyPool = deepExplore.length >= 2 ? deepExplore : exploreRooms;
+  const anomalyPool =
+    options?.allowRoom1Anomalies || deepExplore.length < 2 ? exploreRooms : deepExplore;
   const anomalyCandidates = shuffleWithRng(anomalyPool, rng);
   const anomalyCount = Math.min(2, anomalyCandidates.length);
   for (let i = 0; i < anomalyCount; i++) {
@@ -1046,6 +1056,10 @@ export function buildBossLair(lairIndex: LairIndex, rng: SeededRng): SectorMapSt
     anomalyCandidates[i].anomalyRevealed = false;
     anomalyCandidates[i].anomalyCleared = false;
   }
+
+  const purgeDuration = options?.earlyPurge
+    ? Math.max(45, Math.round(cfg.purgeDurationSec * 0.75))
+    : cfg.purgeDurationSec;
 
   return {
     sectorNumber: lairIndex,
@@ -1067,8 +1081,8 @@ export function buildBossLair(lairIndex: LairIndex, rng: SeededRng): SectorMapSt
     bossEngaged: false,
     bossDefeated: false,
     purgeActive: false,
-    purgeDuration: cfg.purgeDurationSec,
-    purgeTimeLeft: cfg.purgeDurationSec,
+    purgeDuration,
+    purgeTimeLeft: purgeDuration,
     purgeSpawnTimer: 0,
     purgeElapsedSec: 0,
     doorCooldown: 0.45,

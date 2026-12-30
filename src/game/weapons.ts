@@ -132,6 +132,121 @@ export const RARITY_POWER: Record<Rarity, number> = {
   legendary: 1.46,
 };
 
+export interface WeaponMutatorEntry {
+  name: string;
+  desc: string;
+  keyword?: 'Corrupted' | 'Fractured' | 'Slow';
+}
+
+export interface WeaponMutatorInfo extends WeaponMutatorEntry {
+  rarity: 'epic' | 'legendary';
+  purple: WeaponMutatorEntry;
+  exotic?: WeaponMutatorEntry;
+}
+
+const WEAPON_MUTATORS: Partial<
+  Record<WeaponId, { purple: WeaponMutatorEntry; exotic: WeaponMutatorEntry }>
+> = {
+  gravity: {
+    purple: {
+      name: 'Tether Pull',
+      keyword: 'Corrupted',
+      desc: 'Gravity orbs pull nearby foes inward and apply Corrupted.',
+    },
+    exotic: {
+      name: 'Collapse Detonation',
+      keyword: 'Corrupted',
+      desc: 'Orbs implode on expiry or obstacle hit, applying Corrupted & Slow.',
+    },
+  },
+  vanguard_shotgun: {
+    purple: {
+      name: 'Tight Choke',
+      keyword: 'Fractured',
+      desc: 'All 5 pellets hitting one target trigger a shockwave & Fractured.',
+    },
+    exotic: {
+      name: 'Super-Slag Shells',
+      keyword: 'Fractured',
+      desc: 'Every 3rd blast fires molten shells that apply Fractured & bonus Super.',
+    },
+  },
+  wardens_carbine: {
+    purple: {
+      name: 'Suppressing Round',
+      keyword: 'Slow',
+      desc: 'Shots piercing 2+ foes apply Slow to every target struck.',
+    },
+    exotic: {
+      name: 'Rail Partition',
+      keyword: 'Slow',
+      desc: 'Shots leave a 0.6s static line that zaps & Slows crossing foes.',
+    },
+  },
+  stillpoint: {
+    purple: {
+      name: 'Anchor Bolt',
+      desc: 'Every 4th still shot fires a heavier piercing bolt with knockback.',
+    },
+    exotic: {
+      name: 'Turret Overdrive',
+      desc: 'Standing still 0.8s+ grants +1 bounce and +25% crit damage.',
+    },
+  },
+  ricochet: {
+    purple: {
+      name: 'Kinetic Split',
+      desc: 'First bounce can split into 2 mini-bolts at a shallow angle.',
+    },
+    exotic: {
+      name: 'Pinball Core',
+      desc: 'Each bounce increases that bolt’s damage by +25%.',
+    },
+  },
+  lastlight: {
+    purple: {
+      name: 'Adrenaline Surge',
+      desc: 'Below 50% HP, hits can spark +1 HP or -0.2s ability cooldown.',
+    },
+    exotic: {
+      name: 'Brinkbreaker',
+      desc: 'Below 40% HP, every shot gains +1 pierce and a crimson tracer trail.',
+    },
+  },
+  brokers_revolver: {
+    purple: {
+      name: 'Loaded Cylinder',
+      desc: 'Every 6th shot guarantees 1.75×+ damage with a crisp gold flash.',
+    },
+    exotic: {
+      name: 'Jackpot Cascade',
+      desc: 'Shots rolling 2.0×+ burst into Shard sparks & chain lightning ×1.',
+    },
+  },
+};
+
+export function getWeaponMutatorInfo(
+  id: WeaponId,
+  rarity: Rarity
+): WeaponMutatorInfo | null {
+  if (rarity !== 'epic' && rarity !== 'legendary') return null;
+  const entry = WEAPON_MUTATORS[id];
+  if (!entry) return null;
+  if (rarity === 'epic') {
+    return {
+      rarity: 'epic',
+      ...entry.purple,
+      purple: entry.purple,
+    };
+  }
+  return {
+    rarity: 'legendary',
+    ...entry.exotic,
+    purple: entry.purple,
+    exotic: entry.exotic,
+  };
+}
+
 function instantiateWeapon(
   bp: WeaponBlueprint,
   weaponProgress?: Record<string, PerkProgressRecord>

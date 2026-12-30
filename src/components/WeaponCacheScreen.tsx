@@ -20,9 +20,10 @@ import {
   getTierProgressView,
   PerkProgressRecord,
   rarityToPerkTier,
+  tierToRarity,
 } from '../game/perkLevels';
 import { EquippedWeapon, GameMode, LootCard } from '../game/types';
-import { WEAPON_REROLL_COST } from '../game/weapons';
+import { getWeaponMutatorInfo, WEAPON_REROLL_COST } from '../game/weapons';
 import { DeployModeModal } from './DeployModeModal';
 import { InputGlyph } from './InputGlyph';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
@@ -536,6 +537,7 @@ export function WeaponCacheScreen({
                   const meta = progress.tierMeta;
                   const nextMeta = progress.nextTierMeta;
                   const bonusPct = Math.round((weapon.powerMult - 1) * 100);
+                  const mutator = getWeaponMutatorInfo(weapon.id, tierToRarity(tier));
                   const factionDef = weapon.factionId
                     ? FACTION_DEFS.find((f) => f.id === weapon.factionId)
                     : null;
@@ -607,6 +609,32 @@ export function WeaponCacheScreen({
                         <div className="font-mono text-[13.5px]" style={{ color: meta.color }}>
                           {weapon.summary}
                         </div>
+                        {mutator && (
+                          <div
+                            className="mt-1 border-l-2 bg-[var(--ui-bg)] px-2 py-0.5 font-mono text-[11.5px] leading-snug"
+                            style={{ borderColor: meta.color }}
+                          >
+                            <span className="font-bold" style={{ color: meta.color }}>
+                              {mutator.name}
+                            </span>
+                            {mutator.keyword && (
+                              <span className="text-[var(--ui-text-dim)]">
+                                {' '}
+                                · {mutator.keyword}
+                              </span>
+                            )}
+                            {mutator.rarity === 'legendary' && (
+                              <span className="text-[#c084fc]">
+                                {' '}
+                                (+{mutator.purple.name})
+                              </span>
+                            )}
+                            <span className="text-[var(--ui-text-dim)]">
+                              {' '}
+                              — {mutator.desc}
+                            </span>
+                          </div>
+                        )}
                         {progress.xpRequired !== null ? (
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11.5px] leading-none text-[var(--ui-text-dim)] tabular-nums">
                             <ProgressDots

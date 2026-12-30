@@ -35,7 +35,7 @@ import {
   renderPixelCoolantPuddles,
   renderPixelPowerSurgeZones,
 } from './hazardPixelSprites';
-import { drawPixelArc, drawPixelArcDots } from './fxSprites';
+import { drawPixelArc, drawPixelArcDots, drawPixelLine } from './fxSprites';
 
 // ==================== CONFIGURABLE CONSTANTS ====================
 export type ArenaBiomeStrategy = 'perRoom' | 'perRun';
@@ -1336,137 +1336,131 @@ export class ArenaRenderer {
   }
 
   /**
-   * Bright cyan-white electric muzzle glow & charge pips pinned to Conduit's barrel tip
-   * while Arc Rail shots are loaded after venting a Sanctuary Totem.
+   * Live crackling jagged cyan-white electric tether linking a Sanctuary Totem crystal
+   * to The Conduit's back/shoulders after venting Resonance Charge on Dash Out.
+   * Thickness and brightness scale with pips (1..3), with a subtle outer glow at 3 pips.
    */
-  public renderConduitArcRailMuzzleGlow(
+  public renderConduitArcTether(
     ctx: CanvasRenderingContext2D,
-    muzzleX: number,
-    muzzleY: number,
-    shotsLeft: number,
-    worldTime: number
+    totemX: number,
+    totemY: number,
+    playerX: number,
+    playerY: number,
+    pips: number,
+    worldTime: number,
+    remainingRatio: number
   ): void {
-    if (shotsLeft <= 0) return;
+    const startX = Math.round(totemX / 2) * 2;
+    const startY = Math.round((totemY - 12) / 2) * 2;
+    const endX = Math.round(playerX / 2) * 2;
+    const endY = Math.round((playerY - 8) / 2) * 2;
 
-    const mx = Math.round(muzzleX / 2) * 2;
-    const my = Math.round(muzzleY / 2) * 2;
-    const tick = Math.floor(worldTime * 22);
-    const alt = tick % 2 === 0;
-    const sparkOffset = alt ? 2 : 0;
+    const dx = endX - startX;
+    const dy = endY - startY;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 2) return;
+
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const effPips = Math.max(1, Math.min(3, Math.floor(pips)));
+    const tick = Math.floor(worldTime * 18);
+
+    // Build deterministic jagged polyline segments along the tether
+    const segCount = Math.max(4, Math.min(16, Math.round(dist / 24)));
+    const jitterAmp = effPips >= 3 ? 11 : effPips === 2 ? 9 : 7;
+    const pts: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
+    for (let i = 1; i < segCount; i++) {
+      const t = i / segCount;
+      const hash = Math.sin(tick * 12.9898 + i * 78.233 + effPips * 19.1) * 43758.5453;
+      const rand = hash - Math.floor(hash); // 0..1
+      const env = Math.sin(t * Math.PI); // pin cleanly at endpoints
+      const off = (rand * 2 - 1) * jitterAmp * (0.45 + 0.55 * env);
+      pts.push({
+        x: Math.round((startX + dx * t + nx * off) / 2) * 2,
+        y: Math.round((startY + dy * t + ny * off) / 2) * 2,
+      });
+    }
+    pts.push({ x: endX, y: endY });
+
+    // Brief stepped flicker in final ~18% of duration to telegraph expiration
+    const expAlpha =
+      remainingRatio < 0.18
+        ? tick % 2 === 0
+          ? 0.45
+          : 0.95
+        : 1;
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     ctx.shadowBlur = 0;
 
-    // Outer electric cyan cross-halo
-    ctx.fillStyle = '#22d3ee';
-    ctx.globalAlpha = 0.85;
-    ctx.fillRect(mx - 6, my - 2, 12, 4);
-    ctx.fillRect(mx - 2, my - 6, 4, 12);
-
-    // Mid-core sky-cyan flare
-    ctx.fillStyle = '#7dd3fc';
-    ctx.globalAlpha = 0.95;
-    ctx.fillRect(mx - 4, my - 4, 8, 8);
-
-    // White-hot electric core at barrel tip
-    ctx.fillStyle = '#ffffff';
-    ctx.globalAlpha = 1;
-    ctx.fillRect(mx - 2, my - 2, 4, 4);
-    ctx.fillRect(mx + 2, my - 1, 4, 2);
-
-    // Crackling pixel sparks flickering around muzzle
-    ctx.fillStyle = alt ? '#ffffff' : '#7dd3fc';
-    ctx.fillRect(mx - 8 + sparkOffset, my - 6, 2, 2);
-    ctx.fillRect(mx + 6 - sparkOffset, my + 4, 2, 2);
-    ctx.fillStyle = alt ? '#22d3ee' : '#ffffff';
-    ctx.fillRect(mx + 4, my - 6 + sparkOffset, 2, 2);
-
-    // Remaining Arc Rail charge pips above barrel tip (1..3)
-    const count = Math.min(3, Math.max(1, shotsLeft));
-    const startX = mx - (count * 4 - 2) / 2;
-    for (let i = 0; i < count; i++) {
-      const px = Math.round((startX + i * 4) / 2) * 2;
-      const py = my - 10;
-      ctx.fillStyle = '#0b1020';
-      ctx.fillRect(px - 1, py - 1, 4, 4);
-      ctx.fillStyle = i === 0 ? '#ffffff' : '#7dd3fc';
-      ctx.fillRect(px, py, 2, 2);
-    }
-
-    ctx.restore();
-  }
-
-  /**
-   * Bright cyan-white electric rail streak & crackling sheath rendered on in-flight Arc Rail bolts.
-   */
-  public renderConduitArcRailBoltFx(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    vx: number,
-    vy: number,
-    worldTime: number
-  ): void {
-    const spd = Math.hypot(vx, vy);
-    if (spd < 0.01) return;
-    const dx = vx / spd;
-    const dy = vy / spd;
-    const nx = -dy;
-    const ny = dx;
-    const flip = Math.floor(worldTime * 28 + x * 0.08) % 2 === 0 ? 1 : -1;
-
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    ctx.shadowBlur = 0;
-
-    // Trailing stepped cyan/white electric rail wake (34px behind bolt tip, thick white core + cyan edge)
-    const trailSteps = 16;
-    for (let s = 0; s < trailSteps; s++) {
-      const back = s * 2.2;
-      const px = Math.round((x - dx * back) / 2) * 2;
-      const py = Math.round((y - dy * back) / 2) * 2;
-      const alpha = Math.max(0.24, 1 - s / trailSteps);
-
-      ctx.fillStyle = s < 6 ? '#22d3ee' : '#0891b2';
-      ctx.globalAlpha = alpha * 0.92;
-      const edgeSz = s < 7 ? 10 : s < 12 ? 8 : 6;
-      ctx.fillRect(px - edgeSz * 0.5, py - edgeSz * 0.5, edgeSz, edgeSz);
-
-      ctx.fillStyle = s < 5 ? '#7dd3fc' : '#22d3ee';
-      ctx.globalAlpha = alpha * 0.95;
-      const outerSz = s < 7 ? 8 : 6;
-      ctx.fillRect(px - outerSz * 0.5, py - outerSz * 0.5, outerSz, outerSz);
-
-      if (s < 12) {
-        ctx.fillStyle = '#ffffff';
-        ctx.globalAlpha = alpha;
-        const coreSz = s < 6 ? 4 : 2;
-        ctx.fillRect(px - coreSz * 0.5, py - coreSz * 0.5, coreSz, coreSz);
+    // Subtle wide stepped outer cyan glow at 3 pips (no blur)
+    if (effPips >= 3) {
+      ctx.fillStyle = '#0891b2';
+      ctx.globalAlpha = 0.34 * expAlpha;
+      for (let i = 0; i < pts.length - 1; i++) {
+        drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 12);
       }
-
-      // Alternating side-arc pixel ticks along the rail wake
-      if (s % 3 === 1) {
-        const arcOff = (s % 6 === 1 ? 6 : -6) * flip;
-        const ax = Math.round((px + nx * arcOff) / 2) * 2;
-        const ay = Math.round((py + ny * arcOff) / 2) * 2;
-        ctx.fillStyle = s < 6 ? '#ffffff' : '#7dd3fc';
-        ctx.globalAlpha = alpha * 0.95;
-        ctx.fillRect(ax - 1, ay - 1, 2, 2);
+      ctx.fillStyle = '#22d3ee';
+      ctx.globalAlpha = 0.48 * expAlpha;
+      for (let i = 0; i < pts.length - 1; i++) {
+        drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 8);
       }
     }
 
-    // Crisp thick white-hot electric diamond flare with sharp cyan edge around bolt head
-    const hx = Math.round(x / 2) * 2;
-    const hy = Math.round(y / 2) * 2;
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = '#22d3ee';
-    ctx.fillRect(hx - 7, hy - 7, 14, 14);
-    ctx.fillStyle = '#7dd3fc';
-    ctx.fillRect(hx - 6, hy - 6, 12, 12);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(hx - 4, hy - 4, 8, 8);
-    ctx.fillRect(Math.round((x + dx * 6) / 2) * 2 - 2, Math.round((y + dy * 6) / 2) * 2 - 2, 4, 4);
+    // Outer cyan sheath (scales 4px -> 6px -> 6px + glow above)
+    ctx.fillStyle = effPips >= 3 ? '#38bdf8' : effPips === 2 ? '#22d3ee' : '#06b6d4';
+    ctx.globalAlpha = (effPips >= 2 ? 0.85 : 0.72) * expAlpha;
+    const sheathW = effPips >= 2 ? 6 : 4;
+    for (let i = 0; i < pts.length - 1; i++) {
+      drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, sheathW);
+    }
+
+    // Bright sky-cyan mid band on 2-3 pips
+    if (effPips >= 2) {
+      ctx.fillStyle = effPips >= 3 ? '#bae6fd' : '#7dd3fc';
+      ctx.globalAlpha = 0.95 * expAlpha;
+      for (let i = 0; i < pts.length - 1; i++) {
+        drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 4);
+      }
+    }
+
+    // White-hot electric core line
+    ctx.fillStyle = effPips >= 2 ? '#ffffff' : '#e0f2fe';
+    ctx.globalAlpha = expAlpha;
+    for (let i = 0; i < pts.length - 1; i++) {
+      drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 2);
+    }
+
+    // Small crackling side-sparks hopping along alternating vertices
+    for (let i = 1; i < pts.length - 1; i++) {
+      if ((i + tick) % 3 !== 0) continue;
+      const side = (i + tick) % 2 === 0 ? 1 : -1;
+      const spOff = (effPips >= 3 ? 8 : 6) * side;
+      const sx = Math.round((pts[i].x + nx * spOff) / 2) * 2;
+      const sy = Math.round((pts[i].y + ny * spOff) / 2) * 2;
+      ctx.fillStyle = effPips >= 3 ? '#ffffff' : '#7dd3fc';
+      ctx.globalAlpha = 0.9 * expAlpha;
+      ctx.fillRect(sx - 1, sy - 1, 2, 2);
+    }
+
+    // Crisp anchor spark nodes at Totem crystal & Conduit shoulders
+    const nodeOuter = effPips >= 3 ? 10 : 8;
+    const nodeCore = effPips >= 3 ? 4 : 2;
+    for (const [ax, ay] of [
+      [startX, startY],
+      [endX, endY],
+    ]) {
+      ctx.fillStyle = '#22d3ee';
+      ctx.globalAlpha = (effPips >= 3 ? 0.68 : 0.55) * expAlpha;
+      ctx.fillRect(ax - nodeOuter / 2, ay - nodeOuter / 2, nodeOuter, nodeOuter);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.globalAlpha = 0.9 * expAlpha;
+      ctx.fillRect(ax - 3, ay - 3, 6, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = expAlpha;
+      ctx.fillRect(ax - nodeCore / 2, ay - nodeCore / 2, nodeCore, nodeCore);
+    }
 
     ctx.restore();
   }

@@ -1519,13 +1519,13 @@ export interface TitleHeroHalves {
  * Zero blur, zero soft glow — strictly hard pixels inside the original silhouette.
  */
 export function bakeRimLitHeroSprite(
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   factionId: FactionId,
   matchCatwalkLight = false,
   flipX = false
 ): HTMLCanvasElement | null {
-  const w = img.naturalWidth;
-  const h = img.naturalHeight;
+  const w = 'naturalWidth' in img ? img.naturalWidth : img.width;
+  const h = 'naturalHeight' in img ? img.naturalHeight : img.height;
   if (w <= 0 || h <= 0) return null;
 
   const out = makeOffscreen(w, h);
@@ -1608,7 +1608,7 @@ export function bakeRimLitHeroSprite(
  * for zero-seam stepped breathing animation.
  */
 export function bakeTitleHeroHalves(
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   factionId: FactionId,
   flipX = false
 ): TitleHeroHalves | null {

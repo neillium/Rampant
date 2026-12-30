@@ -392,7 +392,8 @@ export class GlitchFxRenderer {
     viewH: number,
     worldTime: number,
     decoyMines: readonly GlitchDecoyMineFx[] = [],
-    enemyStatuses: readonly GlitchEnemyStatusVisual[] = []
+    enemyStatuses: readonly GlitchEnemyStatusVisual[] = [],
+    skinId: string | null = null
   ): void {
     const hasWork =
       this.echoPhantoms.length > 0 ||
@@ -415,7 +416,7 @@ export class GlitchFxRenderer {
     for (const ph of this.echoPhantoms) {
       const heldStep = Math.min(2, Math.floor(ph.elapsed * STEP_FPS));
       const frameIndex = Math.min(2, Math.max(ph.frameIdx, heldStep));
-      const bundle = getGlitchPoseFrame('echo', frameIndex);
+      const bundle = getGlitchPoseFrame('echo', frameIndex, skinId);
       const spr = bundle.sprite;
       if (!spr) continue;
       const lx = Math.round(ph.x / FX_SCALE);
@@ -435,8 +436,8 @@ export class GlitchFxRenderer {
       const alertWin = m.alertDuration ?? 1.0;
       const flashStep = m.fuseLeft <= alertWin ? Math.floor(m.fuseLeft * STEP_FPS) % 2 === 1 : false;
       const spr = flashStep
-        ? getGlitchDecoyAlertCanvas(idleIdx) ?? getGlitchDecoyFrame(idleIdx).sprite
-        : getGlitchDecoyFrame(idleIdx).sprite;
+        ? getGlitchDecoyAlertCanvas(idleIdx) ?? getGlitchDecoyFrame(idleIdx, skinId).sprite
+        : getGlitchDecoyFrame(idleIdx, skinId).sprite;
       if (!spr) continue;
       const lx = Math.round(m.x / FX_SCALE) - Math.floor(GLITCH_DECOY_SIZE / 2);
       const ly = Math.round(m.y / FX_SCALE) - (GLITCH_DECOY_SIZE - 2);

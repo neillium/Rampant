@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getHeroSprites, HERO_VIEW_BODY_ANCHOR_X, loadHeroSprites } from '../game/heroSprites';
+import { getSkinMap } from '../game/characterSkins';
+import type { ClassId } from '../game/classes';
+import {
+  getConduitCastFrame,
+  getHeroPoseBundle,
+  getHeroSprites,
+  HERO_VIEW_BODY_ANCHOR_X,
+  loadHeroSprites,
+} from '../game/heroSprites';
 import { sound } from '../game/sound';
 
 interface TetherReturnSequenceProps {
   kind: 'extract' | 'desync';
+  classId?: ClassId;
+  skinId?: string | null;
   shardsAmount?: number;
   unsecuredCount?: number;
   onComplete: () => void;
@@ -677,6 +687,8 @@ function drawGlitchedHero(
 
 export function TetherReturnSequence({
   kind,
+  classId = 'conduit',
+  skinId = null,
   shardsAmount = 0,
   unsecuredCount = 0,
   onComplete,
@@ -777,8 +789,16 @@ export function TetherReturnSequence({
       const floorY = Math.round(h * 0.69);
 
       const sprites = getHeroSprites();
-      const idleSprite = sprites.idle ?? sprites.poses.rifle?.sprite ?? null;
-      const castSprite = sprites.cast ?? idleSprite;
+      const activeConduitSkin =
+        classId === 'conduit' && skinId && getSkinMap('conduit', skinId) ? skinId : null;
+      const skinnedIdle = activeConduitSkin
+        ? getHeroPoseBundle('rifle', 'front', activeConduitSkin).sprite
+        : null;
+      const skinnedCast = activeConduitSkin
+        ? getConduitCastFrame('front', 0.5, 1, activeConduitSkin)?.bundle.sprite ?? null
+        : null;
+      const idleSprite = skinnedIdle ?? sprites.idle ?? sprites.poses.rifle?.sprite ?? null;
+      const castSprite = skinnedCast ?? sprites.cast ?? idleSprite;
       const cyanGhost = sprites.idleDashGhost ?? null;
       const redGhost = sprites.idleFlash ?? null;
       if (idleSprite && idleSprite !== cachedSrc) {
@@ -1140,7 +1160,7 @@ export function TetherReturnSequence({
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
     };
-  }, [durationMs, finishNow, kind, reducedMotion, seeds, shardsAmount, unsecuredCount]);
+  }, [classId, durationMs, finishNow, kind, reducedMotion, seeds, shardsAmount, skinId, unsecuredCount]);
 
   return (
     <div
