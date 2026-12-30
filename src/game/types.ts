@@ -1,7 +1,12 @@
 import type { ClassId } from './classes';
 import { FactionId, FactionRepMap, FactionRunResult, RunContract } from './factions';
 import type { OverclockBuffKind } from './loot';
-import type { PerkProgressRecord, PerkTier, PostExfilProgressItem } from './perkLevels';
+import type {
+  PerkProgressRecord,
+  PerkTier,
+  PostExfilProgressItem,
+  SeasonalCoreRecord,
+} from './perkLevels';
 import type { SectorAnomalyKind, SectorMapState } from './sectorMap';
 
 export type GamePhase =
@@ -154,7 +159,6 @@ export interface PlayerStats {
   maxKineticBonus: number;
   kineticDamageBonus: number;
   lockdownDurationBonus: number;
-  autoBarricade: boolean;
   // Compiler class-perk bonuses
   compilerDrones: number;
   compilerDroneFireRate: number;
@@ -417,6 +421,7 @@ export interface HudSnapshot {
   gameMode: GameMode;
   masteredClasses: ClassId[];
   newlyMasteredClass?: ClassId | null;
+  selectedStartingPerkByClass?: Partial<Record<ClassId, string | null>>;
   pendingCorruptedAnomaly?: {
     anomaly: {
       id: 'glass-override' | 'coolant-bleed' | 'unstable-capacitor';
@@ -440,6 +445,13 @@ export interface HudSnapshot {
   } | null;
   lowGravityVisualActive?: boolean;
   lowGravityRoomKey?: string;
+  seasonalCore: SeasonalCoreRecord;
+  runSeasonalCoreXp?: number;
+  stabilizerCharges?: number;
+  stabilizerMaxCharges?: number;
+  stabilizerCooldownLeft?: number;
+  stabilizerOverclockLeft?: number;
+  stabilizerCheatDeathUsed?: boolean;
 }
 
 export interface SavedSalvageBeaconState {
@@ -512,6 +524,10 @@ export interface SavedRunSnapshot {
   startingPerkBaseId?: string | null;
   runStartingPerkXp?: number;
   runWeaponXp?: number;
+  runSeasonalCoreXp?: number;
+  stabilizerCharges?: number;
+  stabilizerCooldownLeft?: number;
+  stabilizerCheatDeathUsed?: boolean;
   activeMidRunPerkIds?: string[];
   sectorLootSource?: 'crate' | 'terminal' | 'trap_crate' | null;
   sectorLootCount?: number;
@@ -691,7 +707,6 @@ export function createBaseStats(): PlayerStats {
     maxKineticBonus: 0,
     kineticDamageBonus: 0,
     lockdownDurationBonus: 0,
-    autoBarricade: false,
     compilerDrones: 3,
     compilerDroneFireRate: 1.0,
     compilerDroneDamageMult: 0.35,

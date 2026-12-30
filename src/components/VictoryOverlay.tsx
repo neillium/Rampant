@@ -1,10 +1,11 @@
+import { useState } from 'react';
 import { CLASS_MASTERY_DEFS } from '../game/classes';
 import { getPerkTierMeta, getTierProgressView } from '../game/perkLevels';
 import { HudSnapshot, isBossRoomNumber, ROUNDS_PER_ACT } from '../game/types';
 import { FactionResultBanner } from './FactionResultBanner';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PixelIcon } from './PixelIcon';
-import { ProgressDots } from './ProgressDots';
+import { PixelScrollList, UpgradeRow, useIsWideLayout } from './UpgradeRow';
 
 interface VictoryOverlayProps {
   hud: HudSnapshot;
@@ -13,6 +14,9 @@ interface VictoryOverlayProps {
 }
 
 export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlayProps) {
+  const isWide = useIsWideLayout();
+  const [runBuildOverflowing, setRunBuildOverflowing] = useState(false);
+
   const depthLabel =
     hud.bonusDepth > 0
       ? `Act ${hud.act} Boss + ${hud.bonusDepth} Bonus ${hud.bonusDepth === 1 ? 'Room' : 'Rooms'}`
@@ -23,322 +27,432 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
   const hasRightColumn =
     Boolean(hud.newlyMasteredClass) ||
     hud.postExfilProgress.length > 0 ||
-    hud.newlyUnlockedPerks.length > 0 ||
-    hud.perks.length > 0;
+    hud.newlyUnlockedPerks.length > 0;
+
+  const bankedSection = (
+    <div
+      className="ui-panel-inner px-4 py-3 text-left"
+      style={{ border: '1px solid var(--ui-outline)' }}
+    >
+      <div className="font-mono text-[12px] uppercase tracking-wider text-[var(--ui-text-dim)]">
+        Banked This Run
+      </div>
+      <div className="mt-1 flex items-center gap-2 font-mono text-3xl font-bold leading-none tabular-nums text-[var(--ui-text)]">
+        <PixelIcon name="gem" className="h-6 w-6 text-[var(--ui-accent)]" />
+        <span>+{hud.extractedShards}</span>
+      </div>
+      <div className="mt-1.5 font-mono text-[13px] tabular-nums text-[var(--ui-text-dim)]">
+        Total Banked:{' '}
+        <span className="font-semibold text-[var(--ui-text)]">{hud.bankedShards} Shards</span>
+      </div>
+    </div>
+  );
+
+  const factionRepSection = hud.lastFactionResult && (
+    <FactionResultBanner result={hud.lastFactionResult} className="mt-0" />
+  );
+
+  const contractSection = hud.activeContract && (
+    <div
+      className="ui-panel-inner px-3.5 py-2.5 text-left font-mono text-[12.5px]"
+      style={{
+        border: `1px solid ${hud.activeContract.completed ? 'var(--ui-ok)' : 'var(--fx-border)'}`,
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-bold uppercase tracking-wider text-[var(--ui-accent)]">
+          Contract: {hud.activeContract.title}
+        </span>
+        <span
+          className="font-bold tabular-nums"
+          style={{ color: hud.activeContract.completed ? 'var(--ui-ok)' : 'var(--ui-warn)' }}
+        >
+          {hud.activeContract.completed
+            ? 'COMPLETED (+25% Shards · +35 Rep)'
+            : 'FAILED / INCOMPLETE'}
+        </span>
+      </div>
+      <div className="mt-0.5 text-[var(--ui-text-dim)]">
+        {hud.activeContract.description}
+      </div>
+    </div>
+  );
+
+  const runBuildSection = hud.perks.length > 0 && (
+    <div
+      className={`ui-panel-inner flex flex-col p-3 text-left ${
+        isWide ? 'min-h-0 flex-1' : ''
+      }`}
+      style={{ border: '1px solid var(--ui-outline)' }}
+    >
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2 font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--ui-text-dim)]">
+        <span>Run Build</span>
+        {isWide && runBuildOverflowing && (
+          <span className="text-[11.5px] font-normal tabular-nums text-[var(--ui-text-dim)]">
+            {hud.perks.length}
+          </span>
+        )}
+      </div>
+      {isWide ? (
+        <PixelScrollList
+          ariaLabel="Run build"
+          snapWholeRows
+          onOverflowChange={setRunBuildOverflowing}
+          contentClassName="flex flex-col gap-1.5"
+        >
+          {hud.perks.map((perk) => (
+            <UpgradeRow key={perk.id} perk={perk} />
+          ))}
+        </PixelScrollList>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          {hud.perks.map((perk) => (
+            <UpgradeRow key={perk.id} perk={perk} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const masterySection = hud.newlyMasteredClass && (() => {
+    const m = CLASS_MASTERY_DEFS[hud.newlyMasteredClass];
+    return (
+      <div
+        className="ui-panel-inner px-3.5 py-2.5 text-left font-mono"
+        style={{ border: `1px solid ${m.color}` }}
+      >
+        <div
+          className="inline-flex items-center gap-1 text-[11.5px] font-bold uppercase tracking-wider"
+          style={{ color: m.color }}
+        >
+          <PixelIcon name="award" className="h-3.5 w-3.5 shrink-0" />
+          <span>Roster Mastery Unlocked · {m.name}</span>
+        </div>
+        <div className="mt-0.5 text-[13px] font-bold text-[var(--ui-text)]">
+          Account-Wide Bonus Active: {m.bonusLabel} (All Classes)
+        </div>
+      </div>
+    );
+  })();
+
+  const seasonGearXpSection = hud.postExfilProgress.length > 0 && (
+    <div className="flex shrink-0 flex-col gap-2 text-left">
+      <div className="flex items-center justify-between gap-2 font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--ui-text)]">
+        <span>Season Gear XP</span>
+        <span className="text-[11.5px] font-normal text-[var(--ui-text-dim)]">
+          Committed on Exfil
+        </span>
+      </div>
+      {hud.postExfilProgress.map((item) => {
+        const progress = getTierProgressView(item.newTier, item.newXp);
+        const prevMeta = getPerkTierMeta(item.prevTier);
+        const meta = progress.tierMeta;
+        const nextMeta = progress.nextTierMeta;
+        return (
+          <div
+            key={`${item.kind}-${item.id}`}
+            style={{ border: `1px solid ${meta.border}` }}
+            className="ui-panel-inner px-3 py-2.5"
+          >
+            <div className="flex items-start justify-between gap-2 font-mono">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className="break-words text-[13.5px] font-bold leading-[17px] text-[var(--ui-text)]"
+                    style={{
+                      display: '-webkit-box',
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: 'vertical',
+                      overflow: 'hidden',
+                      textOverflow: 'clip',
+                    }}
+                  >
+                    {item.name}
+                  </span>
+                  {item.isFactionWeapon && (
+                    <span
+                      className="inline-flex items-center bg-[var(--ui-bg)] px-1.5 py-[1px] text-[11px] font-bold uppercase tracking-wide text-[var(--ui-text-dim)]"
+                      style={{ border: '1px solid var(--ui-outline)' }}
+                    >
+                      Faction
+                    </span>
+                  )}
+                  {(item.catchUpBonusPct ?? 0) > 0 && (
+                    <span
+                      className="inline-flex items-center px-1.5 py-[1px] text-[11px] font-bold uppercase tracking-wide text-[var(--ui-info)]"
+                      style={{
+                        border: '1px solid var(--ui-info)',
+                        backgroundColor: 'var(--ui-info-bg)',
+                      }}
+                    >
+                      CATCH-UP +{item.catchUpBonusPct}%
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                  {item.leveledUp ? (
+                    <span className="inline-flex items-center font-bold">
+                      <span style={{ color: prevMeta.color }}>{prevMeta.label}</span>
+                      <span className="mx-1 text-[var(--ui-text-dim)]">→</span>
+                      <span
+                        className="inline-flex items-center gap-0.5"
+                        style={{ color: meta.color }}
+                      >
+                        {meta.label}
+                        <PixelIcon name="arrow-up" className="h-3 w-3" />
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="font-bold" style={{ color: meta.color }}>
+                      {meta.label}
+                    </span>
+                  )}
+                  <span className="text-[var(--ui-text-faint)]">·</span>
+                  <span className="tabular-nums text-[var(--ui-text-dim)]">
+                    {item.kind === 'weapon'
+                      ? 'Loadout Weapon'
+                      : item.kind === 'core'
+                      ? 'Seasonal Core'
+                      : 'Starting Perk'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="shrink-0 text-right font-mono tabular-nums">
+                <div className="whitespace-nowrap text-[13.5px] font-bold text-[var(--ui-accent)]">
+                  +{Math.round(item.xpAwarded)} XP
+                </div>
+                {item.exfilBonusXp > 0 && (
+                  <div className="whitespace-nowrap text-[11px] text-[var(--ui-text-dim)]">
+                    {Math.round(item.combatXp)}+{Math.round(item.exfilBonusXp)} Exfil
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {progress.xpRequired !== null ? (
+              <div className="mt-2">
+                <div
+                  className="ui-bar-slim w-full"
+                  role="progressbar"
+                  aria-label={`${item.name} XP to ${nextMeta?.label ?? 'next tier'}`}
+                  aria-valuenow={Math.round(progress.pct)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="ui-bar-slim-fill"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, progress.pct))}%`,
+                      backgroundColor: nextMeta?.color ?? meta.color,
+                    }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11.5px] tabular-nums text-[var(--ui-text-dim)]">
+                  <span className="whitespace-nowrap">
+                    {Math.floor(progress.currentXp)}/{progress.xpRequired} XP ({Math.round(progress.pct)}%)
+                  </span>
+                  <span className="whitespace-nowrap">
+                    {Math.ceil(progress.remainingXp)} left →{' '}
+                    <span style={{ color: nextMeta?.color }}>{nextMeta?.label}</span>
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-2">
+                <div className="ui-bar-slim w-full" aria-hidden="true">
+                  <div
+                    className="ui-bar-slim-fill"
+                    style={{ width: '100%', backgroundColor: meta.color }}
+                  />
+                </div>
+                <div
+                  className="mt-1 whitespace-nowrap font-mono text-[11.5px] font-bold"
+                  style={{ color: meta.color }}
+                >
+                  {meta.label} · Max Season Rank
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const unlockedGridCards = hud.newlyUnlockedPerks.map((perk, idx) => {
+    const meta = getPerkTierMeta(perk.rarity);
+    return (
+      <div
+        key={`${perk.id}-${idx}`}
+        className="snap-start flex items-start gap-2.5 bg-[var(--ui-panel)] px-2.5 py-2 font-mono"
+        style={{
+          minHeight: '58px',
+          borderTop: '1px solid var(--ui-outline)',
+          borderRight: '1px solid var(--ui-outline)',
+          borderBottom: '1px solid var(--ui-outline)',
+          borderLeft: '1px solid var(--ui-warn)',
+        }}
+      >
+        <div
+          className="flex h-10 w-10 shrink-0 items-center justify-center bg-[var(--ui-bg)]"
+          style={{ border: `1px solid ${meta.border}` }}
+        >
+          <PerkCategoryIcon
+            category={perk.category}
+            color={meta.color}
+            className="h-5 w-5"
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div
+            className="break-words text-[13px] font-bold leading-[16px] text-[var(--ui-text)]"
+            style={{
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+              textOverflow: 'clip',
+            }}
+          >
+            {perk.name}
+          </div>
+          <div
+            className="mt-0.5 text-[11px] font-bold uppercase tracking-wider"
+            style={{ color: meta.color }}
+          >
+            {perk.leveledFromTier
+              ? `${meta.label.toUpperCase()} · UPGRADED`
+              : meta.label.toUpperCase()}
+          </div>
+        </div>
+      </div>
+    );
+  });
+
+  const unlockedSection = hud.newlyUnlockedPerks.length > 0 && (
+    <div
+      className={`ui-panel-inner flex flex-col p-3 text-left ${
+        isWide ? 'min-h-0 flex-1' : ''
+      }`}
+      style={{ border: '1px solid var(--ui-outline)' }}
+    >
+      <div className="mb-2 flex shrink-0 items-center gap-1.5 font-mono text-[12px] font-bold uppercase tracking-wider text-[var(--ui-text)]">
+        <PixelIcon
+          name="lock-open"
+          className="h-3.5 w-3.5"
+          style={{ color: 'var(--ui-warn)' }}
+        />
+        <span>Unlocked ({hud.newlyUnlockedPerks.length})</span>
+      </div>
+      {isWide ? (
+        <PixelScrollList
+          ariaLabel="Unlocked perks"
+          snapWholeRows
+          contentClassName="grid grid-cols-1 gap-2 min-[520px]:grid-cols-2"
+        >
+          {unlockedGridCards}
+        </PixelScrollList>
+      ) : (
+        <div className="grid grid-cols-1 gap-2 min-[520px]:grid-cols-2">
+          {unlockedGridCards}
+        </div>
+      )}
+    </div>
+  );
 
   return (
-    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-4 py-4 font-mono text-[#ECE6D4] md:px-8">
+    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-3 py-3 font-mono text-[var(--ui-text)] sm:px-6">
       <div aria-hidden="true" className="ms-menu-glitch absolute inset-0 z-0" />
 
       <div
-        className={`px-panel relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-none border-2 border-neutral-700 bg-[#0b101a]/95 ${
-          hasRightColumn ? 'max-w-[520px] md:max-w-[880px] lg:max-w-[940px]' : 'max-w-[520px] md:max-w-[620px]'
-        }`}
+        className="ui-panel relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden"
+        style={{ maxWidth: 'min(1040px, 92vw)' }}
       >
-        {/* Pinned Header with Title + Run Telemetry Strip */}
-        <div className="flex shrink-0 flex-col items-center justify-between gap-3 border-b-2 border-neutral-800/80 px-5 py-4 text-center md:flex-row md:px-7 md:text-left">
-          <div>
-            <p
-              className="font-mono text-[13px] font-semibold uppercase tracking-wide md:text-[14px]"
-              style={{ color: 'var(--fx-primary)' }}
-            >
-              Tether Extracted · {depthLabel}
+        {/* Pinned Header with Title + Run Telemetry Box */}
+        <div
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6"
+          style={{ borderBottom: '1px solid var(--ui-outline)' }}
+        >
+          <div className="text-left">
+            <p className="font-mono text-[12.5px] font-semibold uppercase tracking-wide text-[var(--ui-accent)]">
+              {depthLabel}
             </p>
-            <h2 className="ms-header px-text-shadow mt-1 text-2xl tracking-wider text-[#ECE6D4] sm:text-3xl">
+            <h2 className="ms-header px-text-shadow mt-0.5 text-2xl uppercase tracking-wider text-[var(--ui-text)] sm:text-3xl">
               Extracted
             </h2>
           </div>
 
-          <div className="grid w-full max-w-[340px] grid-cols-3 divide-x divide-neutral-800 border border-neutral-800 bg-[#090d16] py-2 text-center md:w-auto md:min-w-[300px]">
-            <div className="px-3">
-              <div className="font-mono text-[12px] text-neutral-400">Kills</div>
-              <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[#ECE6D4]">
+          <div
+            className="ui-panel-inner grid min-w-[240px] grid-cols-3 py-1.5 text-center sm:min-w-[290px]"
+            style={{ border: '1px solid var(--ui-outline)' }}
+          >
+            <div className="px-3" style={{ borderRight: '1px solid var(--ui-outline)' }}>
+              <div className="font-mono text-[11.5px] text-[var(--ui-text-dim)]">Kills</div>
+              <div className="mt-0.5 font-mono text-lg font-bold leading-tight tabular-nums text-[var(--ui-text)]">
                 {hud.kills}
               </div>
             </div>
-            <div className="px-3">
-              <div className="font-mono text-[12px] text-neutral-400">Perks</div>
-              <div
-                className="mt-0.5 font-mono text-lg font-bold tabular-nums"
-                style={{ color: 'var(--fx-primary)' }}
-              >
+            <div className="px-3" style={{ borderRight: '1px solid var(--ui-outline)' }}>
+              <div className="font-mono text-[11.5px] text-[var(--ui-text-dim)]">Perks</div>
+              <div className="mt-0.5 font-mono text-lg font-bold leading-tight tabular-nums text-[var(--ui-accent)]">
                 {hud.perks.length}
               </div>
             </div>
             <div className="px-3">
-              <div className="font-mono text-[12px] text-neutral-400">Score</div>
-              <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[#ECE6D4]">
+              <div className="font-mono text-[11.5px] text-[var(--ui-text-dim)]">Score</div>
+              <div className="mt-0.5 font-mono text-lg font-bold leading-tight tabular-nums text-[var(--ui-text)]">
                 {hud.score}
               </div>
             </div>
           </div>
         </div>
 
-        {/* Scrollable Body: 2-Column Desktop Split */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7 md:py-5">
-          <div
-            className={
-              hasRightColumn
-                ? 'grid grid-cols-1 gap-5 md:grid-cols-12 md:items-start'
-                : 'space-y-3.5'
-            }
-          >
-            {/* Left Column: Payout, Faction Reputation, Contract */}
-            <div className={hasRightColumn ? 'space-y-3.5 text-left md:col-span-5' : 'space-y-3.5 text-left'}>
-              <div className="px-panel-inner rounded-none border border-neutral-800 bg-[#090d16] px-4 py-4 text-center md:text-left">
-                <div className="font-mono text-[13px] uppercase tracking-wider text-neutral-400">
-                  Banked This Run
-                </div>
-                <div className="mt-1 flex items-center justify-center gap-2 font-mono text-3xl font-bold tabular-nums text-[#ECE6D4] md:justify-start">
-                  <PixelIcon
-                    name="gem"
-                    className="h-6 w-6"
-                    style={{ color: 'var(--fx-primary)' }}
-                  />
-                  <span>+{hud.extractedShards}</span>
-                </div>
-                <div className="mt-1 font-mono text-[14px] tabular-nums text-neutral-400">
-                  Total Banked: <span className="font-semibold text-neutral-200">{hud.bankedShards} Shards</span>
-                </div>
-              </div>
-
-              {hud.lastFactionResult && (
-                <FactionResultBanner result={hud.lastFactionResult} className="mt-0" />
-              )}
-
-              {hud.activeContract && (
-                <div
-                  className="px-panel-inner rounded-none border px-3.5 py-2.5 text-left font-mono text-[13px]"
-                  style={{
-                    borderColor: hud.activeContract.completed ? '#34d399' : 'var(--fx-border)',
-                    backgroundColor: '#090d16',
-                  }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold uppercase tracking-wider" style={{ color: 'var(--fx-primary)' }}>
-                      Contract: {hud.activeContract.title}
-                    </span>
-                    <span
-                      className="font-bold tabular-nums"
-                      style={{ color: hud.activeContract.completed ? '#34d399' : '#eab308' }}
-                    >
-                      {hud.activeContract.completed ? 'COMPLETED (+25% Shards · +35 Rep)' : 'FAILED / INCOMPLETE'}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-neutral-400">
-                    {hud.activeContract.description}
-                  </div>
-                </div>
-              )}
+        {/* Body */}
+        {isWide && hasRightColumn ? (
+          <div className="grid min-h-0 flex-1 grid-cols-[44fr_56fr] items-stretch overflow-hidden">
+            {/* LEFT column: Banked, Faction Rep, Contract, Run Build (fills remaining height) */}
+            <div
+              className="flex min-h-0 flex-col gap-3 overflow-hidden p-4"
+              style={{ borderRight: '1px solid var(--ui-outline)' }}
+            >
+              {bankedSection}
+              {factionRepSection}
+              {contractSection}
+              {runBuildSection}
             </div>
 
-            {/* Right Column: Season Gear XP, Unlocked Perks, Run Build */}
-            {hasRightColumn && (
-              <div className="space-y-4 text-left md:col-span-7">
-                {hud.newlyMasteredClass && (() => {
-                  const m = CLASS_MASTERY_DEFS[hud.newlyMasteredClass];
-                  return (
-                    <div
-                      className="px-panel-inner rounded-none border-2 px-3.5 py-2.5 font-mono"
-                      style={{ borderColor: m.color, backgroundColor: '#090d16' }}
-                    >
-                      <div
-                        className="text-[11.5px] font-bold uppercase tracking-wider"
-                        style={{ color: m.color }}
-                      >
-                        ★ Roster Mastery Unlocked · {m.name}
-                      </div>
-                      <div className="mt-0.5 text-[13px] font-bold text-[#ECE6D4]">
-                        Account-Wide Bonus Active: {m.bonusLabel} (All Classes)
-                      </div>
-                    </div>
-                  );
-                })()}
-                {hud.postExfilProgress.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between font-mono text-[13px] font-bold uppercase tracking-wider text-[#ECE6D4]">
-                      <span>Season Gear XP</span>
-                      <span className="text-[12px] font-normal text-neutral-400">
-                        Committed on Exfil
-                      </span>
-                    </div>
-                    {hud.postExfilProgress.map((item) => {
-                      const progress = getTierProgressView(item.newTier, item.newXp);
-                      const prevMeta = getPerkTierMeta(item.prevTier);
-                      const meta = progress.tierMeta;
-                      const nextMeta = progress.nextTierMeta;
-                      return (
-                        <div
-                          key={`${item.kind}-${item.id}`}
-                          style={{ borderColor: meta.border, backgroundColor: '#090d16' }}
-                          className="px-panel-inner rounded-none border px-3.5 py-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[13px]">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate font-bold text-[#ECE6D4]">{item.name}</span>
-                                {item.isFactionWeapon && (
-                                  <span className="px-tag rounded-none border border-neutral-700 bg-[#070a12] px-1.5 py-0.25 text-[11px] font-bold uppercase tracking-wide text-neutral-300">
-                                    Faction
-                                  </span>
-                                )}
-                                {(item.catchUpBonusPct ?? 0) > 0 && (
-                                  <span className="px-tag rounded-none border border-cyan-400/70 bg-cyan-950/60 px-1.5 py-0.25 text-[10.5px] font-bold uppercase tracking-wide text-cyan-300">
-                                    CATCH-UP +{item.catchUpBonusPct}%
-                                  </span>
-                                )}
-                              </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px]">
-                                {item.leveledUp ? (
-                                  <span className="font-bold">
-                                    <span style={{ color: prevMeta.color }}>{prevMeta.label}</span>
-                                    <span className="mx-1 text-neutral-400">→</span>
-                                    <span style={{ color: meta.color }}>{meta.label} ↑</span>
-                                  </span>
-                                ) : (
-                                  <span className="font-bold" style={{ color: meta.color }}>
-                                    {meta.label}
-                                  </span>
-                                )}
-                                <span className="text-neutral-500">·</span>
-                                <span className="tabular-nums text-neutral-400">
-                                  {item.kind === 'weapon' ? 'Loadout Weapon' : 'Starting Perk'}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="shrink-0 text-right font-mono tabular-nums">
-                              <div className="text-[13px] font-bold" style={{ color: 'var(--fx-primary)' }}>
-                                +{Math.round(item.xpAwarded)} XP
-                              </div>
-                              <div className="text-[11.5px] text-neutral-400">
-                                {Math.round(item.combatXp)}+{Math.round(item.exfilBonusXp)} Exfil
-                              </div>
-                            </div>
-                          </div>
-                          {progress.xpRequired !== null ? (
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-800/80 pt-1.5 font-mono text-[12px] tabular-nums text-neutral-300">
-                              <div className="flex items-center gap-2">
-                                <ProgressDots
-                                  pct={progress.pct}
-                                  color={nextMeta?.color ?? meta.color}
-                                  size="sm"
-                                  label={`${item.name} XP to ${nextMeta?.label ?? 'next tier'}`}
-                                />
-                                <span>
-                                  {Math.floor(progress.currentXp)}/{progress.xpRequired} XP ({Math.round(progress.pct)}%)
-                                </span>
-                              </div>
-                              <span className="text-neutral-400">
-                                {Math.ceil(progress.remainingXp)} left →{' '}
-                                <span style={{ color: nextMeta?.color }}>{nextMeta?.label}</span>
-                              </span>
-                            </div>
-                          ) : (
-                            <div
-                              className="mt-2 border-t border-neutral-800/80 pt-1.5 font-mono text-[12px] font-bold"
-                              style={{ color: meta.color }}
-                            >
-                              {meta.label} · Max Season Rank
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {hud.newlyUnlockedPerks.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wider text-[#ECE6D4]">
-                      <PixelIcon name="lock-open" className="h-3.5 w-3.5" style={{ color: 'var(--fx-primary)' }} />
-                      <span>Unlocked ({hud.newlyUnlockedPerks.length})</span>
-                    </div>
-                    <div
-                      className={`grid grid-cols-1 gap-2 ${
-                        hud.newlyUnlockedPerks.length > 1 ? 'lg:grid-cols-2' : ''
-                      }`}
-                    >
-                      {hud.newlyUnlockedPerks.map((perk, idx) => {
-                        const meta = getPerkTierMeta(perk.rarity);
-                        return (
-                          <div
-                            key={`${perk.id}-${idx}`}
-                            style={{
-                              borderColor: meta.border,
-                              backgroundColor: meta.bg,
-                              animationDelay: `${idx * 140}ms`,
-                            }}
-                            className="animate-unlock-reveal px-panel-inner flex items-center gap-3 rounded-none border-2 px-3 py-2"
-                          >
-                            <div
-                              className="px-slot flex h-9 w-9 shrink-0 items-center justify-center rounded-none bg-[#070a12]"
-                              style={{ border: `1px solid ${meta.border}` }}
-                            >
-                              <PerkCategoryIcon
-                                category={perk.category}
-                                color={meta.color}
-                                className="h-4.5 w-4.5"
-                              />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 font-mono text-[11.5px] font-bold tracking-wider">
-                                <span style={{ color: meta.color }}>{meta.label.toUpperCase()}</span>
-                                <span className="text-[#ECE6D4]">
-                                  {perk.leveledFromTier ? '· UPGRADED' : '· UNLOCKED'}
-                                </span>
-                              </div>
-                              <div className="truncate font-mono text-[13px] font-bold text-[#ECE6D4]">
-                                {perk.name}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {hud.perks.length > 0 && (
-                  <div className="px-panel-inner rounded-none border border-neutral-800 bg-[#090d16] px-3.5 py-3">
-                    <div className="mb-2 flex items-center justify-between font-mono text-[13px] font-bold uppercase tracking-wider text-neutral-300">
-                      <span>Run Build</span>
-                      <span className="tabular-nums text-neutral-400">{hud.perks.length} Perks</span>
-                    </div>
-                    <div
-                      className={`max-h-36 overflow-y-auto pr-1 md:max-h-[220px] ${
-                        hud.perks.length > 3
-                          ? 'grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2'
-                          : 'space-y-1.5'
-                      }`}
-                    >
-                      {hud.perks.map((perk) => (
-                        <div
-                          key={perk.id}
-                          className="flex items-center justify-between gap-2 border-b border-neutral-800/60 pb-1 font-mono text-[13.5px] last:border-b-0 sm:border-b-0 sm:pb-0"
-                        >
-                          <span className="truncate text-neutral-200">{perk.name}</span>
-                          <span
-                            className="shrink-0 tabular-nums"
-                            style={{ color: getPerkTierMeta(perk.rarity).color }}
-                          >
-                            {perk.summary}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+            {/* RIGHT column: Mastery, Season Gear XP, Unlocked (fills remaining height) */}
+            <div className="flex min-h-0 flex-col gap-3 overflow-hidden p-4">
+              {masterySection}
+              {seasonGearXpSection}
+              {unlockedSection}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="ui-pixel-scroll min-h-0 flex-1 overflow-y-auto p-4">
+            <div className="flex flex-col gap-3">
+              {bankedSection}
+              {factionRepSection}
+              {contractSection}
+              {masterySection}
+              {seasonGearXpSection}
+              {unlockedSection}
+              {runBuildSection}
+            </div>
+          </div>
+        )}
 
         {/* Pinned Footer Actions */}
-        <div className="grid shrink-0 grid-cols-1 gap-3 border-t-2 border-neutral-800/80 bg-[#0b101a] px-5 py-4 sm:grid-cols-2 md:px-7">
+        <div
+          className="grid shrink-0 grid-cols-1 gap-3 bg-[var(--ui-panel)] px-4 py-3 sm:grid-cols-2 sm:px-6"
+          style={{ borderTop: '1px solid var(--ui-outline)' }}
+        >
           <button
             type="button"
             onClick={onReturnToHub}
-            className="ms-header ms-btn-hub-primary inline-flex h-12 w-full items-center justify-center gap-2 rounded-none px-6 text-[13.5px] font-bold uppercase tracking-wide whitespace-nowrap text-[#06090f] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+            aria-label="Return to hub"
+            className="ms-header ui-btn inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap px-6 text-[13.5px] font-bold uppercase tracking-wide"
           >
             <PixelIcon name="arrow-left" className="h-4.5 w-4.5 shrink-0" />
             Return to Hub
@@ -346,9 +460,10 @@ export function VictoryOverlay({ hud, onReturnToHub, onRestart }: VictoryOverlay
           <button
             type="button"
             onClick={onRestart}
-            className="ms-header px-btn inline-flex h-12 w-full items-center justify-center gap-2 rounded-none border-2 border-neutral-600 bg-[#090d16] px-6 text-[13.5px] font-bold uppercase tracking-wide whitespace-nowrap text-[#ECE6D4] transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+            aria-label="Play again"
+            className="ms-header ui-btn-secondary inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap px-6 text-[13.5px] font-bold uppercase tracking-wide"
           >
-            <PixelIcon name="rotate-ccw" className="h-4 w-4 shrink-0 text-neutral-300" />
+            <PixelIcon name="rotate-ccw" className="h-4 w-4 shrink-0 text-[var(--ui-text-dim)]" />
             Play Again
           </button>
         </div>

@@ -2262,6 +2262,7 @@ function bakeDecalsAndCables(
   const portal = items.find((i) => i.id === 'tether_portal');
   const collections = items.find((i) => i.id === 'collections');
   const upgrades = items.find((i) => i.id === 'upgrades');
+  const archive = items.find((i) => i.id === 'archive');
   const westDoor = items.find((i) => i.id === 'door_menders');
   const eastDoor = items.find((i) => i.id === 'door_chorus');
   const southDoor = items.find((i) => i.id === 'door_harvest');
@@ -2319,6 +2320,10 @@ function bakeDecalsAndCables(
   if (upgrades) {
     const ul = toLocal(upgrades.cx, upgrades.cy);
     drawInteractablePad(ul.x - 16, ul.y - 11, 32, 24, C.gunTrim, C.menderCyan);
+  }
+  if (archive) {
+    const al = toLocal(archive.cx, archive.cy);
+    drawInteractablePad(al.x - 16, al.y - 12, 32, 28, C.gunTrim, C.menderCyan);
   }
 
   // 3. Faction door floor moods + clear threshold pads (NO gradients — flat Bayer pixel dither)
@@ -2934,6 +2939,77 @@ export function ensureHubEnvironment(
     wallAnims,
   };
   return cachedEnv;
+}
+
+export interface HubAmbientZones {
+  medBay: HubRect | null;
+  bunks: HubRect | null;
+  mess: HubRect | null;
+  workbench: HubRect | null;
+}
+
+/**
+ * World-space rectangles covering the four visible Hub corners (Med-Bay, Bunks, Mess, Workbench).
+ * Returns null entries on tiny viewports where corner scenery is omitted.
+ */
+export function getHubAmbientZones(arena: ArenaRect): HubAmbientZones {
+  if (arena.w < 460 || arena.h < 320) {
+    return { medBay: null, bunks: null, mess: null, workbench: null };
+  }
+  const ax = Math.round(arena.x);
+  const ay = Math.round(arena.y);
+  const awPx = Math.round(arena.w);
+  const ahPx = Math.round(arena.h);
+  const aw = Math.max(32, Math.round(arena.w / PX));
+  const ah = Math.max(32, Math.round(arena.h / PX));
+
+  let medBay: HubRect | null = null;
+  if (aw >= 260 && ah >= 180) {
+    const medW = Math.min(72, Math.round(aw * 0.18));
+    const medH = Math.min(48, Math.round(ah * 0.2));
+    medBay = {
+      x: ax + 8 * PX,
+      y: ay + 8 * PX,
+      w: Math.max(medW * PX, awPx >= 700 ? 196 : 0),
+      h: medH * PX + 10,
+    };
+  }
+
+  // SW Bunks: beds, lockers, curtain, boot rack, and warm lamp (stops short of Archive terminal)
+  const bunks: HubRect = {
+    x: ax + 12,
+    y: ay + ahPx - 134,
+    w: 150,
+    h: 122,
+  };
+
+  // SE Mess: food station, water purifier, and mess tables
+  const messW = awPx >= 720 ? 198 : 136;
+  const mess: HubRect = {
+    x: ax + awPx - 12 - messW,
+    y: ay + ahPx - 132,
+    w: messW,
+    h: 120,
+  };
+
+  // NE Workbench: workbench, drone shell, and crates
+  const workbenchW = awPx >= 700 ? 164 : 120;
+  const workbench: HubRect = {
+    x: ax + awPx - 12 - workbenchW,
+    y: ay + 12,
+    w: workbenchW,
+    h: 96,
+  };
+
+  return { medBay, bunks, mess, workbench };
+}
+
+/**
+ * World-space rectangle covering the visible NW Med-Bay floor strip (and second cot on wide rooms).
+ * Returns null on tiny viewports where Med-Bay scenery is omitted.
+ */
+export function getHubMedBayZone(arena: ArenaRect): HubRect | null {
+  return getHubAmbientZones(arena).medBay;
 }
 
 // ==================== RENDERING (ZERO PER-FRAME ALLOC) ====================

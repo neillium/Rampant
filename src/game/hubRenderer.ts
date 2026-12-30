@@ -1,10 +1,12 @@
 import type { ArenaRect } from './engineTypesFallback';
-import type { HubInteractableInstance } from './hubObjects';
+import type { HubInteractableInstance, HubRoomId } from './hubObjects';
 import {
   isDoorRectDebugOverlayEnabled,
   renderDoorRectDebugOverlay,
   renderPixelHubDoor,
 } from './doorSprites';
+import { drawMendersBench, drawMendersCradle } from './mendersRoom';
+import { getCorruptedTerminalSprite } from './setPieceSprites';
 
 const OUTLINE_DARK = '#0B1020';
 const PANEL_BG = '#060a12';
@@ -627,6 +629,59 @@ export function drawUpgradesTerminal(
   ctx.restore();
 }
 
+/**
+ * Renders the Hub's neutral Archive terminal by reusing the exact 22x24 corrupted terminal
+ * kiosk sprite with calm cyan scanlines matching the Orphaned Stabilizer core.
+ */
+export function drawArchiveTerminal(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number
+): void {
+  const { x, y, w, h } = item.rect;
+  const sprite = getCorruptedTerminalSprite();
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  if (sprite) {
+    const sx = snap(x);
+    const sy = snap(y);
+    ctx.drawImage(sprite, sx, sy, w, h);
+
+    // Calm neutral cyan CRT scanlines & header bar inside screen bay (7..14 x 5..10 in art coords)
+    const scanStep = Math.floor(time * 3) % 4;
+    const scanY1 = 5 + ((scanStep * 2) % 5);
+    const blink = Math.floor(time * 2) % 2 === 0;
+
+    // Header strip & side status pip
+    ctx.fillStyle = PORTAL_PAL.menderDim;
+    ctx.fillRect(sx + 7 * P, sy + 5 * P, 8 * P, P);
+    ctx.fillStyle = item.color;
+    ctx.fillRect(sx + 7 * P, sy + scanY1 * P, 8 * P, P);
+    ctx.fillStyle = PORTAL_PAL.menderIce;
+    ctx.fillRect(sx + 8 * P, sy + 6 * P, blink ? 5 * P : 3 * P, P);
+    ctx.fillStyle = item.accentColor;
+    ctx.fillRect(sx + 14 * P, sy + 6 * P, P, P);
+
+    // Crisp keyboard console LED pips
+    ctx.fillStyle = item.color;
+    ctx.fillRect(sx + 7 * P, sy + 14 * P, 2 * P, P);
+    ctx.fillStyle = blink ? PORTAL_PAL.menderIce : PORTAL_PAL.menderDim;
+    ctx.fillRect(sx + 11 * P, sy + 14 * P, P, P);
+  } else {
+    drawUpgradesTerminal(ctx, item, isActive, time);
+    ctx.restore();
+    return;
+  }
+
+  if (isActive) {
+    drawActiveOutline(ctx, x - 3, y - 3, w + 6, h + 6, item.color, PORTAL_PAL.menderIce);
+  }
+  ctx.restore();
+}
+
 function getDoorPalette(item: HubInteractableInstance): {
   rim: string;
   alt: string;
@@ -690,14 +745,20 @@ export function drawDoor(
 
   // Always-visible faction name pixel plate next to each doorway (pixel UI font, 1px #0B1020 outline, zero red)
   ctx.font = 'bold 11px "Silkscreen", "DotGothic16", monospace';
+  const isMendersExit = item.id === 'door_menders_exit';
   const tw = Math.ceil(ctx.measureText(item.label).width);
   const padX = 8;
+  const arrowZoneW = isMendersExit ? 12 : 0;
   const bh = 20;
-  const bw = Math.ceil((tw + padX * 2) / P) * P;
+  const bw = Math.ceil((tw + padX * 2 + arrowZoneW) / P) * P;
   let lx = cx - Math.round(bw / 2);
   let ly = y - bh - 10;
 
-  if (dir === 'west') {
+  if (isMendersExit) {
+    // Wall plate positioned cleanly on the East wall just above the door frame (zero doorway overlap)
+    lx = snap(x + w - bw + 2);
+    ly = snap(y - bh - 12);
+  } else if (dir === 'west') {
     lx = x + w + 8;
     ly = cy - Math.round(bh / 2);
   } else if (dir === 'east') {
@@ -710,16 +771,30 @@ export function drawDoor(
 
   lx = snap(lx);
   ly = snap(ly);
+  const outlinePx = isMendersExit ? 1 : P;
   ctx.fillStyle = OUTLINE_DARK;
-  ctx.fillRect(lx - P, ly - P, bw + P * 2, bh + P * 2);
-  ctx.fillStyle = isActive ? pal.rim : pal.shade;
+  ctx.fillRect(lx - outlinePx, ly - outlinePx, bw + outlinePx * 2, bh + outlinePx * 2);
+  ctx.fillStyle = isMendersExit
+    ? isActive
+      ? PORTAL_PAL.brassLight
+      : PORTAL_PAL.brassDark
+    : isActive
+    ? pal.rim
+    : pal.shade;
   ctx.fillRect(lx, ly, bw, bh);
-  ctx.fillStyle = isActive ? pal.rim : item.color;
-  ctx.fillRect(lx, ly, bw, P);
+  ctx.fillStyle = isMendersExit
+    ? isActive
+      ? PORTAL_PAL.brassLight
+      : PORTAL_PAL.brass
+    : isActive
+    ? pal.rim
+    : item.color;
+  ctx.fillRect(lx, ly, bw, isMendersExit ? 1 : P);
   ctx.fillStyle = PANEL_BG;
-  ctx.fillRect(lx + P, ly + P, bw - P * 2, bh - P * 2);
+  const innerInset = isMendersExit ? 1 : P;
+  ctx.fillRect(lx + innerInset, ly + innerInset, bw - innerInset * 2, bh - innerInset * 2);
   // Corner plate rivets
-  ctx.fillStyle = pal.rim;
+  ctx.fillStyle = isMendersExit ? PORTAL_PAL.brass : pal.rim;
   ctx.fillRect(lx + P, ly + P, P, P);
   ctx.fillRect(lx + bw - P * 2, ly + P, P, P);
   ctx.fillRect(lx + P, ly + bh - P * 2, P, P);
@@ -728,7 +803,22 @@ export function drawDoor(
   ctx.fillStyle = IVORY;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(item.label, lx + Math.round(bw / 2), ly + Math.round(bh / 2) + 1);
+  ctx.fillText(
+    item.label,
+    lx + Math.round((bw - arrowZoneW) / 2) + (isMendersExit ? 2 : 0),
+    ly + Math.round(bh / 2) + 1
+  );
+
+  if (isMendersExit) {
+    // Small pixel brass arrow pointing down-right into the doorway frame
+    const ax = snap(lx + bw - 13);
+    const ay = snap(ly + 6);
+    ctx.fillStyle = PORTAL_PAL.brass;
+    ctx.fillRect(ax + 2, ay, 2, 5); // vertical shaft
+    ctx.fillRect(ax, ay + 4, 6, 2); // chevron shoulders
+    ctx.fillStyle = PORTAL_PAL.brassLight;
+    ctx.fillRect(ax + 2, ay + 6, 2, 2); // pointed tip
+  }
 
   if (import.meta.env.DEV && isDoorRectDebugOverlayEnabled()) {
     renderDoorRectDebugOverlay(
@@ -785,6 +875,26 @@ function drawActiveOutline(
   ctx.fillRect(sx + sw - 4, sy + sh - 4, 2, 2);
 }
 
+export function drawMendersCradleItem(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number,
+  reducedMotion = false
+): void {
+  drawMendersCradle(ctx, item, isActive, time, drawActiveOutline, reducedMotion);
+}
+
+export function drawMendersBenchItem(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number,
+  reducedMotion = false
+): void {
+  drawMendersBench(ctx, item, isActive, time, drawActiveOutline, reducedMotion);
+}
+
 /** Renders all Hub interactables and faction doors via their single swappable draw functions. */
 export function drawHubInteractables(
   ctx: CanvasRenderingContext2D,
@@ -804,15 +914,24 @@ export function drawHubInteractables(
       case 'upgrades':
         drawUpgradesTerminal(ctx, item, isActive, time);
         break;
+      case 'archive':
+        drawArchiveTerminal(ctx, item, isActive, time);
+        break;
       case 'door':
         drawDoor(ctx, item, isActive, time);
+        break;
+      case 'menders_cradle':
+        drawMendersCradleItem(ctx, item, isActive, time);
+        break;
+      case 'menders_bench':
+        drawMendersBenchItem(ctx, item, isActive, time);
         break;
     }
   }
 }
 
 /**
- * Draws the in-range object label (for non-door interactables) and the `[E] OPEN` / `[A] OPEN` prompt
+ * Draws the in-range object label (for non-door interactables) and the `[E] OPEN` / `[A] INSPECT` prompt
  * above the single active closest interactable.
  */
 export function drawHubActivePrompt(
@@ -825,7 +944,8 @@ export function drawHubActivePrompt(
   ctx.save();
   ctx.imageSmoothingEnabled = false;
   const keyText = gamepadConnected ? 'A' : 'E';
-  const promptText = `[${keyText}] OPEN`;
+  const verb = item.promptVerb ?? 'OPEN';
+  const promptText = `[${keyText}] ${verb}`;
   const dir = item.doorDir;
 
   ctx.font = 'bold 12px monospace';
@@ -835,7 +955,14 @@ export function drawHubActivePrompt(
     : 0;
 
   let anchorX = item.cx;
-  let anchorY = item.kind === 'tether_portal' ? item.rect.y - 48 : item.rect.y - 12;
+  let anchorY =
+    item.kind === 'tether_portal'
+      ? item.rect.y - 48
+      : item.kind === 'menders_cradle'
+      ? item.rect.y - 24
+      : item.kind === 'menders_bench'
+      ? item.rect.y - 16
+      : item.rect.y - 12;
 
   if (dir === 'west') {
     anchorX = item.rect.x + item.rect.w + 56;
@@ -851,7 +978,7 @@ export function drawHubActivePrompt(
   // Prompt badge (pixel-snapped 1px #0B1020 outline + solid 1px color border + crisp bright text)
   const px = snap(anchorX - Math.round(promptW / 2));
   const rawPy = snap(anchorY - 21);
-  const py = item.kind === 'tether_portal' ? Math.max(26, rawPy) : rawPy;
+  const py = item.kind === 'tether_portal' ? Math.max(26, rawPy) : Math.max(24, rawPy);
   ctx.fillStyle = OUTLINE_DARK;
   ctx.fillRect(px - 1, py - 1, promptW + 2, 23);
   ctx.fillStyle = item.color;
@@ -866,7 +993,7 @@ export function drawHubActivePrompt(
   // Object name label shown only when player is in range (non-doors)
   if (!item.alwaysShowLabel) {
     const nx = snap(anchorX - Math.round(nameW / 2));
-    const ny = item.kind === 'tether_portal' ? Math.max(2, py - 24) : py - 24;
+    const ny = item.kind === 'tether_portal' ? Math.max(2, py - 24) : Math.max(2, py - 24);
     ctx.fillStyle = OUTLINE_DARK;
     ctx.fillRect(nx - 1, ny - 1, nameW + 2, 22);
     ctx.fillStyle = PORTAL_PAL.gunTrim;
@@ -881,27 +1008,83 @@ export function drawHubActivePrompt(
 }
 
 /**
+ * Draws the single-line pixel dialog plaque when inspecting the Menders Core Shard cradle.
+ */
+export function drawHubInspectQuote(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  viewH: number,
+  roomArena: ArenaRect,
+  text: string
+): void {
+  if (!text) return;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.font = 'bold 12px monospace';
+  const tw = Math.ceil(ctx.measureText(text).width);
+  const bw = Math.min(viewW - 24, Math.ceil((tw + 28) / P) * P);
+  const bh = 28;
+  const bx = snap((viewW - bw) / 2);
+  const preferredY = snap(roomArena.y + roomArena.h + 10);
+  const by = Math.min(viewH - bh - 12, preferredY);
+
+  ctx.fillStyle = OUTLINE_DARK;
+  ctx.fillRect(bx - P, by - P, bw + P * 2, bh + P * 2);
+  ctx.fillStyle = PORTAL_PAL.brass;
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.fillStyle = PORTAL_PAL.brassLight;
+  ctx.fillRect(bx, by, bw, P);
+  ctx.fillStyle = PANEL_BG;
+  ctx.fillRect(bx + P, by + P, bw - P * 2, bh - P * 2);
+  // Subtle teal corner rivets matching Menders plaque style
+  ctx.fillStyle = PORTAL_PAL.menderCyan;
+  ctx.fillRect(bx + P, by + P, P, P);
+  ctx.fillRect(bx + bw - P * 2, by + P, P, P);
+  ctx.fillRect(bx + P, by + bh - P * 2, P, P);
+  ctx.fillRect(bx + bw - P * 2, by + bh - P * 2, P, P);
+
+  ctx.fillStyle = IVORY;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx + Math.round(bw / 2), by + Math.round(bh / 2) + 1);
+  ctx.restore();
+}
+
+/**
  * Hub minimap anchored in the exact same top-right position/style as renderSectorMinimap.
- * Shows the hub room, player position, interactables, and the three faction doors.
+ * Shows both the Blind Spot Hub and the connected Menders Room on the West side,
+ * highlighting the active room, player position, interactables, and doors.
  */
 export function drawHubMinimap(
   ctx: CanvasRenderingContext2D,
   viewW: number,
-  arena: ArenaRect,
+  activeRoomId: HubRoomId,
+  hubArena: ArenaRect,
+  mendersArena: ArenaRect,
   playerX: number,
   playerY: number,
-  items: readonly HubInteractableInstance[],
+  hubItems: readonly HubInteractableInstance[],
+  mendersItems: readonly HubInteractableInstance[],
   activeId: string | null,
   topAnchorY?: number
 ): void {
-  const mapW = 96;
-  const mapH = 66;
-  const panelW = mapW + 14;
-  const panelH = mapH + 28;
+  const hubW = 84;
+  const hubH = 58;
+  const bridgeW = 6;
+  const mendW = 46;
+  const mendH = 34;
+
+  const totalMapW = mendW + bridgeW + hubW;
+  const panelW = totalMapW + 14;
+  const panelH = hubH + 28;
   const ox = snap(Math.max(8, viewW - panelW - 12));
-  const oy = snap((topAnchorY ?? arena.y) + 8);
-  const rx = ox + 7;
-  const ry = oy + 7;
+  const oy = snap((topAnchorY ?? hubArena.y) + 8);
+
+  const mx0 = ox + 7;
+  const my0 = oy + 7 + Math.round((hubH - mendH) / 2);
+  const hx0 = mx0 + mendW + bridgeW;
+  const hy0 = oy + 7;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -913,31 +1096,64 @@ export function drawHubMinimap(
   ctx.lineWidth = 1.5;
   ctx.strokeRect(ox, oy, panelW, panelH);
 
-  // Room floor block
-  ctx.fillStyle = 'rgba(51, 65, 85, 0.52)';
-  ctx.fillRect(rx, ry, mapW, mapH);
-  ctx.strokeStyle = '#38bdf8';
+  // Corridor bridge linking Menders room (West) to Hub (East)
+  const bridgeY = snap(my0 + Math.round(mendH / 2) - 3);
+  ctx.fillStyle = 'rgba(45, 212, 191, 0.35)';
+  ctx.fillRect(mx0 + mendW - 1, bridgeY, bridgeW + 2, 6);
+  ctx.fillStyle = '#2dd4bf';
+  ctx.fillRect(mx0 + mendW, bridgeY + 2, bridgeW, 2);
+
+  // 1. Menders room box (left)
+  const inMenders = activeRoomId === 'menders';
+  ctx.fillStyle = inMenders ? 'rgba(45, 212, 191, 0.22)' : 'rgba(30, 41, 59, 0.55)';
+  ctx.fillRect(mx0, my0, mendW, mendH);
+  ctx.strokeStyle = inMenders ? '#2dd4bf' : 'rgba(100, 116, 139, 0.65)';
   ctx.lineWidth = 1;
-  ctx.strokeRect(rx + 0.5, ry + 0.5, mapW - 1, mapH - 1);
+  ctx.strokeRect(mx0 + 0.5, my0 + 0.5, mendW - 1, mendH - 1);
 
-  // Map each interactable & faction door
-  for (const item of items) {
-    const nx = Math.max(0, Math.min(1, (item.cx - arena.x) / Math.max(1, arena.w)));
-    const ny = Math.max(0, Math.min(1, (item.cy - arena.y) / Math.max(1, arena.h)));
-    const mx = snap(rx + nx * (mapW - 4));
-    const my = snap(ry + ny * (mapH - 4));
-    const size = item.id === activeId ? 6 : 4;
-    ctx.fillStyle = OUTLINE_DARK;
-    ctx.fillRect(mx - 1, my - 1, size + 2, size + 2);
-    ctx.fillStyle = item.color;
-    ctx.fillRect(mx, my, size, size);
-  }
+  // 2. Main Hub room box (right)
+  const inHub = activeRoomId === 'hub';
+  ctx.fillStyle = inHub ? 'rgba(51, 65, 85, 0.60)' : 'rgba(30, 41, 59, 0.45)';
+  ctx.fillRect(hx0, hy0, hubW, hubH);
+  ctx.strokeStyle = inHub ? '#38bdf8' : 'rgba(100, 116, 139, 0.65)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(hx0 + 0.5, hy0 + 0.5, hubW - 1, hubH - 1);
 
-  // Player dot
-  const pnx = Math.max(0, Math.min(1, (playerX - arena.x) / Math.max(1, arena.w)));
-  const pny = Math.max(0, Math.min(1, (playerY - arena.y) / Math.max(1, arena.h)));
-  const pmx = snap(rx + pnx * (mapW - 4));
-  const pmy = snap(ry + pny * (mapH - 4));
+  const drawRoomItems = (
+    items: readonly HubInteractableInstance[],
+    arena: ArenaRect,
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+    isCurrentRoom: boolean
+  ) => {
+    for (const item of items) {
+      const nx = Math.max(0, Math.min(1, (item.cx - arena.x) / Math.max(1, arena.w)));
+      const ny = Math.max(0, Math.min(1, (item.cy - arena.y) / Math.max(1, arena.h)));
+      const size = isCurrentRoom && item.id === activeId ? 6 : 3;
+      const px = snap(rx + nx * (rw - size));
+      const py = snap(ry + ny * (rh - size));
+      ctx.fillStyle = OUTLINE_DARK;
+      ctx.fillRect(px - 1, py - 1, size + 2, size + 2);
+      ctx.fillStyle = item.color;
+      ctx.fillRect(px, py, size, size);
+    }
+  };
+
+  drawRoomItems(hubItems, hubArena, hx0, hy0, hubW, hubH, inHub);
+  drawRoomItems(mendersItems, mendersArena, mx0, my0, mendW, mendH, inMenders);
+
+  // Player dot inside whichever room is active
+  const pArena = inMenders ? mendersArena : hubArena;
+  const pRx = inMenders ? mx0 : hx0;
+  const pRy = inMenders ? my0 : hy0;
+  const pRw = inMenders ? mendW : hubW;
+  const pRh = inMenders ? mendH : hubH;
+  const pnx = Math.max(0, Math.min(1, (playerX - pArena.x) / Math.max(1, pArena.w)));
+  const pny = Math.max(0, Math.min(1, (playerY - pArena.y) / Math.max(1, pArena.h)));
+  const pmx = snap(pRx + pnx * (pRw - 4));
+  const pmy = snap(pRy + pny * (pRh - 4));
   ctx.fillStyle = OUTLINE_DARK;
   ctx.fillRect(pmx - 1, pmy - 1, 6, 6);
   ctx.fillStyle = IVORY;
@@ -945,10 +1161,14 @@ export function drawHubMinimap(
 
   // Footer label
   ctx.font = 'bold 11px monospace';
-  ctx.fillStyle = '#cbd5e1';
+  ctx.fillStyle = inMenders ? '#5eead4' : '#cbd5e1';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('HUB', ox + Math.round(panelW / 2), oy + mapH + 17);
+  ctx.fillText(
+    inMenders ? 'MENDERS BAY' : 'HUB',
+    ox + Math.round(panelW / 2),
+    oy + hubH + 17
+  );
 
   ctx.restore();
 }

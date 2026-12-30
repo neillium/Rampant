@@ -970,7 +970,8 @@ export function renderPixelPowerSurgeZones(
   }>,
   worldTime: number,
   artPx: number,
-  reducedMotion: boolean
+  reducedMotion: boolean,
+  layer: 'all' | 'ground' | 'flash' = 'all'
 ): void {
   if (zones.length === 0) return;
   ctx.save();
@@ -985,12 +986,14 @@ export function renderPixelPowerSurgeZones(
     const cy = Math.round(z.y / artPx) * artPx;
 
     if (!z.fired) {
+      if (layer === 'flash') continue;
       const prog = Math.max(0, Math.min(1, z.elapsed / Math.max(0.01, z.telegraphDuration)));
       const progStep = Math.min(11, Math.floor(prog * 12));
       const inFinal28 = prog > 0.72;
       const sprite = getSurgeTelegraphSprite(z.radius, progStep, inFinal28 && flash3Hz, artPx);
       if (sprite) blitArtCanvas(ctx, sprite, cx, cy, artPx);
     } else if (z.flashTimer > 0) {
+      if (layer === 'ground') continue;
       // 3 stepped discharge frames, no screen flash
       const fracDone = 1 - Math.max(0, Math.min(1, z.flashTimer / 0.3));
       const step: 0 | 1 | 2 = reducedMotion

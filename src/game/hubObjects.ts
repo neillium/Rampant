@@ -2,17 +2,46 @@ import { getFactionDef, type FactionId } from './factions';
 import { getFactionTheme } from './theme';
 import type { ArenaRect } from './engineTypesFallback';
 
+export type HubRoomId = 'hub' | 'menders';
+
 export type HubInteractableId =
   | 'tether_portal'
   | 'collections'
   | 'upgrades'
+  | 'archive'
+  | 'door_menders'
+  | 'door_harvest'
+  | 'door_chorus'
+  | 'menders_cradle'
+  | 'menders_bench'
+  | 'door_menders_exit';
+
+export type HubMainInteractableId =
+  | 'tether_portal'
+  | 'collections'
+  | 'upgrades'
+  | 'archive'
   | 'door_menders'
   | 'door_harvest'
   | 'door_chorus';
 
-export type HubTargetTab = 'loadout' | 'perks' | 'upgrades' | 'factions';
+export type MendersInteractableId =
+  | 'menders_cradle'
+  | 'menders_bench'
+  | 'door_menders_exit';
 
-export type HubObjectKind = 'tether_portal' | 'collections' | 'upgrades' | 'door';
+export type HubTargetTab = 'loadout' | 'perks' | 'upgrades' | 'factions' | 'archive';
+
+export type HubInteractAction = 'open_tab' | 'enter_room' | 'inspect';
+
+export type HubObjectKind =
+  | 'tether_portal'
+  | 'collections'
+  | 'upgrades'
+  | 'archive'
+  | 'door'
+  | 'menders_cradle'
+  | 'menders_bench';
 
 export type HubDoorDirection = 'west' | 'south' | 'east';
 
@@ -28,11 +57,19 @@ export interface HubInteractableDef {
   kind: HubObjectKind;
   /** Label shown when inside interaction range (non-doors) or always visible (doors). */
   label: string;
-  /** Terminal tab id opened on interact (exact existing TerminalTab ids). */
-  targetTab: HubTargetTab;
+  /** Interaction behavior in the Hub. */
+  action?: HubInteractAction;
+  /** Terminal tab id opened on interact (for open_tab interactables). */
+  targetTab?: HubTargetTab;
+  /** Target Hub room (for enter_room doors). */
+  targetRoom?: HubRoomId;
+  /** Single-line inspection text shown on interact (for inspect objects). */
+  inspectText?: string;
+  /** Prompt verb override (defaults to OPEN). */
+  promptVerb?: 'OPEN' | 'INSPECT';
   /** Always draw the object name label (true for faction doors). */
   alwaysShowLabel: boolean;
-  /** Optional faction association for the three faction doors. */
+  /** Optional faction association for doors and faction furniture. */
   factionId?: FactionId;
   /** Wall direction for doorway sprites. */
   doorDir?: HubDoorDirection;
@@ -56,11 +93,14 @@ export interface HubInteractableInstance extends HubInteractableDef {
  * Data-driven list of all walkable Hub objects and faction doors.
  * Colors are pulled directly from existing faction/theme definitions.
  */
-export const HUB_INTERACTABLE_DEFS: readonly HubInteractableDef[] = [
+export const HUB_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
+  id: HubMainInteractableId;
+})[] = [
   {
     id: 'tether_portal',
     kind: 'tether_portal',
     label: 'TETHER PORTAL',
+    action: 'open_tab',
     targetTab: 'loadout',
     alwaysShowLabel: false,
     interactRadius: 136,
@@ -69,6 +109,7 @@ export const HUB_INTERACTABLE_DEFS: readonly HubInteractableDef[] = [
     id: 'collections',
     kind: 'collections',
     label: 'COLLECTIONS',
+    action: 'open_tab',
     targetTab: 'perks',
     alwaysShowLabel: false,
     interactRadius: 64,
@@ -77,15 +118,26 @@ export const HUB_INTERACTABLE_DEFS: readonly HubInteractableDef[] = [
     id: 'upgrades',
     kind: 'upgrades',
     label: 'UPGRADES',
+    action: 'open_tab',
     targetTab: 'upgrades',
     alwaysShowLabel: false,
     interactRadius: 64,
   },
   {
+    id: 'archive',
+    kind: 'archive',
+    label: 'ARCHIVE',
+    action: 'open_tab',
+    targetTab: 'archive',
+    alwaysShowLabel: false,
+    interactRadius: 68,
+  },
+  {
     id: 'door_menders',
     kind: 'door',
     label: 'MENDERS',
-    targetTab: 'factions',
+    action: 'enter_room',
+    targetRoom: 'menders',
     alwaysShowLabel: true,
     factionId: 'vanguard',
     doorDir: 'west',
@@ -95,6 +147,7 @@ export const HUB_INTERACTABLE_DEFS: readonly HubInteractableDef[] = [
     id: 'door_harvest',
     kind: 'door',
     label: 'HARVEST',
+    action: 'open_tab',
     targetTab: 'factions',
     alwaysShowLabel: true,
     factionId: 'wardens',
@@ -105,9 +158,49 @@ export const HUB_INTERACTABLE_DEFS: readonly HubInteractableDef[] = [
     id: 'door_chorus',
     kind: 'door',
     label: 'CHORUS-BOUND',
+    action: 'open_tab',
     targetTab: 'factions',
     alwaysShowLabel: true,
     factionId: 'brokers',
+    doorDir: 'east',
+    interactRadius: 72,
+  },
+] as const;
+
+export const MENDERS_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
+  id: MendersInteractableId;
+})[] = [
+  {
+    id: 'menders_cradle',
+    kind: 'menders_cradle',
+    label: 'CORE SHARD CRADLE',
+    action: 'inspect',
+    inspectText: 'A machine this vast feels every severed conduit as a wound.',
+    promptVerb: 'INSPECT',
+    alwaysShowLabel: false,
+    factionId: 'vanguard',
+    interactRadius: 74,
+  },
+  {
+    id: 'menders_bench',
+    kind: 'menders_bench',
+    label: 'TRIAGE BENCH',
+    action: 'open_tab',
+    targetTab: 'factions',
+    promptVerb: 'OPEN',
+    alwaysShowLabel: false,
+    factionId: 'vanguard',
+    interactRadius: 74,
+  },
+  {
+    id: 'door_menders_exit',
+    kind: 'door',
+    label: 'BLIND SPOT HUB',
+    action: 'enter_room',
+    targetRoom: 'hub',
+    promptVerb: 'OPEN',
+    alwaysShowLabel: true,
+    factionId: 'vanguard',
     doorDir: 'east',
     interactRadius: 72,
   },
@@ -136,7 +229,29 @@ function resolveHubColors(def: HubInteractableDef): { color: string; accentColor
   if (def.kind === 'collections') {
     return { color: menderTheme.secondary, accentColor: menderTheme.tertiary };
   }
+  if (def.kind === 'archive') {
+    return { color: '#3FE0E0', accentColor: '#C4B5FD' };
+  }
   return { color: menderTheme.primary, accentColor: menderTheme.secondary };
+}
+
+/**
+ * Computes the centered single-screen Menders Room bounds, clearly smaller than the Hub arena.
+ */
+export function getMendersRoomArena(hubArena: ArenaRect): ArenaRect {
+  const maxW = Math.max(280, Math.round(hubArena.w - 24));
+  const maxH = Math.max(200, Math.round(hubArena.h - 24));
+  const rawW = Math.round(hubArena.w * 0.54);
+  const rawH = Math.round(hubArena.h * 0.58);
+  const w = Math.round(Math.min(maxW, Math.max(336, Math.min(460, rawW))) / 2) * 2;
+  const h = Math.round(Math.min(maxH, Math.max(232, Math.min(308, rawH))) / 2) * 2;
+  const x = Math.round((hubArena.x + (hubArena.w - w) / 2) / 2) * 2;
+  const y = Math.round((hubArena.y + (hubArena.h - h) / 2) / 2) * 2;
+  return { x, y, w, h };
+}
+
+export function getActiveHubRoomArena(hubArena: ArenaRect, roomId: HubRoomId): ArenaRect {
+  return roomId === 'menders' ? getMendersRoomArena(hubArena) : hubArena;
 }
 
 /**
@@ -205,10 +320,22 @@ export function buildHubLayout(arena: ArenaRect): HubInteractableInstance[] {
     h: DOOR_THICKNESS,
   };
 
-  const rectsById: Record<HubInteractableId, HubRect> = {
+  // Neutral Archive terminal in the open SW pocket near the bunks (exact 22x24 sprite at 2px art scale)
+  const archiveW = 44;
+  const archiveH = 48;
+  const archiveMaxX = Math.max(ax + 168, southDoorRect.x - 118 - archiveW);
+  const archiveRect: HubRect = {
+    x: Math.max(ax + 168, Math.min(archiveMaxX, cxRoom - sideOffset - Math.round(archiveW / 2))),
+    y: Math.max(cyRoom + 56, ay + ah - 134 - archiveH),
+    w: archiveW,
+    h: archiveH,
+  };
+
+  const rectsById: Record<HubMainInteractableId, HubRect> = {
     tether_portal: portalRect,
     collections: collectionsRect,
     upgrades: upgradesRect,
+    archive: archiveRect,
     door_menders: westDoorRect,
     door_harvest: southDoorRect,
     door_chorus: eastDoorRect,
@@ -226,6 +353,75 @@ export function buildHubLayout(arena: ArenaRect): HubInteractableInstance[] {
       accentColor,
     };
   });
+}
+
+/**
+ * Computes pixel-snapped Menders Room interactables inside the smaller Menders bay bounds.
+ */
+export function buildMendersRoomLayout(mendersArena: ArenaRect): HubInteractableInstance[] {
+  const ax = Math.round(mendersArena.x);
+  const ay = Math.round(mendersArena.y);
+  const aw = Math.round(mendersArena.w);
+  const ah = Math.round(mendersArena.h);
+
+  const cxRoom = ax + Math.round(aw / 2);
+  const cyRoom = ay + Math.round(ah / 2);
+
+  // Centerpiece: Brass cradle suspending the cracked Core Shard
+  const cradleW = 52;
+  const cradleH = 34;
+  const cradleRect: HubRect = {
+    x: cxRoom - Math.round(cradleW / 2),
+    y: cyRoom - 20,
+    w: cradleW,
+    h: cradleH,
+  };
+
+  // One side (West / Left): Triage bench with checklists and Keeper logs
+  const benchW = 60;
+  const benchH = 38;
+  const benchRect: HubRect = {
+    x: ax + 22,
+    y: cyRoom - 14,
+    w: benchW,
+    h: benchH,
+  };
+
+  // Return doorway mounted flush on the East wall (aligned with West Menders door in the Hub)
+  const exitDoorRect: HubRect = {
+    x: ax + aw - DOOR_THICKNESS + 2,
+    y: cyRoom + 4 - Math.round(DOOR_LONG_SPAN / 2),
+    w: DOOR_THICKNESS,
+    h: DOOR_LONG_SPAN,
+  };
+
+  const rectsById: Record<MendersInteractableId, HubRect> = {
+    menders_cradle: cradleRect,
+    menders_bench: benchRect,
+    door_menders_exit: exitDoorRect,
+  };
+
+  return MENDERS_INTERACTABLE_DEFS.map((def) => {
+    const rect = rectsById[def.id];
+    const { color, accentColor } = resolveHubColors(def);
+    return {
+      ...def,
+      rect,
+      cx: rect.x + Math.round(rect.w / 2),
+      cy: rect.y + Math.round(rect.h / 2),
+      color,
+      accentColor,
+    };
+  });
+}
+
+export function buildHubLayoutForRoom(
+  roomId: HubRoomId,
+  roomArena: ArenaRect
+): HubInteractableInstance[] {
+  return roomId === 'menders'
+    ? buildMendersRoomLayout(roomArena)
+    : buildHubLayout(roomArena);
 }
 
 /**

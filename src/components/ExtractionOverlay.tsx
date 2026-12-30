@@ -30,25 +30,22 @@ export function ExtractionOverlay({
   const soClose = getSoCloseInfo(hud.bankedShards, projectedShards, hud.upgrades);
 
   return (
-    <div className="safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center bg-[#070a12]/94 px-4 py-4 font-mono text-[#ECE6D4] md:px-8">
-      <div className="px-panel flex max-h-[92dvh] w-full max-w-[460px] flex-col overflow-hidden rounded-none border-2 border-neutral-700 bg-[#0b101a] md:max-w-[780px] lg:max-w-[840px]">
+    <div className="safe-top safe-bottom ui-modal-backdrop absolute inset-0 z-30 flex items-center justify-center px-4 py-4 font-mono text-[var(--ui-text)] md:px-8">
+      <div className="ui-panel flex max-h-[92dvh] w-full max-w-[460px] flex-col overflow-hidden md:max-w-[780px] lg:max-w-[840px]">
         {/* Pinned Header */}
-        <div className="shrink-0 border-b-2 border-neutral-800/80 px-5 pt-4 pb-3 text-center md:flex md:items-center md:justify-between md:px-7 md:text-left">
+        <div className="shrink-0 border-b-2 border-[var(--ui-outline)] px-5 pt-4 pb-3 text-center md:flex md:items-center md:justify-between md:px-7 md:text-left">
           <div>
-            <p
-              className="font-mono text-[13px] font-semibold uppercase tracking-wide"
-              style={{ color: 'var(--fx-primary)' }}
-            >
+            <p className="font-mono text-[13px] font-semibold uppercase tracking-wide text-[var(--ui-accent)]">
               {fromBonusRoom
                 ? `Bonus Room ${hud.bonusDepth} Cleared`
                 : `Act ${hud.act} Boss Silenced`}
             </p>
-            <h2 className="ms-header px-text-shadow mt-0.5 text-lg tracking-wider text-[#ECE6D4] sm:text-xl md:text-2xl">
+            <h2 className="ms-header px-text-shadow mt-0.5 text-lg tracking-wider text-[var(--ui-text)] sm:text-xl md:text-2xl">
               {pushingToNextAct ? 'Extract or Push On?' : 'Extract or Push Deeper?'}
             </h2>
           </div>
           {fromBonusRoom && (
-            <p className="mt-1 font-mono text-[13px] tabular-nums text-neutral-300 md:mt-0">
+            <p className="mt-1 font-mono text-[13px] tabular-nums text-[var(--ui-text-dim)] md:mt-0">
               Bonus chest claimed: +{hud.lastChestReward} Shards
             </p>
           )}
@@ -69,22 +66,21 @@ export function ExtractionOverlay({
             {/* Left Column: Shards, Contract, So Close Progress */}
             <div className="space-y-3 md:col-span-5">
               {/* Shards Summary Strip */}
-              <div className="px-panel-inner flex items-center justify-between gap-3 rounded-none border border-neutral-800 bg-[#090d16] px-3.5 py-2.5">
+              <div className="ui-panel-inner flex items-center justify-between gap-3 px-3.5 py-2.5">
                 <div className="flex items-center gap-2.5">
                   <PixelIcon
                     name="gem"
-                    className="h-5 w-5 shrink-0"
-                    style={{ color: 'var(--fx-primary)' }}
+                    className="h-5 w-5 shrink-0 text-[var(--ui-accent)]"
                   />
                   <div>
                     <div className="flex items-baseline gap-1.5">
-                      <span className="font-mono text-2xl font-bold leading-none tabular-nums text-[#ECE6D4]">
+                      <span className="font-mono text-2xl font-bold leading-none tabular-nums text-[var(--ui-text)]">
                         +{projectedShards}
                       </span>
-                      <span className="font-mono text-[12.5px] text-neutral-400">Shards</span>
+                      <span className="font-mono text-[12.5px] text-[var(--ui-text-dim)]">Shards</span>
                     </div>
                     {hasBonusMult && (
-                      <div className="mt-0.5 font-mono text-[11.5px] leading-tight tabular-nums text-emerald-400">
+                      <div className="mt-0.5 font-mono text-[11.5px] leading-tight tabular-nums text-[var(--ui-ok)]">
                         {hud.shards}
                         {greedMult > 1 ? ` × ${multLabel} Greed` : ''}
                         {contractCompleted ? ' × 1.25 Contract' : ''}
@@ -93,9 +89,9 @@ export function ExtractionOverlay({
                   </div>
                 </div>
 
-                <div className="text-right font-mono text-[13px] tabular-nums text-neutral-400">
+                <div className="text-right font-mono text-[13px] tabular-nums text-[var(--ui-text-dim)]">
                   <div>Vault</div>
-                  <div className="font-bold text-neutral-200">{hud.bankedShards}</div>
+                  <div className="font-bold text-[var(--ui-text)]">{hud.bankedShards}</div>
                 </div>
               </div>
 
@@ -103,75 +99,74 @@ export function ExtractionOverlay({
               {hud.activeContract && (
                 <div
                   title={`${hud.activeContract.title}: ${hud.activeContract.description}`}
-                  className="px-panel-inner flex items-center justify-between gap-2 whitespace-nowrap rounded-none border bg-[#090d16] px-3 py-2 font-mono text-[12.5px]"
+                  className="ui-panel-inner flex items-center justify-between gap-2 whitespace-nowrap px-3 py-2 font-mono text-[12.5px]"
                   style={{
-                    borderColor: contractCompleted ? '#34d399' : 'var(--fx-border)',
+                    borderColor: contractCompleted ? 'var(--ui-ok)' : 'var(--fx-border)',
                   }}
                 >
                   <span
                     className="min-w-0 truncate font-bold"
-                    style={{ color: contractCompleted ? '#34d399' : 'var(--fx-primary)' }}
+                    style={{ color: contractCompleted ? 'var(--ui-ok)' : 'var(--ui-accent)' }}
                   >
                     {hud.activeContract.title}
                   </span>
                   <span
-                    className="shrink-0 font-bold tabular-nums"
-                    style={{ color: contractCompleted ? '#34d399' : '#eab308' }}
+                    className="inline-flex shrink-0 items-center gap-1 font-bold tabular-nums"
+                    style={{ color: contractCompleted ? 'var(--ui-ok)' : 'var(--ui-warn)' }}
                   >
-                    {contractCompleted
-                      ? '✓ +25% · +35 REP'
-                      : `${hud.activeContract.currentValue}/${hud.activeContract.targetValue}`}
+                    {contractCompleted ? (
+                      <>
+                        <PixelIcon name="check" className="h-3 w-3" />
+                        +25% · +35 REP
+                      </>
+                    ) : (
+                      `${hud.activeContract.currentValue}/${hud.activeContract.targetValue}`
+                    )}
                   </span>
                 </div>
               )}
 
               {/* "SO CLOSE" Upgrade Progress Bar */}
-              <div className="px-panel-inner rounded-none border border-neutral-800 bg-[#090d16] px-3.5 py-2.5">
+              <div className="ui-panel-inner px-3.5 py-2.5">
                 {soClose.status === 'all-maxed' ? (
-                  <div
-                    className="text-center font-mono text-[13px] font-semibold md:text-left"
-                    style={{ color: 'var(--fx-primary)' }}
-                  >
+                  <div className="text-center font-mono text-[13px] font-semibold text-[var(--ui-accent)] md:text-left">
                     All permanent upgrades maxed out
                   </div>
                 ) : soClose.status === 'all-affordable' ? (
-                  <div
-                    className="text-center font-mono text-[13px] font-semibold md:text-left"
-                    style={{ color: 'var(--fx-primary)' }}
-                  >
+                  <div className="text-center font-mono text-[13px] font-semibold text-[var(--ui-accent)] md:text-left">
                     Upgrade ready to buy in your Vault
                   </div>
                 ) : (
                   <>
                     <div className="flex items-center justify-between gap-2 font-mono text-[13px]">
-                      <span className="truncate font-semibold text-[#ECE6D4]">
+                      <span className="truncate font-semibold text-[var(--ui-text)]">
                         {soClose.upgrade?.name} Lv {soClose.nextLevel}
                       </span>
-                      <span className="shrink-0 tabular-nums text-neutral-300">
+                      <span className="shrink-0 tabular-nums text-[var(--ui-text-dim)]">
                         {hud.bankedShards}
-                        <span style={{ color: 'var(--fx-primary)' }}>+{projectedShards}</span>/
+                        <span className="text-[var(--ui-accent)]">+{projectedShards}</span>/
                         {soClose.cost}
                       </span>
                     </div>
 
-                    <div className="px-bar relative mt-1.5 h-2.5 w-full overflow-hidden rounded-none border border-neutral-700 bg-[#070a12]">
+                    <div className="ui-bar relative mt-1.5 h-2.5 w-full">
                       <div
-                        className="px-bar-fill h-full transition-[width] duration-300"
+                        className="ui-bar-fill h-full"
                         style={{
                           width: `${soClose.projectedPct}%`,
-                          backgroundColor: 'var(--fx-primary)',
+                          backgroundColor: 'var(--ui-accent)',
                           opacity: soClose.wouldUnlock ? 1 : 0.65,
                         }}
                       />
                       <div
-                        className="px-bar-fill absolute inset-y-0 left-0 bg-[#ECE6D4]/45 transition-[width] duration-300"
+                        className="ui-bar-fill absolute inset-y-0 left-0 bg-[var(--ui-text)] opacity-50"
                         style={{ width: `${soClose.bankedPct}%` }}
                       />
                     </div>
 
                     <div
                       className="mt-1.5 font-mono text-[12px] font-semibold"
-                      style={{ color: soClose.wouldUnlock ? 'var(--fx-primary)' : '#d4d4d4' }}
+                      style={{ color: soClose.wouldUnlock ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
                     >
                       {soClose.wouldUnlock
                         ? `Extracting unlocks ${soClose.upgrade?.name} Lv ${soClose.nextLevel}!`
@@ -185,11 +180,11 @@ export function ExtractionOverlay({
             {/* Right Column: Unsecured Loot */}
             <div className="flex min-w-0 flex-col md:col-span-7">
               <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[13px] font-semibold">
-                <span className="inline-flex items-center gap-1.5 text-[#ECE6D4]">
-                  <PixelIcon name="lock" className="h-3.5 w-3.5 text-neutral-400" />
+                <span className="inline-flex items-center gap-1.5 text-[var(--ui-text)]">
+                  <PixelIcon name="lock" className="h-3.5 w-3.5 text-[var(--ui-text-dim)]" />
                   Unsecured Loot
                 </span>
-                <span className="tabular-nums text-neutral-300">
+                <span className="tabular-nums text-[var(--ui-text-dim)]">
                   {unsecuredPerks.length}
                 </span>
               </div>
@@ -202,11 +197,11 @@ export function ExtractionOverlay({
                       <div
                         key={perk.id}
                         style={{ borderColor: meta.border, backgroundColor: meta.bg }}
-                        className="px-panel-inner flex items-center gap-2.5 rounded-none border px-2.5 py-1.5"
+                        className="ui-panel-inner flex items-center gap-2.5 border-2 px-2.5 py-1.5"
                       >
                         <div
-                          className="px-slot flex h-7 w-7 shrink-0 items-center justify-center rounded-none bg-[#070a12]"
-                          style={{ border: `1px solid ${meta.border}` }}
+                          className="ui-panel-inner flex h-7 w-7 shrink-0 items-center justify-center bg-[var(--ui-bg)]"
+                          style={{ borderColor: meta.border }}
                         >
                           <PerkCategoryIcon
                             category={perk.category}
@@ -215,7 +210,7 @@ export function ExtractionOverlay({
                           />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate font-mono text-[13.5px] font-bold leading-tight text-[#ECE6D4]">
+                          <div className="truncate font-mono text-[13.5px] font-bold leading-tight text-[var(--ui-text)]">
                             {perk.name}
                           </div>
                         </div>
@@ -230,7 +225,7 @@ export function ExtractionOverlay({
                   })}
                 </div>
               ) : (
-                <p className="px-panel-inner rounded-none border border-neutral-800 bg-[#090d16] px-3.5 py-3 font-mono text-[13px] text-neutral-400">
+                <p className="ui-panel-inner px-3.5 py-3 font-mono text-[13px] text-[var(--ui-text-dim)]">
                   No unsecured perks this run.
                 </p>
               )}
@@ -239,17 +234,18 @@ export function ExtractionOverlay({
         </div>
 
         {/* Pinned Action Buttons */}
-        <div className="grid shrink-0 grid-cols-1 gap-3 border-t-2 border-neutral-800/80 bg-[#0b101a] px-5 py-4 md:grid-cols-2 md:px-7">
+        <div className="grid shrink-0 grid-cols-1 gap-3 border-t-2 border-[var(--ui-outline)] bg-[var(--ui-panel)] px-5 py-4 md:grid-cols-2 md:px-7">
           <button
             type="button"
             onClick={onExtract}
-            className="ms-btn-hub-primary flex min-h-[52px] w-full flex-col items-center justify-center rounded-none px-5 py-2 text-[#06090f] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+            aria-label="Extract with 8 second surge"
+            className="ui-btn flex min-h-[52px] w-full flex-col items-center justify-center px-5 py-2"
           >
             <span className="ms-header flex items-center gap-1.5 text-[14px] font-bold tracking-wide uppercase">
               <PixelIcon name="shield-check" className="h-4.5 w-4.5" />
               EXTRACT · 8s SURGE
             </span>
-            <span className="font-mono text-[12.5px] font-medium tabular-nums opacity-85">
+            <span className="font-mono text-[12.5px] font-medium tabular-nums">
               Bank +{projectedShards} Shards
               {unsecuredPerks.length > 0
                 ? ` · Unlock ${unsecuredPerks.length} ${unsecuredPerks.length === 1 ? 'perk' : 'perks'}`
@@ -260,13 +256,14 @@ export function ExtractionOverlay({
           <button
             type="button"
             onClick={onPushDeeper}
-            className="px-btn flex min-h-[52px] w-full flex-col items-center justify-center rounded-none border-2 border-neutral-600 bg-[#090d16] px-5 py-2 text-[#ECE6D4] transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+            aria-label={pushingToNextAct ? `Push on to Act ${nextAct}` : 'Push deeper into bonus room'}
+            className="ui-btn-secondary flex min-h-[52px] w-full flex-col items-center justify-center px-5 py-2"
           >
             <span className="ms-header flex items-center gap-1.5 text-[13.5px] font-bold tracking-wide uppercase">
-              <PixelIcon name="flame" className="h-4 w-4 text-neutral-300" />
+              <PixelIcon name="flame" className="h-4 w-4 text-[var(--ui-text-dim)]" />
               {pushingToNextAct ? `PUSH ON · ACT ${nextAct}` : 'PUSH DEEPER'}
             </span>
-            <span className="font-mono text-[12px] tabular-nums text-neutral-400">
+            <span className="font-mono text-[12px] tabular-nums text-[var(--ui-text-dim)]">
               {pushingToNextAct
                 ? `Carry HP, perks & Shards into Act ${nextAct} · All-or-nothing`
                 : `Bonus Room ${nextBonusDepth} · Chest +${hud.pendingBonusChest} Shards · All-or-nothing`}

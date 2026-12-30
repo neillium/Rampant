@@ -165,9 +165,9 @@ export function VirtualJoystick({
       className="pointer-events-auto absolute top-0 bottom-0 left-0 z-10 w-1/2 touch-none select-none"
       aria-label="Movement joystick area"
     >
-      {/* Floating retro sci-fi ring + inner thumb nub */}
+      {/* Floating pixel joystick frame + inner thumb nub */}
       <div
-        className={`pointer-events-none absolute transition-opacity duration-150 ${
+        className={`pointer-events-none absolute ${
           stick.visible ? 'opacity-100' : 'opacity-0'
         }`}
         style={{
@@ -178,25 +178,52 @@ export function VirtualJoystick({
           transform: 'translate(-50%, -50%)',
         }}
       >
-        {/* Outer translucent ring */}
+        {/* Outer translucent pixel frame */}
         <div
-          className="h-full w-full rounded-full border-2 bg-[#060a14]/35 shadow-[0_0_16px_rgba(34,211,238,0.18)] backdrop-blur-[1px]"
+          className="h-full w-full rounded-none border-2"
           style={{
+            backgroundColor: 'color-mix(in srgb, var(--ui-bg) 42%, transparent)',
             borderColor:
               stick.magnitude > 0.05
-                ? 'var(--fx-primary, #22d3ee)'
-                : 'rgba(148, 163, 184, 0.45)',
+                ? 'var(--ui-accent)'
+                : 'var(--ui-panel-edge)',
+            boxShadow:
+              'inset 1px 1px 0 rgba(255, 255, 255, 0.12), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 0 0 0 2px var(--ui-outline)',
           }}
         >
-          {/* Subtle cardinal ticks */}
-          <span className="absolute top-1 left-1/2 h-1.5 w-[2px] -translate-x-1/2 bg-cyan-300/45" />
-          <span className="absolute bottom-1 left-1/2 h-1.5 w-[2px] -translate-x-1/2 bg-cyan-300/45" />
-          <span className="absolute top-1/2 left-1 h-[2px] w-1.5 -translate-y-1/2 bg-cyan-300/45" />
-          <span className="absolute top-1/2 right-1 h-[2px] w-1.5 -translate-y-1/2 bg-cyan-300/45" />
-
-          {/* Subtle center deadzone ring */}
+          {/* Crisp cardinal ticks */}
           <span
-            className="absolute top-1/2 left-1/2 rounded-full border border-white/20"
+            className="absolute top-1 left-1/2 h-1.5 w-[2px] -translate-x-1/2"
+            style={{
+              backgroundColor:
+                stick.magnitude > 0.05 ? 'var(--ui-accent)' : 'var(--ui-text-faint)',
+            }}
+          />
+          <span
+            className="absolute bottom-1 left-1/2 h-1.5 w-[2px] -translate-x-1/2"
+            style={{
+              backgroundColor:
+                stick.magnitude > 0.05 ? 'var(--ui-accent)' : 'var(--ui-text-faint)',
+            }}
+          />
+          <span
+            className="absolute top-1/2 left-1 h-[2px] w-1.5 -translate-y-1/2"
+            style={{
+              backgroundColor:
+                stick.magnitude > 0.05 ? 'var(--ui-accent)' : 'var(--ui-text-faint)',
+            }}
+          />
+          <span
+            className="absolute top-1/2 right-1 h-[2px] w-1.5 -translate-y-1/2"
+            style={{
+              backgroundColor:
+                stick.magnitude > 0.05 ? 'var(--ui-accent)' : 'var(--ui-text-faint)',
+            }}
+          />
+
+          {/* Crisp center deadzone square */}
+          <span
+            className="absolute top-1/2 left-1/2 rounded-none border border-[var(--ui-panel-edge)]"
             style={{
               width: `${Math.round(baseSize * deadzone * 2)}px`,
               height: `${Math.round(baseSize * deadzone * 2)}px`,
@@ -205,23 +232,22 @@ export function VirtualJoystick({
           />
         </div>
 
-        {/* Inner thumb nub */}
+        {/* Inner pixel thumb nub */}
         <div
-          className="absolute top-1/2 left-1/2 rounded-full border-2 bg-[#0b1324]/80"
+          className="absolute top-1/2 left-1/2 rounded-none border-2 bg-[var(--ui-panel)]"
           style={{
             width: `${knobSize}px`,
             height: `${knobSize}px`,
-            borderColor: 'var(--fx-tertiary, #67e8f9)',
+            borderColor:
+              stick.magnitude > 0.05 ? 'var(--ui-text)' : 'var(--ui-accent)',
             boxShadow:
-              stick.magnitude > 0.05
-                ? '0 0 12px var(--fx-primary, #22d3ee)'
-                : '0 0 6px rgba(34,211,238,0.2)',
+              'inset 1px 1px 0 rgba(255, 255, 255, 0.2), inset -1px -1px 0 rgba(0, 0, 0, 0.48), 0 0 0 2px var(--ui-outline), 0 2px 0 0 var(--ui-shadow)',
             transform: `translate(calc(-50% + ${stick.knobX}px), calc(-50% + ${stick.knobY}px))`,
           }}
         >
           <span
-            className="absolute top-1/2 left-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full"
-            style={{ backgroundColor: 'var(--fx-primary, #22d3ee)' }}
+            className="absolute top-1/2 left-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-none"
+            style={{ backgroundColor: 'var(--ui-accent)' }}
           />
         </div>
       </div>

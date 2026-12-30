@@ -932,7 +932,7 @@ function getPixelDashedRingCanvas(
   return canvas;
 }
 
-const UI_FONT_3X5: Record<string, readonly string[]> = {
+export const UI_FONT_3X5: Record<string, readonly string[]> = {
   '0': ['111', '101', '101', '101', '111'],
   '1': ['010', '110', '010', '010', '111'],
   '2': ['111', '001', '111', '100', '111'],
@@ -1205,7 +1205,7 @@ export function renderPixelDataCrate(
 }
 
 // ==================== 6) CORRUPTED TERMINAL SPRITES (22x24 ART PX) ====================
-function getCorruptedTerminalSprite(): HTMLCanvasElement | null {
+export function getCorruptedTerminalSprite(): HTMLCanvasElement | null {
   const key = 'corrupted_terminal|base';
   const cached = spriteCache.get(key);
   if (cached) return cached;

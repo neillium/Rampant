@@ -225,7 +225,7 @@ export function ExtractionQuoteScreen({
       data-gamepad-clickable="true"
       aria-label={`${code}: ${line}`}
       onClick={handleAdvance}
-      className="safe-top safe-bottom fixed inset-0 z-50 flex cursor-pointer items-center justify-center bg-black px-8 sm:px-12"
+      className="safe-top safe-bottom fixed inset-0 z-50 flex cursor-pointer items-center justify-center bg-[var(--ui-bg)] px-8 sm:px-12"
       style={{
         opacity: phase === 'fading' ? 0 : 1,
         transition: `opacity ${FADE_MS}ms ease-out`,
@@ -235,7 +235,7 @@ export function ExtractionQuoteScreen({
         {code && (
           <div
             className="mb-3 text-[13px] font-bold tracking-[0.18em] uppercase md:text-[14px]"
-            style={{ color: '#C9A24A', opacity: 0.72 }}
+            style={{ color: 'var(--fx-secondary)', opacity: 0.72 }}
           >
             {code}
           </div>
@@ -244,7 +244,7 @@ export function ExtractionQuoteScreen({
         <p
           className="text-[15px] leading-relaxed font-medium sm:text-[17px] md:text-[19px]"
           style={{
-            color: '#3FE0E0',
+            color: 'var(--ui-accent)',
             transform: lineShiftX !== 0 ? `translateX(${lineShiftX}px)` : undefined,
           }}
         >
@@ -257,7 +257,7 @@ export function ExtractionQuoteScreen({
             aria-hidden="true"
             className="ml-0.5 inline-block h-[1.08em] w-[0.6em] align-[-0.18em]"
             style={{
-              backgroundColor: '#3FE0E0',
+              backgroundColor: 'var(--ui-accent)',
               opacity: cursorOn && phase !== 'fading' ? 0.92 : 0,
             }}
           />

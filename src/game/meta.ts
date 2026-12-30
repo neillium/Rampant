@@ -7,6 +7,8 @@ import {
   PERK_TIER_ORDER,
   PerkProgressRecord,
   PerkTier,
+  SEASONAL_CORE_ID,
+  SeasonalCoreRecord,
   tierToRarity,
 } from './perkLevels';
 import { ControlMode, GameMode, PendingWeaponCache, PlayerStats, Rarity } from './types';
@@ -91,6 +93,8 @@ export interface MetaProgress {
   gameMode: GameMode;
   unlockedLair?: 1 | 2 | 3;
   masteredClasses: ClassId[];
+  selectedStartingPerkByClass: Partial<Record<ClassId, string | null>>;
+  seasonalCore: SeasonalCoreRecord;
 }
 
 const META_STORAGE_KEY = 'astral_shaman_meta_v1';
@@ -109,6 +113,14 @@ export function createDefaultUpgrades(): UpgradeLevels {
   };
 }
 
+export function createDefaultSeasonalCore(): SeasonalCoreRecord {
+  return {
+    id: SEASONAL_CORE_ID,
+    tier: 'gray',
+    xp: 0,
+  };
+}
+
 export function createDefaultMeta(): MetaProgress {
   return {
     bankedShards: 0,
@@ -124,6 +136,8 @@ export function createDefaultMeta(): MetaProgress {
     gameMode: 'boss_lair',
     unlockedLair: 1,
     masteredClasses: [],
+    selectedStartingPerkByClass: {},
+    seasonalCore: createDefaultSeasonalCore(),
   };
 }
 
@@ -155,12 +169,26 @@ function normalizeFactionId(val: unknown): FactionId {
   return val === 'wardens' || val === 'brokers' ? val : 'vanguard';
 }
 
-export function normalizeControlMode(val: unknown): ControlMode {
-  return val === 'mobile' ? 'mobile' : val === 'desktop' ? 'desktop' : detectDefaultControlMode();
+export function normalizeControlMode(_val: unknown): ControlMode {
+  return 'desktop';
 }
 
 export function normalizeGameMode(val: unknown): GameMode {
   return val === 'gauntlet' ? 'gauntlet' : 'boss_lair';
+}
+
+function normalizeSelectedStartingPerks(val: unknown): Partial<Record<ClassId, string | null>> {
+  if (!val || typeof val !== 'object') return {};
+  const out: Partial<Record<ClassId, string | null>> = {};
+  for (const cid of ['conduit', 'firewall', 'glitch', 'compiler'] as const) {
+    const v = (val as Record<string, unknown>)[cid];
+    if (typeof v === 'string' && v.length > 0) {
+      out[cid] = v;
+    } else if (v === null) {
+      out[cid] = null;
+    }
+  }
+  return out;
 }
 
 export function loadMetaProgress(): MetaProgress {
@@ -211,6 +239,8 @@ export function loadMetaProgress(): MetaProgress {
         unlockedLair:
           parsed.unlockedLair === 3 ? 3 : parsed.unlockedLair === 2 ? 2 : 1,
         masteredClasses: normalizeMasteredClasses(parsed.masteredClasses),
+        selectedStartingPerkByClass: normalizeSelectedStartingPerks(parsed.selectedStartingPerkByClass),
+        seasonalCore: normalizeSeasonalCore(parsed.seasonalCore),
       };
     }
 
@@ -269,6 +299,8 @@ export function saveMetaProgress(meta: MetaProgress): void {
       gameMode: normalizeGameMode(meta.gameMode),
       unlockedLair: meta.unlockedLair === 3 ? 3 : meta.unlockedLair === 2 ? 2 : 1,
       masteredClasses: normalizeMasteredClasses(meta.masteredClasses),
+      selectedStartingPerkByClass: normalizeSelectedStartingPerks(meta.selectedStartingPerkByClass),
+      seasonalCore: normalizeSeasonalCore(meta.seasonalCore),
     };
     localStorage.setItem(META_STORAGE_KEY, JSON.stringify(clean));
     // Keep legacy key mirrored for continuity
@@ -373,6 +405,17 @@ function normalizeWeaponProgress(raw: unknown): Record<string, PerkProgressRecor
   return out;
 }
 
+function normalizeSeasonalCore(raw: unknown): SeasonalCoreRecord {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultSeasonalCore();
+  }
+  const rec = raw as Partial<SeasonalCoreRecord>;
+  const id = typeof rec.id === 'string' && rec.id.length > 0 ? rec.id : SEASONAL_CORE_ID;
+  const tier: PerkTier = isValidPerkTier(rec.tier) ? rec.tier : 'gray';
+  const xp = clampPerkXp(tier, Number(rec.xp ?? 0));
+  return { id, tier, xp };
+}
+
 /**
  * Resets all saved perk and weapon tiers and experience back to their defaults.
  * Ready to be called by the seasonal soft reset later (no UI button attached).
@@ -408,6 +451,7 @@ export function resetAllPerkProgress(meta?: MetaProgress): MetaProgress {
     perkProgress: nextProgress,
     weaponProgress: nextWeaponProgress,
     unlockedPerkKeys: Array.from(nextKeys),
+    seasonalCore: createDefaultSeasonalCore(),
   };
   saveMetaProgress(updated);
   return updated;

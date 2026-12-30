@@ -26,41 +26,36 @@ export function FactionResultBanner({ result, className = 'mt-3.5' }: FactionRes
 
   return (
     <div
-      className={`px-panel-inner rounded-none border border-neutral-700 bg-[#090d16] px-3.5 py-2.5 text-left font-mono ${className} ${
+      className={`ui-panel-inner px-3.5 py-2.5 text-left font-mono ${className} ${
         result.rankedUp ? 'animate-unlock-reveal' : ''
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 font-mono text-[14px] font-bold text-[#ECE6D4]">
+        <span className="flex items-center gap-1.5 font-mono text-[14px] font-bold text-[var(--ui-text)]">
           <SmallFactionGlyph id={def.id} />
           <span>{def.name}</span>
-          <span className="text-[13px] font-normal text-neutral-400">
+          <span className="text-[13px] font-normal text-[var(--ui-text-dim)]">
             R{result.newRank}
           </span>
         </span>
-        <span
-          className="font-mono text-[14px] font-bold tabular-nums"
-          style={{ color: 'var(--fx-primary)' }}
-        >
+        <span className="font-mono text-[14px] font-bold tabular-nums text-[var(--ui-accent)]">
           +{result.repEarned} Rep
         </span>
       </div>
 
       {result.rankedUp && (
-        <div className="mt-1.5 border-t border-neutral-800 pt-1.5">
-          <div
-            className="flex items-center gap-1 font-mono text-[13px] font-bold tracking-wider"
-            style={{ color: 'var(--fx-primary)' }}
-          >
+        <div className="mt-1.5 pt-1.5">
+          <hr className="ui-divider mb-1.5" />
+          <div className="flex items-center gap-1 font-mono text-[13px] font-bold tracking-wider text-[var(--ui-accent)]">
             <PixelIcon name="award" className="h-3.5 w-3.5" />
             <span>
               RANK UP · {result.prevRank} → {result.newRank}
             </span>
           </div>
           {result.unlockedItems.map((item) => (
-            <div key={item.rank} className="mt-0.5 font-mono text-[13px] text-neutral-300">
-              Unlocked <span className="font-bold text-[#ECE6D4]">{item.title}</span>{' '}
-              <span className="text-neutral-400">({item.kind})</span>
+            <div key={item.rank} className="mt-0.5 font-mono text-[13px] text-[var(--ui-text-dim)]">
+              Unlocked <span className="font-bold text-[var(--ui-text)]">{item.title}</span>{' '}
+              <span className="text-[var(--ui-text-faint)]">({item.kind})</span>
             </div>
           ))}
         </div>

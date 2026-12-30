@@ -36,31 +36,100 @@ import {
   HERO_VIEW_MUZZLE,
   type HeroView,
 } from './heroSprites';
+import { ARENA_ART_PIXEL_SIZE } from './arenaRenderer';
 import {
   drawHubSceneryProp,
   ensureHubEnvironment,
+  getHubAmbientZones,
   renderHubEnvironmentBase,
   type HubSceneryProp,
 } from './hubEnvironment';
 import {
   buildHubLayout,
+  buildHubLayoutForRoom,
+  buildMendersRoomLayout,
   findClosestHubInteractable,
+  getActiveHubRoomArena,
+  getMendersRoomArena,
   type HubInteractableInstance,
   type HubRect,
+  type HubRoomId,
+  type HubTargetTab,
 } from './hubObjects';
 import {
+  drawArchiveTerminal,
   drawCollections,
   drawDoor,
   drawHubActivePrompt,
+  drawHubInspectQuote,
   drawHubMinimap,
+  drawMendersBenchItem,
+  drawMendersCradleItem,
   drawTetherPortal,
   drawUpgradesTerminal,
 } from './hubRenderer';
+import {
+  drawMendersAtmosphere,
+  drawMendersDecorProp,
+  drawMendersProp,
+  ensureMendersEnvironment,
+  renderMendersEnvironmentBase,
+  type MendersDecorProp,
+  type MendersProp,
+} from './mendersRoom';
 
 const HUB_PLAYER_RADIUS = 16;
 const HUB_MOVE_SPEED = 225;
 
+const HUB_AMBIENT_MAX_PARTICLES = 14;
+const HUB_AMBIENT_PX = ARENA_ART_PIXEL_SIZE;
+const HUB_PAL_OUTLINE = '#0B1020';
+// Med-Bay mint green
+const HUB_MED_BRIGHT = '#A8F5CC';
+const HUB_MED_MAIN = '#5BD6A0';
+const HUB_MED_DIM = '#2E8F6B';
+// Bunks cozy ivory & twilight slate
+const HUB_BUNK_BRIGHT = '#ECE6D4';
+const HUB_BUNK_MID = '#B8B19B';
+const HUB_BUNK_DIM = '#6F82A3';
+// Mess warm steam, golden sparkle, & purifier water droplet
+const HUB_STEAM_BRIGHT = '#ECE6D4';
+const HUB_STEAM_MID = '#C7CCD4';
+const HUB_STEAM_DIM = '#78808C';
+const HUB_SPARKLE_BRIGHT = '#ECC978';
+const HUB_SPARKLE_DIM = '#C9A24A';
+const HUB_DROP_BRIGHT = '#C0FBFF';
+const HUB_DROP_MAIN = '#3FE0E0';
+// Workbench brass/amber sparks (no red)
+const HUB_SPARK_BRIGHT = '#ECC978';
+const HUB_SPARK_MAIN = '#E6B82E';
+const HUB_SPARK_TAIL = '#D96828';
+
+export type HubAmbientParticleKind =
+  | 'med'
+  | 'bunks'
+  | 'mess_steam'
+  | 'mess_sparkle'
+  | 'mess_drop'
+  | 'workbench_spark';
+
+export interface HubAmbientParticle {
+  kind: HubAmbientParticleKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  gravity: number;
+  swayPhase: number;
+  age: number;
+  life: number;
+}
+
+const HUB_FADE_OUT_DUR = 0.14;
+const HUB_FADE_IN_DUR = 0.16;
+
 export interface HubState {
+  roomId: HubRoomId;
   playerX: number;
   playerY: number;
   vx: number;
@@ -76,10 +145,19 @@ export interface HubState {
   activeInteractable: HubInteractableInstance | null;
   portalWasInRange: boolean;
   portalChargeTimer: number;
+  ambientParticles: HubAmbientParticle[];
+  ambientSpawnTimer: number;
+  fadePhase: 'none' | 'out' | 'in';
+  fadeTimer: number;
+  fadeAlpha: number;
+  transitionTargetRoom: HubRoomId | null;
+  inspectQuote: string | null;
+  inspectQuoteTimer: number;
 }
 
 export function createHubState(): HubState {
   return {
+    roomId: 'hub',
     playerX: 0,
     playerY: 0,
     vx: 0,
@@ -95,22 +173,33 @@ export function createHubState(): HubState {
     activeInteractable: null,
     portalWasInRange: false,
     portalChargeTimer: 0,
+    ambientParticles: [],
+    ambientSpawnTimer: 0.08,
+    fadePhase: 'none',
+    fadeTimer: 0,
+    fadeAlpha: 0,
+    transitionTargetRoom: null,
+    inspectQuote: null,
+    inspectQuoteTimer: 0,
   };
 }
 
 export function syncHubArena(state: HubState, arena: ArenaRect): void {
-  state.items = buildHubLayout(arena);
+  const roomArena = getActiveHubRoomArena(arena, state.roomId);
+  state.items = buildHubLayoutForRoom(state.roomId, roomArena);
   if (!state.initialized) {
     resetHubPlayerPosition(state, arena);
     return;
   }
-  clampHubPlayer(state, arena);
+  clampHubPlayer(state, roomArena);
   state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
-  state.portalWasInRange = state.activeInteractable?.id === 'tether_portal';
+  state.portalWasInRange = state.roomId === 'hub' && state.activeInteractable?.id === 'tether_portal';
 }
 
 export function resetHubPlayerPosition(state: HubState, arena: ArenaRect): void {
+  state.roomId = 'hub';
   state.items = buildHubLayout(arena);
+  state.sceneryColliders = [];
   const portal = state.items.find((i) => i.id === 'tether_portal');
   const minFrontY = portal
     ? portal.rect.y + portal.rect.h + HUB_PLAYER_RADIUS + 24
@@ -126,6 +215,57 @@ export function resetHubPlayerPosition(state: HubState, arena: ArenaRect): void 
   state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
   state.portalWasInRange = state.activeInteractable?.id === 'tether_portal';
   state.portalChargeTimer = 0;
+  state.ambientParticles.length = 0;
+  state.ambientSpawnTimer = 0.08;
+  state.fadePhase = 'none';
+  state.fadeTimer = 0;
+  state.fadeAlpha = 0;
+  state.transitionTargetRoom = null;
+  state.inspectQuote = null;
+  state.inspectQuoteTimer = 0;
+}
+
+/**
+ * Unified interaction handler for Hub & Menders room objects.
+ * Returns true if an active object handled the interaction.
+ */
+export function interactHubObject(
+  state: HubState,
+  onOpenTab: (tab: HubTargetTab) => void
+): boolean {
+  if (state.fadePhase === 'out') return false;
+  const item = state.activeInteractable;
+  if (!item) return false;
+
+  if (item.action === 'enter_room' && item.targetRoom && item.targetRoom !== state.roomId) {
+    state.inspectQuote = null;
+    state.inspectQuoteTimer = 0;
+    state.transitionTargetRoom = item.targetRoom;
+    state.fadePhase = 'out';
+    state.fadeTimer = 0;
+    state.fadeAlpha = 0;
+    return true;
+  }
+
+  if (item.action === 'inspect' && item.inspectText) {
+    if (state.inspectQuote === item.inspectText && state.inspectQuoteTimer > 0) {
+      state.inspectQuote = null;
+      state.inspectQuoteTimer = 0;
+    } else {
+      state.inspectQuote = item.inspectText;
+      state.inspectQuoteTimer = 6.0;
+    }
+    return true;
+  }
+
+  if (item.targetTab) {
+    state.inspectQuote = null;
+    state.inspectQuoteTimer = 0;
+    onOpenTab(item.targetTab);
+    return true;
+  }
+
+  return false;
 }
 
 function resolveCircleRectPush(
@@ -195,7 +335,69 @@ export function updateHubScene(
   frozen: boolean
 ): void {
   state.worldTime += dt;
-  state.items = buildHubLayout(arena);
+
+  // Handle short fade-out / room swap / fade-in between Hub and Menders room
+  if (state.fadePhase === 'out') {
+    state.vx = 0;
+    state.vy = 0;
+    state.fadeTimer += dt;
+    state.fadeAlpha = Math.min(1, Math.ceil((state.fadeTimer / HUB_FADE_OUT_DUR) * 4) / 4);
+    if (state.fadeTimer >= HUB_FADE_OUT_DUR && state.transitionTargetRoom) {
+      const nextRoom = state.transitionTargetRoom;
+      state.roomId = nextRoom;
+      state.transitionTargetRoom = null;
+      state.ambientParticles.length = 0;
+      state.inspectQuote = null;
+      state.inspectQuoteTimer = 0;
+      state.portalChargeTimer = 0;
+      state.portalWasInRange = false;
+      state.sceneryColliders = [];
+
+      const nextArena = getActiveHubRoomArena(arena, nextRoom);
+      state.items = buildHubLayoutForRoom(nextRoom, nextArena);
+      if (nextRoom === 'menders') {
+        const exitDoor = state.items.find((i) => i.id === 'door_menders_exit');
+        state.playerX = exitDoor
+          ? exitDoor.rect.x - HUB_PLAYER_RADIUS - 14
+          : Math.round(nextArena.x + nextArena.w - 44);
+        state.playerY = exitDoor ? exitDoor.cy : Math.round(nextArena.y + nextArena.h / 2);
+        state.view = 'side';
+        state.facingDir = -1;
+      } else {
+        const mendersDoor = state.items.find((i) => i.id === 'door_menders');
+        state.playerX = mendersDoor
+          ? mendersDoor.rect.x + mendersDoor.rect.w + HUB_PLAYER_RADIUS + 14
+          : Math.round(nextArena.x + 48);
+        state.playerY = mendersDoor ? mendersDoor.cy : Math.round(nextArena.y + nextArena.h / 2);
+        state.view = 'side';
+        state.facingDir = 1;
+      }
+      clampHubPlayer(state, nextArena);
+      state.activeInteractable = findClosestHubInteractable(
+        state.items,
+        state.playerX,
+        state.playerY
+      );
+      state.fadePhase = 'in';
+      state.fadeTimer = 0;
+      state.fadeAlpha = 1;
+    }
+    return;
+  }
+
+  if (state.fadePhase === 'in') {
+    state.fadeTimer += dt;
+    const rem = Math.max(0, 1 - state.fadeTimer / HUB_FADE_IN_DUR);
+    state.fadeAlpha = Math.ceil(rem * 4) / 4;
+    if (state.fadeTimer >= HUB_FADE_IN_DUR) {
+      state.fadePhase = 'none';
+      state.fadeTimer = 0;
+      state.fadeAlpha = 0;
+    }
+  }
+
+  const roomArena = getActiveHubRoomArena(arena, state.roomId);
+  state.items = buildHubLayoutForRoom(state.roomId, roomArena);
 
   if (state.portalChargeTimer > 0) {
     state.portalChargeTimer = Math.max(0, state.portalChargeTimer - dt);
@@ -205,6 +407,8 @@ export function updateHubScene(
     state.vx = 0;
     state.vy = 0;
     state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+    state.inspectQuote = null;
+    state.inspectQuoteTimer = 0;
     return;
   }
 
@@ -229,14 +433,353 @@ export function updateHubScene(
     }
   }
 
-  clampHubPlayer(state, arena);
+  clampHubPlayer(state, roomArena);
   state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
 
-  const inPortalRange = state.activeInteractable?.id === 'tether_portal';
-  if (inPortalRange && !state.portalWasInRange) {
-    state.portalChargeTimer = 0.24; // 3 stepped frames at 0.08s each
+  if (state.inspectQuoteTimer > 0) {
+    state.inspectQuoteTimer = Math.max(0, state.inspectQuoteTimer - dt);
+    if (state.inspectQuoteTimer <= 0 || state.activeInteractable?.id !== 'menders_cradle') {
+      state.inspectQuote = null;
+      state.inspectQuoteTimer = 0;
+    }
   }
-  state.portalWasInRange = inPortalRange;
+
+  if (state.roomId === 'hub') {
+    const inPortalRange = state.activeInteractable?.id === 'tether_portal';
+    if (inPortalRange && !state.portalWasInRange) {
+      state.portalChargeTimer = 0.24; // 3 stepped frames at 0.08s each
+    }
+    state.portalWasInRange = inPortalRange;
+    updateHubAmbientParticles(state, dt, arena);
+  }
+}
+
+function pointInHubRect(px: number, py: number, rect: HubRect | null): boolean {
+  return (
+    rect !== null &&
+    px >= rect.x &&
+    px <= rect.x + rect.w &&
+    py >= rect.y &&
+    py <= rect.y + rect.h
+  );
+}
+
+function updateHubAmbientParticles(
+  state: HubState,
+  dt: number,
+  arena: ArenaRect
+): void {
+  // Advance and retire existing particles
+  for (let i = state.ambientParticles.length - 1; i >= 0; i--) {
+    const p = state.ambientParticles[i];
+    p.age += dt;
+    if (p.age >= p.life) {
+      state.ambientParticles.splice(i, 1);
+      continue;
+    }
+    p.vy += p.gravity * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+
+  const zones = getHubAmbientZones(arena);
+  const activeId = state.activeInteractable?.id ?? null;
+
+  let zoneKind: 'med' | 'bunks' | 'mess' | 'workbench' | null = null;
+  if (activeId !== 'collections' && pointInHubRect(state.playerX, state.playerY, zones.medBay)) {
+    zoneKind = 'med';
+  } else if (
+    activeId !== 'archive' &&
+    activeId !== 'door_menders' &&
+    pointInHubRect(state.playerX, state.playerY, zones.bunks)
+  ) {
+    zoneKind = 'bunks';
+  } else if (
+    activeId !== 'door_harvest' &&
+    activeId !== 'door_chorus' &&
+    pointInHubRect(state.playerX, state.playerY, zones.mess)
+  ) {
+    zoneKind = 'mess';
+  } else if (
+    activeId !== 'upgrades' &&
+    pointInHubRect(state.playerX, state.playerY, zones.workbench)
+  ) {
+    zoneKind = 'workbench';
+  }
+
+  if (!zoneKind) {
+    // Keep a short delay so stepping into a corner gives quick cozy feedback
+    state.ambientSpawnTimer = Math.min(state.ambientSpawnTimer, 0.08);
+    return;
+  }
+
+  state.ambientSpawnTimer -= dt;
+  if (state.ambientSpawnTimer > 0) return;
+
+  if (zoneKind === 'med') {
+    state.ambientSpawnTimer = 0.26 + Math.random() * 0.16;
+    if (state.ambientParticles.length >= HUB_AMBIENT_MAX_PARTICLES) return;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    state.ambientParticles.push({
+      kind: 'med',
+      x: state.playerX + side * (10 + Math.random() * 16),
+      y: state.playerY - 28 + Math.random() * 32,
+      vx: 0,
+      vy: -(20 + Math.random() * 10),
+      gravity: 0,
+      swayPhase: Math.random() * Math.PI * 2,
+      age: 0,
+      life: 0.9 + Math.random() * 0.35,
+    });
+  } else if (zoneKind === 'bunks') {
+    state.ambientSpawnTimer = 0.42 + Math.random() * 0.24;
+    if (state.ambientParticles.length >= HUB_AMBIENT_MAX_PARTICLES) return;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    state.ambientParticles.push({
+      kind: 'bunks',
+      x: state.playerX + side * (6 + Math.random() * 10),
+      y: state.playerY - 30 - Math.random() * 8,
+      vx: side * (5 + Math.random() * 5),
+      vy: -(14 + Math.random() * 8),
+      gravity: 0,
+      swayPhase: Math.random() * Math.PI * 2,
+      age: 0,
+      life: 1.15 + Math.random() * 0.35,
+    });
+  } else if (zoneKind === 'mess') {
+    state.ambientSpawnTimer = 0.24 + Math.random() * 0.18;
+    if (state.ambientParticles.length >= HUB_AMBIENT_MAX_PARTICLES) return;
+    const messZone = zones.mess;
+    const nearPurifier =
+      messZone !== null && state.playerX > messZone.x + messZone.w * 0.62;
+    const roll = Math.random();
+    let kind: HubAmbientParticleKind = 'mess_steam';
+    if (nearPurifier && roll < 0.32) {
+      kind = 'mess_drop';
+    } else if (roll < (nearPurifier ? 0.52 : 0.26)) {
+      kind = 'mess_sparkle';
+    }
+    const side = Math.random() < 0.5 ? -1 : 1;
+    state.ambientParticles.push({
+      kind,
+      x: state.playerX + side * (8 + Math.random() * 16),
+      y: state.playerY - 24 + Math.random() * 22,
+      vx: 0,
+      vy: kind === 'mess_sparkle' ? -(16 + Math.random() * 8) : -(18 + Math.random() * 10),
+      gravity: 0,
+      swayPhase: Math.random() * Math.PI * 2,
+      age: 0,
+      life: kind === 'mess_sparkle' ? 0.68 + Math.random() * 0.22 : 0.9 + Math.random() * 0.32,
+    });
+  } else if (zoneKind === 'workbench') {
+    state.ambientSpawnTimer = 0.22 + Math.random() * 0.26;
+    if (state.ambientParticles.length >= HUB_AMBIENT_MAX_PARTICLES) return;
+    // Kick out 1 or 2 crisp little weld sparks
+    const burst = Math.random() < 0.45 ? 2 : 1;
+    for (let b = 0; b < burst; b++) {
+      if (state.ambientParticles.length >= HUB_AMBIENT_MAX_PARTICLES) break;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      state.ambientParticles.push({
+        kind: 'workbench_spark',
+        x: state.playerX + side * (8 + Math.random() * 12),
+        y: state.playerY - 22 + Math.random() * 14,
+        vx: side * (10 + Math.random() * 16),
+        vy: -(24 + Math.random() * 18),
+        gravity: 68,
+        swayPhase: 0,
+        age: 0,
+        life: 0.36 + Math.random() * 0.22,
+      });
+    }
+  }
+}
+
+/**
+ * Draws crisp art-pixel ambient particles for all four Hub corners
+ * (Med-Bay '+', Bunks 'z/Z', Mess steam/sparkles/droplets, Workbench sparks).
+ */
+function drawHubAmbientParticles(
+  ctx: CanvasRenderingContext2D,
+  particles: readonly HubAmbientParticle[]
+): void {
+  if (particles.length === 0) return;
+  const P = HUB_AMBIENT_PX;
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.shadowBlur = 0;
+
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    const t = p.age / p.life;
+    const sway =
+      p.kind === 'workbench_spark'
+        ? 0
+        : Math.round(Math.sin(p.age * (p.kind === 'bunks' ? 3.8 : 5.2) + p.swayPhase)) * P;
+    const x = Math.round(p.x / P) * P + sway;
+    const y = Math.round(p.y / P) * P;
+
+    switch (p.kind) {
+      case 'med': {
+        if (t < 0.22) {
+          ctx.fillStyle = HUB_PAL_OUTLINE;
+          ctx.fillRect(x, y + P * 2, P, P);
+          ctx.fillStyle = HUB_MED_MAIN;
+          ctx.fillRect(x - P, y, P * 3, P);
+          ctx.fillRect(x, y - P, P, P * 3);
+          ctx.fillStyle = HUB_MED_BRIGHT;
+          ctx.fillRect(x, y, P, P);
+        } else if (t < 0.64) {
+          ctx.fillStyle = HUB_PAL_OUTLINE;
+          ctx.fillRect(x, y + P * 2, P, P);
+          ctx.fillRect(x - P, y + P, P, P);
+          ctx.fillRect(x + P, y + P, P, P);
+          ctx.fillStyle = HUB_MED_MAIN;
+          ctx.fillRect(x - P, y, P * 3, P);
+          ctx.fillRect(x, y - P, P, P * 3);
+          ctx.fillStyle = HUB_MED_BRIGHT;
+          ctx.fillRect(x, y, P, P);
+        } else if (t < 0.84) {
+          ctx.fillStyle = HUB_MED_DIM;
+          ctx.fillRect(x, y, P, P);
+          ctx.fillStyle = HUB_MED_MAIN;
+          ctx.fillRect(x - P * 2, y, P, P);
+          ctx.fillRect(x + P * 2, y, P, P);
+          ctx.fillRect(x, y - P * 2, P, P);
+          ctx.fillRect(x, y + P, P, P);
+        } else {
+          ctx.fillStyle = HUB_MED_DIM;
+          ctx.fillRect(x - P, y - P, P, P);
+          ctx.fillStyle = HUB_MED_MAIN;
+          ctx.fillRect(x + P, y - P * 2, P, P);
+        }
+        break;
+      }
+      case 'bunks': {
+        if (t < 0.24) {
+          // Small 3x3 pixel 'z'
+          ctx.fillStyle = HUB_PAL_OUTLINE;
+          ctx.fillRect(x - P, y + P * 2, P * 3, P);
+          ctx.fillStyle = HUB_BUNK_MID;
+          ctx.fillRect(x - P, y - P, P * 3, P);
+          ctx.fillRect(x, y, P, P);
+          ctx.fillRect(x - P, y + P, P * 3, P);
+          ctx.fillStyle = HUB_BUNK_BRIGHT;
+          ctx.fillRect(x + P, y - P, P, P);
+        } else if (t < 0.68) {
+          // Crisp 4x4 pixel 'Z'
+          ctx.fillStyle = HUB_PAL_OUTLINE;
+          ctx.fillRect(x - P, y + P * 3, P * 4, P);
+          ctx.fillStyle = HUB_BUNK_BRIGHT;
+          ctx.fillRect(x - P, y - P, P * 4, P);
+          ctx.fillRect(x + P, y, P, P);
+          ctx.fillRect(x, y + P, P, P);
+          ctx.fillRect(x - P, y + P * 2, P * 4, P);
+          ctx.fillStyle = HUB_BUNK_MID;
+          ctx.fillRect(x, y + P * 2, P * 2, P);
+        } else if (t < 0.86) {
+          // Breaking apart 'Z'
+          ctx.fillStyle = HUB_BUNK_MID;
+          ctx.fillRect(x - P, y - P, P * 2, P);
+          ctx.fillRect(x + P * 2, y - P, P, P);
+          ctx.fillRect(x, y + P, P, P);
+          ctx.fillStyle = HUB_BUNK_DIM;
+          ctx.fillRect(x - P * 2, y + P * 2, P, P);
+          ctx.fillRect(x + P * 2, y + P * 2, P, P);
+        } else {
+          // Twin fading specks
+          ctx.fillStyle = HUB_BUNK_DIM;
+          ctx.fillRect(x - P, y, P, P);
+          ctx.fillStyle = HUB_BUNK_MID;
+          ctx.fillRect(x + P, y - P, P, P);
+        }
+        break;
+      }
+      case 'mess_steam': {
+        if (t < 0.28) {
+          // Compact warm puff rising
+          ctx.fillStyle = HUB_STEAM_BRIGHT;
+          ctx.fillRect(x, y, P * 2, P);
+          ctx.fillStyle = HUB_STEAM_MID;
+          ctx.fillRect(x - P, y + P, P * 2, P);
+        } else if (t < 0.65) {
+          // Curling pixel steam wisp
+          ctx.fillStyle = HUB_STEAM_BRIGHT;
+          ctx.fillRect(x + P, y - P, P * 2, P);
+          ctx.fillStyle = HUB_STEAM_MID;
+          ctx.fillRect(x, y, P * 2, P);
+          ctx.fillStyle = HUB_STEAM_DIM;
+          ctx.fillRect(x - P, y + P, P * 2, P);
+        } else if (t < 0.86) {
+          // Splitting wisp specks
+          ctx.fillStyle = HUB_STEAM_MID;
+          ctx.fillRect(x + P, y - P * 2, P, P);
+          ctx.fillStyle = HUB_STEAM_DIM;
+          ctx.fillRect(x - P, y, P, P);
+          ctx.fillRect(x + P * 2, y - P, P, P);
+        } else {
+          ctx.fillStyle = HUB_STEAM_DIM;
+          ctx.fillRect(x, y - P, P, P);
+        }
+        break;
+      }
+      case 'mess_sparkle': {
+        if (t < 0.3) {
+          ctx.fillStyle = HUB_SPARKLE_BRIGHT;
+          ctx.fillRect(x, y, P, P);
+        } else if (t < 0.68) {
+          ctx.fillStyle = HUB_SPARKLE_DIM;
+          ctx.fillRect(x - P, y, P * 3, P);
+          ctx.fillRect(x, y - P, P, P * 3);
+          ctx.fillStyle = HUB_SPARKLE_BRIGHT;
+          ctx.fillRect(x, y, P, P);
+        } else {
+          ctx.fillStyle = HUB_SPARKLE_DIM;
+          ctx.fillRect(x - P, y - P, P, P);
+          ctx.fillRect(x + P, y + P, P, P);
+        }
+        break;
+      }
+      case 'mess_drop': {
+        if (t < 0.55) {
+          ctx.fillStyle = HUB_PAL_OUTLINE;
+          ctx.fillRect(x, y + P * 2, P, P);
+          ctx.fillStyle = HUB_DROP_MAIN;
+          ctx.fillRect(x, y - P, P, P);
+          ctx.fillRect(x - P, y, P * 2, P * 2);
+          ctx.fillStyle = HUB_DROP_BRIGHT;
+          ctx.fillRect(x - P, y, P, P);
+        } else if (t < 0.82) {
+          ctx.fillStyle = HUB_DROP_BRIGHT;
+          ctx.fillRect(x - P, y, P, P);
+          ctx.fillStyle = HUB_DROP_MAIN;
+          ctx.fillRect(x + P, y - P, P, P);
+        } else {
+          ctx.fillStyle = HUB_DROP_MAIN;
+          ctx.fillRect(x, y - P, P, P);
+        }
+        break;
+      }
+      case 'workbench_spark': {
+        if (t < 0.35) {
+          ctx.fillStyle = HUB_SPARK_MAIN;
+          ctx.fillRect(x - P, y + P, P, P);
+          ctx.fillStyle = HUB_SPARK_BRIGHT;
+          ctx.fillRect(x, y, P, P);
+        } else if (t < 0.72) {
+          ctx.fillStyle = HUB_SPARK_TAIL;
+          ctx.fillRect(x - P, y + P, P, P);
+          ctx.fillStyle = HUB_SPARK_MAIN;
+          ctx.fillRect(x, y, P, P);
+        } else {
+          ctx.fillStyle = HUB_SPARK_TAIL;
+          ctx.fillRect(x, y, P, P);
+        }
+        break;
+      }
+    }
+  }
+
+  ctx.restore();
 }
 
 /**
@@ -449,8 +992,10 @@ function drawHubPlayerSprite(
 
 interface HubSortEntry {
   sortY: number;
-  kind: 'prop' | 'interactable' | 'player';
+  kind: 'prop' | 'menders_prop' | 'menders_decor' | 'interactable' | 'player';
   prop?: HubSceneryProp;
+  mendersProp?: MendersProp;
+  mendersDecorProp?: MendersDecorProp;
   item?: HubInteractableInstance;
 }
 
@@ -466,37 +1011,65 @@ export function renderHubScene(
   classId: ClassId,
   gamepadConnected: boolean,
   topAnchorY?: number,
-  devLegSeamDebug = false
+  devLegSeamDebug = false,
+  reducedMotion = false
 ): void {
   const activeId = state.activeInteractable?.id ?? null;
+  const mendersArena = getMendersRoomArena(arena);
+  const roomArena = state.roomId === 'menders' ? mendersArena : arena;
   ctx.imageSmoothingEnabled = false;
 
-  // Bake once on first frame or resize; reuse cached offscreen canvases thereafter
-  const env = ensureHubEnvironment(viewW, viewH, arena, state.items);
-  state.sceneryColliders = env.colliders;
-
-  // 1. Floor + salvaged walls + decals + bronze/copper cables + animated pulses + under-entity decor
-  renderHubEnvironmentBase(ctx, env, state.worldTime);
-  // Re-assert nearest-neighbor after renderHubEnvironmentBase's ctx.restore()
-  ctx.imageSmoothingEnabled = false;
-
-  // 2. Build zero-alloc Y-sort queue: tall props + existing interactables + player
   hubSortList.length = 0;
+  let mendersShrineCenter: { x: number; y: number } | null = null;
 
-  for (let i = 0; i < env.props.length; i++) {
-    const prop = env.props[i];
-    if (prop.underEntities) continue;
-    hubSortList.push({
-      sortY: prop.sortY,
-      kind: 'prop',
-      prop,
-    });
+  if (state.roomId === 'menders') {
+    const mEnv = ensureMendersEnvironment(viewW, viewH, arena, mendersArena, state.items);
+    state.sceneryColliders = mEnv.colliders;
+    mendersShrineCenter = mEnv.shrineCenter;
+    renderMendersEnvironmentBase(ctx, mEnv, state.worldTime, reducedMotion);
+    ctx.imageSmoothingEnabled = false;
+
+    for (let i = 0; i < mEnv.props.length; i++) {
+      const mProp = mEnv.props[i];
+      hubSortList.push({
+        sortY: mProp.sortY,
+        kind: 'menders_prop',
+        mendersProp: mProp,
+      });
+    }
+    for (let i = 0; i < mEnv.decorProps.length; i++) {
+      const mDecor = mEnv.decorProps[i];
+      hubSortList.push({
+        sortY: mDecor.sortY,
+        kind: 'menders_decor',
+        mendersDecorProp: mDecor,
+      });
+    }
+  } else {
+    // Bake once on first frame or resize; reuse cached offscreen canvases thereafter
+    const env = ensureHubEnvironment(viewW, viewH, arena, state.items);
+    state.sceneryColliders = env.colliders;
+
+    // 1. Floor + salvaged walls + decals + bronze/copper cables + animated pulses + under-entity decor
+    renderHubEnvironmentBase(ctx, env, state.worldTime);
+    // Re-assert nearest-neighbor after renderHubEnvironmentBase's ctx.restore()
+    ctx.imageSmoothingEnabled = false;
+
+    for (let i = 0; i < env.props.length; i++) {
+      const prop = env.props[i];
+      if (prop.underEntities) continue;
+      hubSortList.push({
+        sortY: prop.sortY,
+        kind: 'prop',
+        prop,
+      });
+    }
   }
 
   for (let i = 0; i < state.items.length; i++) {
     const item = state.items[i];
     hubSortList.push({
-      sortY: item.kind === 'door' ? arena.y - 10 : item.rect.y + item.rect.h,
+      sortY: item.kind === 'door' ? roomArena.y - 10 : item.rect.y + item.rect.h,
       kind: 'interactable',
       item,
     });
@@ -509,12 +1082,16 @@ export function renderHubScene(
 
   hubSortList.sort((a, b) => a.sortY - b.sortY);
 
-  // 3. Draw sorted entities using untouched existing hubRenderer functions
+  // 3. Draw sorted entities using existing hubRenderer & Menders room painters
   for (let i = 0; i < hubSortList.length; i++) {
     const entry = hubSortList[i];
     ctx.imageSmoothingEnabled = false;
     if (entry.kind === 'prop' && entry.prop) {
       drawHubSceneryProp(ctx, entry.prop, state.worldTime);
+    } else if (entry.kind === 'menders_prop' && entry.mendersProp) {
+      drawMendersProp(ctx, entry.mendersProp, state.worldTime, reducedMotion);
+    } else if (entry.kind === 'menders_decor' && entry.mendersDecorProp) {
+      drawMendersDecorProp(ctx, entry.mendersDecorProp, state.worldTime, reducedMotion);
     } else if (entry.kind === 'interactable' && entry.item) {
       const item = entry.item;
       const isActive = item.id === activeId;
@@ -533,8 +1110,17 @@ export function renderHubScene(
         case 'upgrades':
           drawUpgradesTerminal(ctx, item, isActive, state.worldTime);
           break;
+        case 'archive':
+          drawArchiveTerminal(ctx, item, isActive, state.worldTime);
+          break;
         case 'door':
           drawDoor(ctx, item, isActive, state.worldTime);
+          break;
+        case 'menders_cradle':
+          drawMendersCradleItem(ctx, item, isActive, state.worldTime, reducedMotion);
+          break;
+        case 'menders_bench':
+          drawMendersBenchItem(ctx, item, isActive, state.worldTime, reducedMotion);
           break;
       }
     } else if (entry.kind === 'player') {
@@ -542,9 +1128,44 @@ export function renderHubScene(
     }
   }
 
-  // 4. Floating label/prompt for the single active closest interactable
-  drawHubActivePrompt(ctx, state.activeInteractable, gamepadConnected);
+  // 4. Ambient particles (Hub corners OR Menders subtle light shafts & drifting dust motes)
+  if (state.roomId === 'hub') {
+    drawHubAmbientParticles(ctx, state.ambientParticles);
+  } else if (mendersShrineCenter) {
+    drawMendersAtmosphere(ctx, mendersArena, mendersShrineCenter, state.worldTime, reducedMotion);
+  }
 
-  // 5. Hub minimap in top-right (untouched)
-  drawHubMinimap(ctx, viewW, arena, state.playerX, state.playerY, state.items, activeId, topAnchorY);
+  // 5. Floating label/prompt + optional inspection quote
+  if (state.fadePhase !== 'out') {
+    drawHubActivePrompt(ctx, state.activeInteractable, gamepadConnected);
+    if (state.inspectQuote) {
+      drawHubInspectQuote(ctx, viewW, viewH, roomArena, state.inspectQuote);
+    }
+  }
+
+  // 6. Dual-room Hub + Menders minimap in top-right (same HUD rule)
+  const hubItems = state.roomId === 'hub' ? state.items : buildHubLayout(arena);
+  const mendersItems = state.roomId === 'menders' ? state.items : buildMendersRoomLayout(mendersArena);
+  drawHubMinimap(
+    ctx,
+    viewW,
+    state.roomId,
+    arena,
+    mendersArena,
+    state.playerX,
+    state.playerY,
+    hubItems,
+    mendersItems,
+    activeId,
+    topAnchorY
+  );
+
+  // 7. Short stepped room-transition fade veil
+  if (state.fadeAlpha > 0) {
+    ctx.save();
+    ctx.globalAlpha = state.fadeAlpha;
+    ctx.fillStyle = '#05080f';
+    ctx.fillRect(0, 0, viewW, viewH);
+    ctx.restore();
+  }
 }

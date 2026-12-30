@@ -22,7 +22,8 @@ export interface ProgressionTierCurveEntry {
  * Single Source of Truth for seasonal Gray -> Green -> Blue -> Purple -> Exotic XP progression.
  * Shared identically by Loadout Starting Perks and all Loadout/Faction Weapons.
  *
- * Calibrated for a ~7–10 day vertical climb at 2–5 daily full 3-Lair clears (~468 XP/run baseline),
+ * Calibrated for a ~7–10 day vertical climb at 2–5 daily full 3-Lair clears (~468 XP/run baseline;
+ * combat XP is 2 per kill and 40 per boss with the extraction bonus disabled — baseline to be re-verified by playtest),
  * leaving ~2.5–3 weeks in a monthly season for maxed builds, alt classes, and Endless pushes:
  * - Gray -> Green:      900 XP  (~1.9 clears; unlocks on clear #2, cumulative 900)
  * - Green -> Blue:    2,100 XP  (~4.5 clears, cumulative 3,000; ~6.4 clears total)
@@ -103,11 +104,12 @@ export const PROGRESSION_XP_CURVE: Readonly<Record<PerkTier, ProgressionTierCurv
  * Pending XP earned mid-run is ONLY committed to permanent save state upon successful Exfil.
  */
 export const PROGRESSION_XP_AWARDS = {
-  perKill: 1,
-  perBossKill: 25,
-  exfilClearBase: 75,
-  exfilClearPerActBonus: 15,
-  exfilBossDefeatedBonus: 30,
+  perKill: 2,
+  perBossKill: 40,
+  // Extraction completion bonus XP is intentionally disabled; raise these values to restore it.
+  exfilClearBase: 0,
+  exfilClearPerActBonus: 0,
+  exfilBossDefeatedBonus: 0,
   emergencyBailoutMultiplier: 0.5,
 } as const;
 
@@ -232,7 +234,7 @@ export interface TierProgressView {
 }
 
 export interface PostExfilProgressItem {
-  kind: 'weapon' | 'perk';
+  kind: 'weapon' | 'perk' | 'core';
   id: string;
   name: string;
   isFactionWeapon?: boolean;
@@ -250,6 +252,97 @@ export interface PostExfilProgressItem {
   remainingXpToNext: number | null;
   leveledUp: boolean;
 }
+
+export const SEASONAL_CORE_ID = 's1-orphaned-stabilizer' as const;
+
+export const SEASONAL_CORE_XP_AWARDS = {
+  perDataCrate: 12,
+  perTerminal: 20,
+} as const;
+
+export interface SeasonalCoreRecord {
+  id: string;
+  tier: PerkTier;
+  xp: number;
+}
+
+export interface SeasonalCoreTierEffect {
+  tier: PerkTier;
+  rank: 1 | 2 | 3 | 4 | 5;
+  title: string;
+  bullets: readonly string[];
+  flavor: string;
+  isExoticGlitch?: boolean;
+}
+
+export interface SeasonalCoreDef {
+  id: string;
+  seasonLabel: string;
+  name: string;
+  slotLabel: string;
+  subtitle: string;
+  tiers: Readonly<Record<PerkTier, SeasonalCoreTierEffect>>;
+}
+
+export const ORPHANED_STABILIZER_DEF: SeasonalCoreDef = {
+  id: SEASONAL_CORE_ID,
+  seasonLabel: 'Season 1',
+  name: 'Orphaned Stabilizer',
+  slotLabel: 'Active Seasonal Core',
+  subtitle: 'Neutral Tether Countermeasure · Always Active',
+  tiers: {
+    gray: {
+      tier: 'gray',
+      rank: 1,
+      title: 'Stasis Pulse',
+      bullets: [
+        'Taking damage below 25% HP triggers a Stasis Pulse (1 charge per room).',
+        'Clears nearby enemy projectiles, knocks foes back, and grants +18 Overshield (3s).',
+      ],
+      flavor: 'Recovered from a dead Tether housing. No faction stamp. No foundry serial.',
+    },
+    green: {
+      tier: 'green',
+      rank: 2,
+      title: 'Recharge Matrix',
+      bullets: [
+        'Stasis Pulse recharges on a 20s cooldown; pulse radius +20% and Overshield +26 (4.5s).',
+        'Picking up Shards shaves 1.5s and cracking Data Crates shaves 6.0s off cooldown.',
+      ],
+      flavor: 'Its calibration rings align to Crucible frequency drift—yet predate Sector 1.',
+    },
+    blue: {
+      tier: 'blue',
+      rank: 3,
+      title: 'Pulse Overclock',
+      bullets: [
+        'Triggering Stasis Pulse grants +30% Fire Rate and +1 Pierce for 3.5s.',
+      ],
+      flavor: 'Telemetry shows micro-surges synchronized to your neural rhythm.',
+    },
+    purple: {
+      tier: 'purple',
+      rank: 4,
+      title: 'Boss Resonance',
+      bullets: [
+        'Stasis Pulse applies Fracture (+20% damage taken, 4s) to struck enemies and bosses.',
+        'Holds 2 charges inside Boss Rooms and during an active Sector Purge.',
+      ],
+      flavor: 'Unidentified signal packets echo inside the core whenever the Sector destabilizes.',
+    },
+    exotic: {
+      tier: 'exotic',
+      rank: 5,
+      title: 'Emergency Override',
+      bullets: [
+        'Once per run, lethal damage triggers an Emergency Override instead of desync.',
+        'Restores 35% Max HP, grants 2.0s invulnerability, and unleashes an arena-wide Stasis Pulse.',
+      ],
+      flavor: '// UNLOCKED_ARCHIVE: THE TETHER DID NOT DROP YOU HERE TO LEAVE.',
+      isExoticGlitch: true,
+    },
+  },
+};
 
 export function rarityToPerkTier(rarity: Rarity): PerkTier {
   switch (rarity) {
@@ -442,6 +535,7 @@ export function calculateExfilBonusXp(params: {
   const actBonus = Math.max(0, safeAct - 1) * PROGRESSION_XP_AWARDS.exfilClearPerActBonus;
   const bossBonus = params.bossDefeated ? PROGRESSION_XP_AWARDS.exfilBossDefeatedBonus : 0;
   const raw = PROGRESSION_XP_AWARDS.exfilClearBase + actBonus + bossBonus;
+  if (raw === 0) return 0;
   if (params.isEmergencyBailout) {
     return Math.max(1, Math.round(raw * PROGRESSION_XP_AWARDS.emergencyBailoutMultiplier));
   }

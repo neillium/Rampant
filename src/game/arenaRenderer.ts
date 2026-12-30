@@ -35,11 +35,43 @@ import {
   renderPixelCoolantPuddles,
   renderPixelPowerSurgeZones,
 } from './hazardPixelSprites';
+import { drawPixelArc, drawPixelArcDots } from './fxSprites';
 
 // ==================== CONFIGURABLE CONSTANTS ====================
 export type ArenaBiomeStrategy = 'perRoom' | 'perRun';
 
 export type ArcAnomalyPhase = 'idle' | 'telegraph' | 'surge' | 'cooldown';
+
+export type ThermalGratePhase = 'cool' | 'warning' | 'burst';
+
+export const THERMAL_GRATE_COOL_SEC = 2.0;
+export const THERMAL_GRATE_WARN_SEC = 0.8;
+export const THERMAL_GRATE_BURST_SEC = 1.2;
+export const THERMAL_GRATE_CYCLE_SEC =
+  THERMAL_GRATE_COOL_SEC + THERMAL_GRATE_WARN_SEC + THERMAL_GRATE_BURST_SEC; // 4.0s
+export const THERMAL_GRATE_STAGGER_SEC = 1.35;
+
+export function getThermalGrateState(
+  worldTime: number,
+  staggerIndex: number
+): { phase: ThermalGratePhase; phaseProgress: number } {
+  const offset = staggerIndex * THERMAL_GRATE_STAGGER_SEC;
+  const t = ((worldTime + offset) % THERMAL_GRATE_CYCLE_SEC + THERMAL_GRATE_CYCLE_SEC) % THERMAL_GRATE_CYCLE_SEC;
+  if (t < THERMAL_GRATE_COOL_SEC) {
+    return { phase: 'cool', phaseProgress: t / THERMAL_GRATE_COOL_SEC };
+  }
+  if (t < THERMAL_GRATE_COOL_SEC + THERMAL_GRATE_WARN_SEC) {
+    return {
+      phase: 'warning',
+      phaseProgress: (t - THERMAL_GRATE_COOL_SEC) / THERMAL_GRATE_WARN_SEC,
+    };
+  }
+  return {
+    phase: 'burst',
+    phaseProgress:
+      (t - THERMAL_GRATE_COOL_SEC - THERMAL_GRATE_WARN_SEC) / THERMAL_GRATE_BURST_SEC,
+  };
+}
 
 export interface ArcAnomalyTrailNode {
   x: number;
@@ -608,14 +640,14 @@ export class ArenaRenderer {
     return this.reducedMotion;
   }
 
-  /** Renders the in-world square AI Thermal Exhaust Vent floor tile with Purge heat reactivity and step feedback. */
+  /** Renders the square pixel-art THERMAL GRATE (brass frame, corner bolts, dark pit, horizontal bars, heat cycle). */
   public renderHazardVent(
     ctx: CanvasRenderingContext2D,
     pos: { x: number; y: number },
     radius: number,
     worldTime: number,
-    isPurgeActive: boolean,
-    playerInside: boolean
+    staggerIndex: number,
+    _isPurgeActive?: boolean
   ): void {
     const cx = Math.round(pos.x / 2) * 2;
     const cy = Math.round(pos.y / 2) * 2;
@@ -624,166 +656,380 @@ export class ArenaRenderer {
     const x0 = cx - half;
     const y0 = cy - half;
     const reduced = this.reducedMotion;
-
-    // 0.85s damage-tick pulse phase during Purge Overclock
-    const tickCycle = reduced ? 0 : (worldTime % 0.85) / 0.85;
-    const purgePulse = isPurgeActive ? Math.max(0, 1 - tickCycle * 2.2) : 0;
-    const stepFlash = playerInside && (reduced || Math.floor(worldTime * 8) % 2 === 0);
+    const state = getThermalGrateState(worldTime, staggerIndex);
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     ctx.shadowBlur = 0;
 
-    // 1. Interior crimson wash (~0.16-0.22 opacity) + subtle pixel scanlines
-    ctx.fillStyle = playerInside
-      ? 'rgba(255, 107, 129, 0.26)'
-      : isPurgeActive
-      ? `rgba(255, 59, 92, ${(0.2 + purgePulse * 0.08).toFixed(3)})`
-      : 'rgba(255, 59, 92, 0.17)';
-    ctx.fillRect(x0 + 2, y0 + 2, size - 4, size - 4);
+    // 1. Dark recessed pit fill (exact footprint inside the brass frame)
+    const frameW = 6;
+    const pitX = x0 + frameW;
+    const pitY = y0 + frameW;
+    const pitS = size - frameW * 2;
+    ctx.fillStyle = '#090D16';
+    ctx.fillRect(pitX, pitY, pitS, pitS);
 
-    ctx.fillStyle = isPurgeActive ? 'rgba(255, 107, 43, 0.14)' : 'rgba(255, 59, 92, 0.1)';
-    for (let sy = y0 + 4; sy < y0 + size - 4; sy += 4) {
-      ctx.fillRect(x0 + 4, sy, size - 8, 2);
-    }
-
-    // 2. Outer 2px #0B1020 backing frame
-    ctx.fillStyle = '#0B1020';
-    ctx.fillRect(x0 - 2, y0 - 2, size + 4, 2);
-    ctx.fillRect(x0 - 2, y0 + size, size + 4, 2);
-    ctx.fillRect(x0 - 2, y0, 2, size);
-    ctx.fillRect(x0 + size, y0, 2, size);
-
-    // 3. High-contrast 3px dashed border + bright corner brackets
-    const borderCol = stepFlash
-      ? '#FFF1F2'
-      : playerInside
-      ? '#FF8FA3'
-      : isPurgeActive && purgePulse > 0.45
-      ? '#FFE3A0'
-      : isPurgeActive
-      ? '#FF3B5C'
-      : '#FF3B5C';
-    const bracketCol = stepFlash
-      ? '#FFFFFF'
-      : playerInside
-      ? '#FFE3A0'
-      : isPurgeActive
-      ? purgePulse > 0.45
-        ? '#FFE3A0'
-        : '#FF6B2B'
-      : '#FF6B2B';
-
-    // Dashed 3px perimeter segments
-    ctx.fillStyle = borderCol;
-    const dashStep = 10;
-    const dashLen = 6;
-    for (let dx = 6; dx <= size - 12; dx += dashStep) {
-      const segW = Math.min(dashLen, size - 6 - dx);
-      if (segW > 0) {
-        ctx.fillRect(x0 + dx, y0, segW, 3);
-        ctx.fillRect(x0 + dx, y0 + size - 3, segW, 3);
+    // 2. Heat glowing underneath the horizontal bars
+    if (state.phase === 'cool') {
+      // Dim cool embers deep inside pit
+      ctx.fillStyle = '#1E1115';
+      ctx.fillRect(pitX + 2, pitY + 2, pitS - 4, pitS - 4);
+      ctx.fillStyle = '#3B181E';
+      ctx.fillRect(pitX + 6, pitY + 6, pitS - 12, pitS - 12);
+    } else if (state.phase === 'warning') {
+      // Glow builds and pulses smoothly through amber-orange (static color step under reduced motion)
+      const pulse = reduced ? 0.65 : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(worldTime * 16));
+      const intensity = Math.min(1, 0.25 + state.phaseProgress * 0.75) * pulse;
+      ctx.fillStyle = '#4A180D';
+      ctx.fillRect(pitX + 2, pitY + 2, pitS - 4, pitS - 4);
+      ctx.globalAlpha = Math.max(0.25, intensity);
+      ctx.fillStyle = state.phaseProgress > 0.55 ? '#F59E0B' : '#EA580C';
+      ctx.fillRect(pitX + 2, pitY + 2, pitS - 4, pitS - 4);
+      ctx.fillStyle = '#FBBF24';
+      const innerPad = Math.max(4, Math.round((1 - state.phaseProgress * 0.5) * 10 / 2) * 2);
+      if (pitS - innerPad * 2 > 0) {
+        ctx.fillRect(pitX + innerPad, pitY + innerPad, pitS - innerPad * 2, pitS - innerPad * 2);
       }
-    }
-    for (let dy = 6; dy <= size - 12; dy += dashStep) {
-      const segH = Math.min(dashLen, size - 6 - dy);
-      if (segH > 0) {
-        ctx.fillRect(x0, y0 + dy, 3, segH);
-        ctx.fillRect(x0 + size - 3, y0 + dy, 3, segH);
+      ctx.globalAlpha = 1;
+    } else {
+      // BURST: bright roaring heat/flames filling the grate pit
+      const flameTick = reduced ? 0 : Math.floor(worldTime * 12) % 3;
+      ctx.fillStyle = '#DC2626';
+      ctx.fillRect(pitX, pitY, pitS, pitS);
+      ctx.fillStyle = '#F97316';
+      ctx.fillRect(pitX + 2, pitY + 2, pitS - 4, pitS - 4);
+      ctx.fillStyle = '#FBBF24';
+      ctx.fillRect(pitX + 6, pitY + 6, pitS - 12, pitS - 12);
+      ctx.fillStyle = '#FFE3A0';
+      const hotInset = reduced ? 10 : 8 + (flameTick % 2) * 2;
+      if (pitS - hotInset * 2 > 0) {
+        ctx.fillRect(pitX + hotInset, pitY + hotInset, pitS - hotInset * 2, pitS - hotInset * 2);
       }
     }
 
-    // Thick 3px corner L-brackets
-    const bLen = Math.min(12, Math.round(half * 0.38));
-    ctx.fillStyle = bracketCol;
-    // Top-left
-    ctx.fillRect(x0, y0, bLen, 3);
-    ctx.fillRect(x0, y0, 3, bLen);
-    // Top-right
-    ctx.fillRect(x0 + size - bLen, y0, bLen, 3);
-    ctx.fillRect(x0 + size - 3, y0, 3, bLen);
-    // Bottom-left
-    ctx.fillRect(x0, y0 + size - 3, bLen, 3);
-    ctx.fillRect(x0, y0 + size - bLen, 3, bLen);
-    // Bottom-right
-    ctx.fillRect(x0 + size - bLen, y0 + size - 3, bLen, 3);
-    ctx.fillRect(x0 + size - 3, y0 + size - bLen, 3, bLen);
-
-    // Alternating diagonal hazard chevron ticks along the inner edge
-    const tickSpacing = 12;
-    for (let o = 8; o <= size - 12; o += tickSpacing) {
-      const even = Math.floor(o / tickSpacing) % 2 === 0;
-      ctx.fillStyle = even ? bracketCol : borderCol;
-      // Top & bottom inner edge diagonal 2x2 ticks
-      ctx.fillRect(x0 + o, y0 + 4, 2, 2);
-      ctx.fillRect(x0 + o + 2, y0 + 6, 2, 2);
-      ctx.fillRect(x0 + o, y0 + size - 6, 2, 2);
-      ctx.fillRect(x0 + o + 2, y0 + size - 8, 2, 2);
-      // Left & right inner edge diagonal 2x2 ticks
-      ctx.fillRect(x0 + 4, y0 + o, 2, 2);
-      ctx.fillRect(x0 + 6, y0 + o + 2, 2, 2);
-      ctx.fillRect(x0 + size - 6, y0 + o, 2, 2);
-      ctx.fillRect(x0 + size - 8, y0 + o + 2, 2, 2);
-    }
-
-    // 4. Bold recessed square center pixel floor grate (#0B1020 / #1C2740)
-    const grateHalf = Math.max(12, Math.round(Math.min(18, half * 0.56) / 2) * 2);
-    const gx = cx - grateHalf;
-    const gy = cy - grateHalf;
-    const gSize = grateHalf * 2;
-
-    // Outer grate housing & recessed shadow rim
-    ctx.fillStyle = '#0B1020';
-    ctx.fillRect(gx - 2, gy - 2, gSize + 4, gSize + 4);
-    ctx.fillStyle = '#1C2740';
-    ctx.fillRect(gx, gy, gSize, gSize);
-    ctx.fillStyle = '#0B1020';
-    ctx.fillRect(gx + 3, gy + 3, gSize - 6, gSize - 6);
-
-    // Glowing crimson-amber exhaust slits peeking through horizontal grate bars
-    const flicker = reduced ? 0 : Math.floor(worldTime * 3) % 2;
-    const slitGlowOuter = isPurgeActive ? '#FF6B2B' : '#FF3B5C';
-    const slitGlowCore = isPurgeActive
-      ? '#FFE3A0'
-      : flicker === 0
-      ? '#FF6B2B'
-      : '#F59E0B';
-    const barStep = 6;
-    for (let by = gy + 5; by <= gy + gSize - 8; by += barStep) {
-      // Glowing slit inside recessed well
-      ctx.fillStyle = slitGlowOuter;
-      ctx.fillRect(gx + 4, by, gSize - 8, 3);
-      ctx.fillStyle = slitGlowCore;
-      ctx.fillRect(gx + 7, by + 1, gSize - 14, 2);
-      // Heavy steel horizontal grate bar
-      ctx.fillStyle = '#1C2740';
-      ctx.fillRect(gx + 3, by + 3, gSize - 6, 3);
+    // 3. Horizontal steel/iron grate bars with underside drop shadow
+    const barPitch = 8;
+    const barH = 4;
+    for (let by = pitY + 4; by <= pitY + pitS - 4; by += barPitch) {
+      // Underside shadow
       ctx.fillStyle = '#0B1020';
-      ctx.fillRect(gx + 3, by + 5, gSize - 6, 1);
+      ctx.fillRect(pitX, by + barH - 1, pitS, 2);
+      // Main iron bar body
+      ctx.fillStyle = state.phase === 'burst' ? '#33292E' : '#1E293B';
+      ctx.fillRect(pitX, by, pitS, barH - 1);
+      // Top edge specular highlight (catches warm glow during warning/burst)
+      ctx.fillStyle =
+        state.phase === 'burst'
+          ? '#FDBA74'
+          : state.phase === 'warning'
+          ? '#94A3B8'
+          : '#334155';
+      ctx.fillRect(pitX, by, pitS, 1);
     }
-    // Center vertical grate spine locking the bars
-    ctx.fillStyle = '#0B1020';
-    ctx.fillRect(cx - 2, gy + 3, 4, gSize - 6);
-    ctx.fillStyle = '#1C2740';
-    ctx.fillRect(cx - 1, gy + 3, 2, gSize - 6);
 
-    // 5. Tiny 2x2 crimson/amber sparks rising upward (higher frequency during Purge)
-    const sparkCount = isPurgeActive ? 5 : 2;
-    const stepTime = reduced ? 0 : Math.floor(worldTime * 4) / 4;
-    for (let i = 0; i < sparkCount; i++) {
-      const cycle = ((stepTime * (isPurgeActive ? 0.85 : 0.55) + i * 0.37) % 1 + 1) % 1;
-      const spreadX = ((i * 19 + 7) % Math.max(8, gSize - 10)) - Math.floor((gSize - 10) * 0.5);
-      const sx = Math.round((cx + spreadX) / 2) * 2;
-      const sy = Math.round((cy + 4 - cycle * (half * 0.85)) / 2) * 2;
-      ctx.globalAlpha = cycle < 0.72 ? 0.92 : 0.42;
-      ctx.fillStyle = isPurgeActive
-        ? i % 2 === 0
-          ? '#FFE3A0'
-          : '#FF6B2B'
-        : i % 2 === 0
-        ? '#FF6B2B'
-        : '#FF3B5C';
-      ctx.fillRect(sx, sy, 2, 2);
+    // Recessed vertical center rib locking bars together
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(cx - 2, pitY, 4, pitS);
+    ctx.fillStyle = state.phase === 'burst' ? '#4B322C' : '#263449';
+    ctx.fillRect(cx - 1, pitY, 2, pitS);
+
+    // 4. Chunky brass outer frame with #0B1020 outline & bevel shading
+    // Outer dark pixel outline (aligned cleanly to the exact square edge)
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(x0, y0, size, 2);
+    ctx.fillRect(x0, y0 + size - 2, size, 2);
+    ctx.fillRect(x0, y0, 2, size);
+    ctx.fillRect(x0 + size - 2, y0, 2, size);
+
+    // Mid brass border
+    ctx.fillStyle = '#C9A24A';
+    ctx.fillRect(x0 + 2, y0 + 2, size - 4, 4);
+    ctx.fillRect(x0 + 2, y0 + size - 6, size - 4, 4);
+    ctx.fillRect(x0 + 2, y0 + 2, 4, size - 4);
+    ctx.fillRect(x0 + size - 6, y0 + 2, 4, size - 4);
+
+    // Lit bevel on top & left inner/outer brass face
+    ctx.fillStyle = state.phase === 'burst' ? '#FFE3A0' : '#E8C97A';
+    ctx.fillRect(x0 + 2, y0 + 2, size - 4, 2);
+    ctx.fillRect(x0 + 2, y0 + 2, 2, size - 4);
+
+    // Shadow bevel on bottom & right brass face
+    ctx.fillStyle = '#7C5E2A';
+    ctx.fillRect(x0 + 2, y0 + size - 4, size - 4, 2);
+    ctx.fillRect(x0 + size - 4, y0 + 2, 2, size - 4);
+
+    // Inner pit rim outline separating brass frame from dark pit
+    ctx.fillStyle = '#0B1020';
+    ctx.fillRect(pitX, pitY, pitS, 2);
+    ctx.fillRect(pitX, pitY + pitS - 2, pitS, 2);
+    ctx.fillRect(pitX, pitY, 2, pitS);
+    ctx.fillRect(pitX + pitS - 2, pitY, 2, pitS);
+
+    // 5. Four corner brass bolts
+    const boltOffsets = [
+      [x0 + 2, y0 + 2],
+      [x0 + size - 6, y0 + 2],
+      [x0 + 2, y0 + size - 6],
+      [x0 + size - 6, y0 + size - 6],
+    ];
+    for (const [bx, by] of boltOffsets) {
+      ctx.fillStyle = '#0B1020';
+      ctx.fillRect(bx, by, 4, 4);
+      ctx.fillStyle = '#7C5E2A';
+      ctx.fillRect(bx + 1, by + 1, 2, 2);
+      ctx.fillStyle = state.phase === 'burst' ? '#FFF7ED' : '#FFE3A0';
+      ctx.fillRect(bx + 1, by + 1, 1, 1);
+    }
+
+    // 6. BURST flames & rising 2x2 pixel sparks (dropped when reduced motion is enabled)
+    if (state.phase === 'burst' && !reduced) {
+      const stepT = Math.floor(worldTime * 10) / 10;
+      const flameCount = Math.max(4, Math.floor(pitS / 10));
+      for (let i = 0; i < flameCount; i++) {
+        const seed = i * 17 + staggerIndex * 31;
+        const lane = (i + 0.5) / flameCount;
+        const fx = Math.round((pitX + 4 + lane * (pitS - 8)) / 2) * 2;
+        const baseY = Math.round((pitY + 10 + ((seed + Math.floor(stepT * 5) * 7) % Math.max(8, pitS - 18))) / 2) * 2;
+        const fh = 6 + ((seed + Math.floor(stepT * 9)) % 8);
+        ctx.fillStyle = '#FF6B2B';
+        ctx.fillRect(fx - 2, baseY - fh, 6, fh);
+        ctx.fillStyle = '#FBBF24';
+        ctx.fillRect(fx, baseY - fh + 2, 4, Math.max(2, fh - 2));
+        ctx.fillStyle = '#FFFBEB';
+        ctx.fillRect(fx, baseY - 2, 2, 2);
+      }
+
+      const sparkCount = 6;
+      for (let i = 0; i < sparkCount; i++) {
+        const cycle = ((stepT * 1.1 + i * 0.31 + staggerIndex * 0.19) % 1 + 1) % 1;
+        const spreadX = ((i * 23 + staggerIndex * 11) % Math.max(8, pitS - 8)) - Math.floor((pitS - 8) * 0.5);
+        const sx = Math.round((cx + spreadX) / 2) * 2;
+        const sy = Math.round((cy + pitS * 0.25 - cycle * (half + 12)) / 2) * 2;
+        ctx.globalAlpha = cycle < 0.72 ? 0.95 : 0.45;
+        ctx.fillStyle = i % 2 === 0 ? '#FFE3A0' : '#FF6B2B';
+        ctx.fillRect(sx, sy, 2, 2);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders the pixel-art octagonal TETHER CRADLE used by both `extraction_beacon`
+   * and the boss tether extraction ring. Drawn below actors so the player renders on top.
+   */
+  public renderTetherCradle(
+    ctx: CanvasRenderingContext2D,
+    pos: { x: number; y: number },
+    radius: number,
+    progress: number,
+    worldTime: number,
+    purgeActive: boolean,
+    opts?: {
+      showSafeZoneOutline?: boolean;
+      playerInside?: boolean;
+      beaconType?: 'green' | 'blue' | 'red';
+    }
+  ): void {
+    const cx = Math.round(pos.x / 2) * 2;
+    const cy = Math.round(pos.y / 2) * 2;
+    const reduced = this.reducedMotion;
+    const clampedProg = Math.max(0, Math.min(1, progress));
+    const isIdle = clampedProg <= 0.002;
+    const cradleR = Math.max(28, Math.round((radius * 0.88) / 2) * 2);
+    const scale = Math.max(0.9, Math.min(2.2, radius / 48));
+
+    // Palette: Green, Blue, or Red beacon variant
+    const beaconType = opts?.beaconType ?? (purgeActive ? 'red' : 'green');
+    const pal =
+      beaconType === 'red'
+        ? {
+            dim: '#450A0A',
+            outer: '#DC2626',
+            mid: '#F87171',
+            bright: '#FECACA',
+            ringRgba: '248, 113, 113',
+          }
+        : beaconType === 'blue'
+          ? {
+              dim: '#082f49',
+              outer: '#0284c7',
+              mid: '#38bdf8',
+              bright: '#bae6fd',
+              ringRgba: '56, 189, 248',
+            }
+          : {
+              dim: '#064E3B',
+              outer: '#10B981',
+              mid: '#34D399',
+              bright: '#A7F3D0',
+              ringRgba: '52, 211, 153',
+            };
+
+    const drawOctagonPath = (r: number) => {
+      const cut = Math.round((r * 0.42) / 2) * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - r + cut, cy - r);
+      ctx.lineTo(cx + r - cut, cy - r);
+      ctx.lineTo(cx + r, cy - r + cut);
+      ctx.lineTo(cx + r, cy + r - cut);
+      ctx.lineTo(cx + r - cut, cy + r);
+      ctx.lineTo(cx - r + cut, cy + r);
+      ctx.lineTo(cx - r, cy + r - cut);
+      ctx.lineTo(cx - r, cy - r + cut);
+      ctx.closePath();
+    };
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
+
+    // Optional faint safe-zone pixel ring outline at exact existing radius (for boss tether)
+    if (opts?.showSafeZoneOutline) {
+      const px = Math.max(1, this.artPx);
+      const pulseStep = reduced ? 0 : Math.floor(worldTime * 3) % 2;
+      const safeR = Math.round(radius / px) * px;
+      ctx.fillStyle = opts.playerInside
+        ? `rgba(${pal.ringRgba}, ${pulseStep === 0 ? 0.34 : 0.48})`
+        : `rgba(251, 191, 36, ${pulseStep === 0 ? 0.28 : 0.42})`;
+      drawPixelArcDots(ctx, cx, cy, safeR, 0, Math.PI * 2, 10, px);
+      if (!reduced && pulseStep === 1) {
+        ctx.fillStyle = opts.playerInside
+          ? `rgba(${pal.ringRgba}, 0.22)`
+          : 'rgba(251, 191, 36, 0.2)';
+        drawPixelArcDots(ctx, cx, cy, safeR + px * 2, 0.12, Math.PI * 2 + 0.12, 14, px);
+      }
+    }
+
+    // 1. Octagonal brass platform with dark #0B1020 backing outline
+    drawOctagonPath(cradleR + 2);
+    ctx.fillStyle = '#0B1020';
+    ctx.fill();
+
+    drawOctagonPath(cradleR);
+    ctx.fillStyle = '#7C5E2A';
+    ctx.fill();
+
+    const rimThick = Math.max(4, Math.round((4 * scale) / 2) * 2);
+    drawOctagonPath(cradleR - Math.max(2, Math.round(rimThick * 0.35 / 2) * 2));
+    ctx.fillStyle = '#C9A24A';
+    ctx.fill();
+
+    // Inner recessed steel-slate octagon deck
+    const innerR = cradleR - rimThick;
+    drawOctagonPath(innerR + 2);
+    ctx.fillStyle = '#0B1020';
+    ctx.fill();
+
+    drawOctagonPath(innerR);
+    ctx.fillStyle = '#151E2E';
+    ctx.fill();
+
+    // Subtle deck plating cross lines (crisp 2px pixel seams)
+    ctx.fillStyle = '#0F1624';
+    ctx.fillRect(cx - innerR + 4, cy - 1, (innerR - 4) * 2, 2);
+    ctx.fillRect(cx - 1, cy - innerR + 4, 2, (innerR - 4) * 2);
+
+    // 2. Corner pylon positions (NE, SE, SW, NW -> light at 25%, 50%, 75%, 100%)
+    const pDist = Math.round((cradleR * 0.68) / 2) * 2;
+    const pylonCoords: Array<{ x: number; y: number; threshold: number }> = [
+      { x: cx + pDist, y: cy - pDist, threshold: 0.25 }, // 25% NE
+      { x: cx + pDist, y: cy + pDist, threshold: 0.5 },  // 50% SE
+      { x: cx - pDist, y: cy + pDist, threshold: 0.75 }, // 75% SW
+      { x: cx - pDist, y: cy - pDist, threshold: 1.0 },  // 100% NW
+    ];
+
+    // 3. Draw pixel beams from each lit pylon (25/50/75/100%) to the center core
+    const beamOuterW = Math.max(4, Math.round(3.2 * scale / 2) * 2);
+    const beamCoreW = Math.max(2, Math.round(beamOuterW * 0.5));
+    const drawPixelBeam = (x1: number, y1: number, x2: number, y2: number, sizePx: number, color: string) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 2));
+      const halfSz = Math.floor(sizePx * 0.5);
+      ctx.fillStyle = color;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const bx = Math.round((x1 + dx * t) / 2) * 2;
+        const by = Math.round((y1 + dy * t) / 2) * 2;
+        ctx.fillRect(bx - halfSz, by - halfSz, sizePx, sizePx);
+      }
+    };
+
+    for (const pylon of pylonCoords) {
+      if (clampedProg >= pylon.threshold) {
+        drawPixelBeam(pylon.x, pylon.y, cx, cy, beamOuterW + 2, pal.outer);
+        drawPixelBeam(pylon.x, pylon.y, cx, cy, beamOuterW, pal.mid);
+        drawPixelBeam(pylon.x, pylon.y, cx, cy, beamCoreW, pal.bright);
+      }
+    }
+
+    // 4. Glowing center core socket
+    const corePulse = reduced ? 0.6 : 0.5 + 0.5 * Math.sin(worldTime * (isIdle ? 3.2 : 7.5));
+    const coreR = Math.max(10, Math.round((cradleR * 0.3) / 2) * 2);
+    drawOctagonPath(coreR + 4);
+    ctx.fillStyle = '#0B1020';
+    ctx.fill();
+    drawOctagonPath(coreR + 2);
+    ctx.fillStyle = '#C9A24A';
+    ctx.fill();
+    drawOctagonPath(coreR - 2);
+    ctx.fillStyle = '#0B1020';
+    ctx.fill();
+
+    // Soft core fill (gentle pulse when idle, brighter when active)
+    const innerCore = Math.max(4, coreR - 4);
+    drawOctagonPath(innerCore);
+    ctx.fillStyle = isIdle ? pal.dim : pal.outer;
+    ctx.fill();
+
+    const litCount = pylonCoords.filter((p) => clampedProg >= p.threshold).length;
+    ctx.globalAlpha = isIdle ? 0.45 + corePulse * 0.4 : 0.72 + Math.min(0.28, litCount * 0.07);
+    const glowR = Math.max(4, Math.round((innerCore * (isIdle ? 0.72 : 0.88)) / 2) * 2);
+    drawOctagonPath(glowR);
+    ctx.fillStyle = isIdle ? pal.outer : pal.mid;
+    ctx.fill();
+    const specS = Math.max(4, Math.round((glowR * 0.65) / 2) * 2);
+    ctx.fillStyle = isIdle ? pal.mid : pal.bright;
+    ctx.fillRect(cx - specS / 2, cy - specS / 2, specS, specS);
+    ctx.globalAlpha = 1;
+
+    // 5. Four chunky brass corner pylons (dark when unlit, glowing at 25/50/75/100%)
+    const pw = Math.max(10, Math.round((8 * scale) / 2) * 2);
+    const ph = Math.max(12, Math.round((10 * scale) / 2) * 2);
+    for (const pylon of pylonCoords) {
+      const lit = clampedProg >= pylon.threshold;
+      const bx = Math.round(pylon.x - pw / 2);
+      const by = Math.round(pylon.y - ph / 2);
+
+      // Ground shadow + dark #0B1020 outline
+      ctx.fillStyle = '#0B1020';
+      ctx.fillRect(bx - 2, by - 2, pw + 4, ph + 4);
+      // Brass base block
+      ctx.fillStyle = '#7C5E2A';
+      ctx.fillRect(bx, by, pw, ph);
+      // Mid brass front face
+      ctx.fillStyle = '#C9A24A';
+      ctx.fillRect(bx, by, pw - 2, ph - 2);
+      // Top bevel highlight
+      ctx.fillStyle = '#E8C97A';
+      ctx.fillRect(bx, by, pw - 2, 2);
+
+      // Corner energy jewel lamp
+      const jw = Math.max(4, pw - 6);
+      const jh = Math.max(4, ph - 6);
+      const jx = bx + Math.round((pw - jw) / 2);
+      const jy = by + Math.round((ph - jh) / 2);
+      ctx.fillStyle = '#0B1020';
+      ctx.fillRect(jx - 1, jy - 1, jw + 2, jh + 2);
+      ctx.fillStyle = lit ? pal.mid : '#1E293B';
+      ctx.fillRect(jx, jy, jw, jh);
+      if (lit) {
+        ctx.fillStyle = pal.bright;
+        ctx.fillRect(jx, jy, Math.max(2, jw - 2), Math.max(2, jh - 2));
+      }
     }
 
     ctx.restore();
@@ -809,7 +1055,7 @@ export class ArenaRenderer {
     );
   }
 
-  /** Very subtle low-opacity range indicator centered around the player. */
+  /** Very subtle low-opacity pixel-stepped range indicator centered around the player. */
   public renderPlayerRangeRing(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -820,34 +1066,25 @@ export class ArenaRenderer {
   ): void {
     if (!Number.isFinite(range) || range <= 16) return;
 
-    const cx = Math.round(x);
-    const cy = Math.round(y);
-    const r = Math.round(range);
+    const px = Math.max(1, this.artPx);
+    const cx = Math.round(x / px) * px;
+    const cy = Math.round(y / px) * px;
+    const r = Math.round(range / px) * px;
 
     ctx.save();
-    ctx.strokeStyle = accentColor;
-    ctx.lineWidth = 1.25;
-    ctx.globalAlpha = hasTargetInRange ? 0.17 : 0.13;
-    ctx.setLineDash([7, 9]);
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = accentColor;
+    ctx.globalAlpha = hasTargetInRange ? 0.2 : 0.15;
+    drawPixelArcDots(ctx, cx, cy, r, 0, Math.PI * 2, 14, px);
 
     // Faint cardinal range ticks for crisp visual distance reading
-    ctx.globalAlpha = hasTargetInRange ? 0.24 : 0.17;
-    ctx.lineWidth = 1.5;
-    const tick = 5;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - r - tick * 0.5);
-    ctx.lineTo(cx, cy - r + tick * 0.5);
-    ctx.moveTo(cx, cy + r - tick * 0.5);
-    ctx.lineTo(cx, cy + r + tick * 0.5);
-    ctx.moveTo(cx - r - tick * 0.5, cy);
-    ctx.lineTo(cx - r + tick * 0.5, cy);
-    ctx.moveTo(cx + r - tick * 0.5, cy);
-    ctx.lineTo(cx + r + tick * 0.5, cy);
-    ctx.stroke();
+    ctx.globalAlpha = hasTargetInRange ? 0.3 : 0.22;
+    const tickLen = px * 3;
+    ctx.fillRect(cx, cy - r - px, px, tickLen);
+    ctx.fillRect(cx, cy + r - px, px, tickLen);
+    ctx.fillRect(cx - r - px, cy, tickLen, px);
+    ctx.fillRect(cx + r - px, cy, tickLen, px);
     ctx.restore();
   }
 
@@ -970,14 +1207,16 @@ export class ArenaRenderer {
       fired: boolean;
       flashTimer: number;
     }[],
-    worldTime: number
+    worldTime: number,
+    layer: 'all' | 'ground' | 'flash' = 'all'
   ): void {
     renderPixelPowerSurgeZones(
       ctx,
       zones,
       worldTime,
       this.getPixelSize(),
-      this.getReducedMotion()
+      this.getReducedMotion(),
+      layer
     );
   }
 
@@ -1016,33 +1255,31 @@ export class ArenaRenderer {
     const secondary = useLavender ? '#e2e8f0' : '#c4b5fd';
     const jitter = flicker % 4 === 0 ? 1 : flicker % 4 === 2 ? -1 : 0;
 
+    const px = Math.max(1, this.artPx);
+    const sx = Math.round(cx / px) * px;
+    const sy = Math.round((cy + 4) / px) * px;
+    const jitterPx = jitter * px;
+
     ctx.save();
     ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
 
-    // Subtle semi-transparent stealth footprint ring
-    ctx.strokeStyle = primary;
-    ctx.lineWidth = 1.5;
-    ctx.globalAlpha = 0.28 + (flicker % 3) * 0.05;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.arc(cx + jitter, cy + 4, 22, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // Subtle pixel-stepped stealth footprint ring
+    ctx.fillStyle = primary;
+    ctx.globalAlpha = 0.34 + (flicker % 3) * 0.05;
+    drawPixelArcDots(ctx, sx + jitterPx, sy, 22, 0, Math.PI * 2, 7, px);
 
-    // Remaining stealth window arc indicator
-    ctx.strokeStyle = secondary;
-    ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.42;
-    ctx.beginPath();
-    ctx.arc(cx, cy + 4, 25, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-    ctx.stroke();
+    // Remaining stealth window pixel arc indicator
+    ctx.fillStyle = secondary;
+    ctx.globalAlpha = 0.52;
+    drawPixelArc(ctx, sx, sy, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac, px, 1);
 
     // Crisp horizontal pixel glitch scan ticks
     ctx.fillStyle = primary;
-    ctx.globalAlpha = 0.34;
-    ctx.fillRect(cx - 14 + jitter, cy - 8, 6, 2);
+    ctx.globalAlpha = 0.38;
+    ctx.fillRect(sx - 14 + jitterPx, sy - 12, 6, px);
     ctx.fillStyle = secondary;
-    ctx.fillRect(cx + 8 - jitter, cy + 2, 7, 2);
+    ctx.fillRect(sx + 8 - jitterPx, sy - 2, 8, px);
     ctx.restore();
   }
 
@@ -1060,46 +1297,41 @@ export class ArenaRenderer {
     const cx = Math.round(x);
     const cy = Math.round(y);
     const frac = clamp01(braceTimer / maxBraceDuration);
-    const pulse = 0.5 + 0.5 * Math.sin(worldTime * 18);
-    const outerR = 26 + pulse * 3;
-    const innerR = 21 + (1 - pulse) * 2;
+
+    const px = Math.max(1, this.artPx);
+    const sx = Math.round(cx / px) * px;
+    const sy = Math.round((cy + 2) / px) * px;
+    const pulseStep = Math.floor(worldTime * 6) % 2;
+    const outerR = Math.round((26 + pulseStep * 2) / px) * px;
+    const innerR = Math.round((22 - pulseStep * 2) / px) * px;
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
 
-    // Soft amber hard-light perimeter fill & arc
+    // Stepped amber perimeter dot wash
     ctx.fillStyle = '#f59e0b';
-    ctx.globalAlpha = (0.09 + pulse * 0.06) * Math.min(1, frac * 1.4);
-    ctx.beginPath();
-    ctx.arc(cx, cy + 2, outerR, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.globalAlpha = (0.18 + pulseStep * 0.08) * Math.min(1, frac * 1.4);
+    drawPixelArcDots(ctx, sx, sy, outerR - px, 0, Math.PI * 2, 8, px);
 
-    // Crisp amber outer shield ring
-    ctx.strokeStyle = '#fde68a';
-    ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.34 + pulse * 0.18;
-    ctx.beginPath();
-    ctx.arc(cx, cy + 2, outerR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-    ctx.stroke();
+    // Crisp amber outer shield pixel arc
+    ctx.fillStyle = '#fde68a';
+    ctx.globalAlpha = 0.44 + pulseStep * 0.16;
+    drawPixelArc(ctx, sx, sy, outerR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac, px, 1);
 
-    // Inner superheated orange/brass accent ring
-    ctx.strokeStyle = '#fb923c';
-    ctx.lineWidth = 1.5;
-    ctx.globalAlpha = 0.28 + pulse * 0.14;
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath();
-    ctx.arc(cx, cy + 2, innerR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // Inner superheated orange/brass dotted accent ring
+    ctx.fillStyle = '#fb923c';
+    ctx.globalAlpha = 0.36 + pulseStep * 0.14;
+    drawPixelArcDots(ctx, sx, sy, innerR, 0, Math.PI * 2, 8, px);
 
     // Cardinal amber armor pips
     ctx.fillStyle = '#fbbf24';
-    ctx.globalAlpha = 0.55;
-    const pipR = Math.round(outerR + 2);
-    ctx.fillRect(cx - 2, cy + 2 - pipR - 1, 4, 3);
-    ctx.fillRect(cx - 2, cy + 2 + pipR - 2, 4, 3);
-    ctx.fillRect(cx - pipR - 1, cy + 2 - 2, 3, 4);
-    ctx.fillRect(cx + pipR - 2, cy + 2 - 2, 3, 4);
+    ctx.globalAlpha = 0.65;
+    const pipR = outerR + px * 2;
+    ctx.fillRect(sx - px, sy - pipR - px, px * 2, px * 2);
+    ctx.fillRect(sx - px, sy + pipR - px, px * 2, px * 2);
+    ctx.fillRect(sx - pipR - px, sy - px, px * 2, px * 2);
+    ctx.fillRect(sx + pipR - px, sy - px, px * 2, px * 2);
     ctx.restore();
   }
 

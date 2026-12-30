@@ -561,12 +561,12 @@ const BLUEPRINTS: LootBlueprint[] = [
     minRarity: 'common',
     maxRarity: 'legendary',
     purpleBonus: {
-      label: 'Auto-Deploy · +30 Shield HP',
+      label: '+50 Shield HP · -0.6s Cooldown',
       apply: (stats, hp) => ({
         stats: {
           ...stats,
-          barricadeHpBonus: stats.barricadeHpBonus + 30,
-          autoBarricade: true,
+          barricadeHpBonus: stats.barricadeHpBonus + 50,
+          totemCooldown: Math.max(4.0, stats.totemCooldown - 0.6),
         },
         hp,
       }),

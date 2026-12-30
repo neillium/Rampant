@@ -40,29 +40,29 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
 
     return (
-      <div className="flex h-dvh w-screen items-center justify-center bg-[#04060e] p-6 font-mono text-[#ECE6D4]">
-        <div className="w-full max-w-md border-2 border-red-500/70 bg-[#0b101a] p-6 shadow-[0_0_32px_rgba(239,68,68,0.2)]">
-          <div className="text-xs font-bold uppercase tracking-[0.2em] text-red-400">
+      <div className="flex h-dvh w-screen items-center justify-center bg-[var(--ui-bg)] p-6 font-mono text-[var(--ui-text)]">
+        <div className="ui-panel w-full max-w-md border-[var(--ui-danger-border)] p-6">
+          <div className="text-xs font-bold uppercase tracking-[0.2em] text-[var(--ui-danger)]">
             Client Runtime Error
           </div>
-          <h1 className="mt-2 text-lg font-bold text-[#ECE6D4]">
+          <h1 className="ms-header mt-2 text-lg font-bold text-[var(--ui-text)]">
             Rampant encountered an unexpected error
           </h1>
-          <p className="mt-2 break-words border border-slate-800 bg-[#060911] p-3 text-xs text-red-300">
+          <p className="ui-panel-inner mt-2 break-words bg-[var(--ui-bg)] p-3 text-xs text-[var(--ui-danger-text)]">
             {this.state.error.message || String(this.state.error)}
           </p>
           <div className="mt-4 flex flex-col gap-2 sm:flex-row">
             <button
               type="button"
               onClick={this.handleReload}
-              className="flex-1 border border-cyan-400/70 bg-cyan-950/70 px-4 py-2 text-xs font-bold uppercase tracking-wider text-cyan-200 hover:bg-cyan-900/70"
+              className="ms-header ui-btn flex-1 px-4 py-2 text-xs font-bold uppercase tracking-wider"
             >
               Reload Game
             </button>
             <button
               type="button"
               onClick={this.handleClearSavedRunAndReload}
-              className="flex-1 border border-slate-600 bg-slate-900 px-4 py-2 text-xs font-bold uppercase tracking-wider text-slate-300 hover:border-slate-400"
+              className="ms-header ui-btn-danger flex-1 px-4 py-2 text-xs font-bold uppercase tracking-wider"
             >
               Clear Active Run &amp; Reload
             </button>

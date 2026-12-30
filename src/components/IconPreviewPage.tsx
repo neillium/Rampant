@@ -1,3 +1,5 @@
+import type { FactionId } from '../game/factions';
+import { getFactionCssVars } from '../game/theme';
 import { WeaponId } from '../game/types';
 import {
   AnchorBadgeGlyph,
@@ -10,6 +12,29 @@ import {
   type SlotIconKind,
 } from './SlotIcon';
 import { WeaponIcon } from './WeaponIcon';
+
+const PREVIEW_FACTIONS: Array<{ id: FactionId; label: string; note: string }> = [
+  { id: 'vanguard', label: 'The Menders (vanguard)', note: 'Cyan · Brass · Ivory' },
+  { id: 'wardens', label: 'The Harvest (wardens)', note: 'Hazard Gold · Burnt Orange · Steel' },
+  { id: 'brokers', label: 'The Chorus-Bound (brokers)', note: 'Magenta · Void Violet · Silver' },
+];
+
+const RARITY_SWATCHES = [
+  { label: 'Gray', varColor: 'var(--ui-rarity-gray)', varBg: 'var(--ui-rarity-gray-bg)', varBorder: 'var(--ui-rarity-gray-border)' },
+  { label: 'Green', varColor: 'var(--ui-rarity-green)', varBg: 'var(--ui-rarity-green-bg)', varBorder: 'var(--ui-rarity-green-border)' },
+  { label: 'Blue', varColor: 'var(--ui-rarity-blue)', varBg: 'var(--ui-rarity-blue-bg)', varBorder: 'var(--ui-rarity-blue-border)' },
+  { label: 'Purple', varColor: 'var(--ui-rarity-purple)', varBg: 'var(--ui-rarity-purple-bg)', varBorder: 'var(--ui-rarity-purple-border)' },
+  { label: 'Exotic', varColor: 'var(--ui-rarity-exotic)', varBg: 'var(--ui-rarity-exotic-bg)', varBorder: 'var(--ui-rarity-exotic-border)' },
+] as const;
+
+const STATE_SWATCHES = [
+  { label: 'accent', bg: 'var(--ui-accent)' },
+  { label: 'ok', bg: 'var(--ui-ok)' },
+  { label: 'warn', bg: 'var(--ui-warn)' },
+  { label: 'info', bg: 'var(--ui-info)' },
+  { label: 'locked', bg: 'var(--ui-locked)' },
+  { label: 'danger (rose)', bg: 'var(--ui-danger)' },
+] as const;
 
 const SLOT_ICON_ROWS: Array<{
   kind: SlotIconKind;
@@ -48,19 +73,310 @@ export function IconPreviewPage() {
         <header className="flex items-center justify-between border-b-2 border-[#1E293B] pb-3">
           <div>
             <h1 className="ms-header text-xl tracking-wider text-[#ECE6D4]">
-              HUD Pixel Icon Sheet (DEV ONLY)
+              Pixel UI Kit &amp; HUD Icon Sheet (DEV ONLY)
             </h1>
             <p className="mt-1 text-xs text-[#94A3B8]">
-              Arena bg #04070E · Outline #0B1020 · Integer scales 1×, 3×, 6× · Bright vs Cooling (~55%)
+              Arena bg #04070E · Outline #0B1020 · Tab across buttons to test real :focus-visible frame
             </p>
           </div>
           <a
             href="/"
-            className="px-btn border border-[#334155] bg-[#090E1A] px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-[#ECE6D4] hover:border-[#3FE0E0]"
+            className="ui-btn-secondary px-3 py-1.5 text-xs font-bold uppercase tracking-wider"
           >
             Back to Game
           </a>
         </header>
+
+        {/* Unified Pixel UI Kit — Tokens & Rarity */}
+        <section className="space-y-4">
+          <h2 className="ms-header text-sm uppercase tracking-wider text-[#3FE0E0]">
+            Unified Pixel UI Kit — Semantic Tokens &amp; Rarity
+          </h2>
+          <div className="ui-panel space-y-4 p-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-6">
+              {STATE_SWATCHES.map((swatch) => (
+                <div key={swatch.label} className="ui-panel-inner p-2">
+                  <div
+                    className="mb-2 h-6 w-full border-2 border-[#0B1020]"
+                    style={{ backgroundColor: swatch.bg }}
+                  />
+                  <div className="text-xs font-bold uppercase tracking-wide">{swatch.label}</div>
+                </div>
+              ))}
+            </div>
+            <hr className="ui-divider" />
+            <div className="flex flex-wrap items-center gap-2">
+              {RARITY_SWATCHES.map((r) => (
+                <span
+                  key={r.label}
+                  className="ui-tag px-2.5 py-1 text-xs font-bold uppercase tracking-wider"
+                  style={{
+                    color: r.varColor,
+                    backgroundColor: r.varBg,
+                    borderColor: r.varBorder,
+                  }}
+                >
+                  {r.label}
+                </span>
+              ))}
+              <span className="ml-auto flex items-center gap-2 text-xs text-[var(--ui-text-dim)]">
+                Keycaps:
+                <span className="ui-keycap px-2 py-0.5 text-xs font-bold">E</span>
+                <span className="ui-keycap px-2 py-0.5 text-xs font-bold">SPACE</span>
+                <span className="ui-keycap px-2 py-0.5 text-xs font-bold">A</span>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Unified Pixel UI Kit — All 3 Faction Themes */}
+        <section className="space-y-5">
+          <h2 className="ms-header text-sm uppercase tracking-wider text-[#3FE0E0]">
+            All ui-* Classes &amp; States × 3 Faction Themes
+          </h2>
+          {PREVIEW_FACTIONS.map((faction) => (
+            <div
+              key={faction.id}
+              style={getFactionCssVars(faction.id)}
+              className="ui-panel space-y-4 p-4"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="ms-header text-sm uppercase tracking-wider text-[var(--ui-accent)]">
+                  {faction.label}
+                </h3>
+                <span className="text-xs text-[var(--ui-text-dim)]">{faction.note}</span>
+              </div>
+
+              <hr className="ui-divider" />
+
+              {/* Buttons: Primary, Secondary, Danger */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="w-28 text-xs uppercase text-[var(--ui-text-dim)]">.ui-btn</span>
+                  <button type="button" className="ui-btn px-3 py-1.5 text-xs font-bold uppercase">
+                    Default
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="hover"
+                    className="ui-btn px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Hover
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="pressed"
+                    className="ui-btn px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Pressed
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="focus"
+                    className="ui-btn px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Focus
+                  </button>
+                  <button
+                    type="button"
+                    disabled
+                    className="ui-btn px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Disabled
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="w-28 text-xs uppercase text-[var(--ui-text-dim)]">.ui-btn-sec</span>
+                  <button
+                    type="button"
+                    className="ui-btn-secondary px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Default
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="hover"
+                    className="ui-btn-secondary px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Hover
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="pressed"
+                    className="ui-btn-secondary px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Pressed
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="focus"
+                    className="ui-btn-secondary px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Focus
+                  </button>
+                  <button
+                    type="button"
+                    disabled
+                    className="ui-btn-secondary px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Disabled
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="w-28 text-xs uppercase text-[var(--ui-text-dim)]">.ui-btn-danger</span>
+                  <button
+                    type="button"
+                    className="ui-btn-danger px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Default
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="hover"
+                    className="ui-btn-danger px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Hover
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="pressed"
+                    className="ui-btn-danger px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Pressed
+                  </button>
+                  <button
+                    type="button"
+                    data-preview-state="focus"
+                    className="ui-btn-danger px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Focus
+                  </button>
+                  <button
+                    type="button"
+                    disabled
+                    className="ui-btn-danger px-3 py-1.5 text-xs font-bold uppercase"
+                  >
+                    Disabled
+                  </button>
+                </div>
+              </div>
+
+              {/* Tabs */}
+              <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={`${faction.label} tabs`}>
+                <span className="w-28 text-xs uppercase text-[var(--ui-text-dim)]">.ui-tab</span>
+                <button type="button" role="tab" aria-selected="true" className="ui-tab ui-tab-active px-3 py-1.5 text-xs font-bold uppercase">
+                  Active
+                </button>
+                <button type="button" role="tab" aria-selected="false" className="ui-tab px-3 py-1.5 text-xs font-bold uppercase">
+                  Idle
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-preview-state="hover"
+                  className="ui-tab px-3 py-1.5 text-xs font-bold uppercase"
+                >
+                  Hover
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-preview-state="focus"
+                  className="ui-tab px-3 py-1.5 text-xs font-bold uppercase"
+                >
+                  Focus
+                </button>
+                <button type="button" role="tab" aria-selected="false" disabled className="ui-tab px-3 py-1.5 text-xs font-bold uppercase">
+                  Locked
+                </button>
+              </div>
+
+              {/* Selectable Cards */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                <button type="button" className="ui-card p-3 text-left">
+                  <div className="text-xs font-bold uppercase">Card Default</div>
+                  <div className="mt-1 text-xs text-[var(--ui-text-dim)]">.ui-card</div>
+                </button>
+                <button type="button" data-preview-state="hover" className="ui-card p-3 text-left">
+                  <div className="text-xs font-bold uppercase">Card Hover</div>
+                  <div className="mt-1 text-xs text-[var(--ui-text-dim)]">Brighter outline</div>
+                </button>
+                <button
+                  type="button"
+                  aria-selected="true"
+                  className="ui-card ui-card-selected p-3 text-left"
+                >
+                  <div className="text-xs font-bold uppercase text-[var(--ui-accent)]">Selected</div>
+                  <div className="mt-1 text-xs text-[var(--ui-text-dim)]">.ui-card-selected</div>
+                </button>
+                <button type="button" data-preview-state="focus" className="ui-card p-3 text-left">
+                  <div className="text-xs font-bold uppercase">Focus Frame</div>
+                  <div className="mt-1 text-xs text-[var(--ui-text-dim)]">:focus-visible</div>
+                </button>
+                <button type="button" disabled className="ui-card p-3 text-left">
+                  <div className="text-xs font-bold uppercase">Locked</div>
+                  <div className="mt-1 text-xs">disabled</div>
+                </button>
+              </div>
+
+              {/* Panel Inner, Tags, Bars, Modal Backdrop */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="ui-panel-inner space-y-3 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="ui-tag px-2 py-0.5 text-xs font-bold uppercase">Default Tag</span>
+                    <span
+                      className="ui-tag px-2 py-0.5 text-xs font-bold uppercase"
+                      style={{ color: 'var(--ui-ok)', backgroundColor: 'var(--ui-ok-bg)', borderColor: 'var(--ui-ok)' }}
+                    >
+                      OK
+                    </span>
+                    <span
+                      className="ui-tag px-2 py-0.5 text-xs font-bold uppercase"
+                      style={{ color: 'var(--ui-warn)', backgroundColor: 'var(--ui-warn-bg)', borderColor: 'var(--ui-warn)' }}
+                    >
+                      Warn
+                    </span>
+                    <span
+                      className="ui-tag px-2 py-0.5 text-xs font-bold uppercase"
+                      style={{ color: 'var(--ui-info)', backgroundColor: 'var(--ui-info-bg)', borderColor: 'var(--ui-info)' }}
+                    >
+                      Info
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    <div className="text-xs text-[var(--ui-text-dim)]">
+                      .ui-bar &gt; .ui-bar-fill (hard 2px bevel + notches)
+                    </div>
+                    <div className="ui-bar h-4 w-full">
+                      <div className="ui-bar-fill h-full w-3/4 bg-[var(--ui-accent)]" />
+                    </div>
+                    <div className="px-bar h-3 w-full bg-[var(--ui-panel-inset)]">
+                      <div className="px-bar-fill h-full w-1/2 bg-[var(--ui-ok)]" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Inline Modal Backdrop preview */}
+                <div className="ui-modal-backdrop flex items-center justify-center border-2 border-[#0B1020] p-4">
+                  <div className="ui-panel w-full max-w-xs space-y-2 p-3">
+                    <div className="ms-header text-xs uppercase text-[var(--ui-accent)]">
+                      Modal Backdrop Preview
+                    </div>
+                    <p className="text-xs text-[var(--ui-text-dim)]">
+                      .ui-modal-backdrop uses hard scanline scrim with zero blur.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        <hr className="ui-divider" />
 
         {/* 9 Slot Icons */}
         <section>

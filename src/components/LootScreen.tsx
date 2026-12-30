@@ -15,6 +15,7 @@ import {
   LootCard,
   ROUNDS_PER_ACT,
 } from '../game/types';
+import { InputGlyph } from './InputGlyph';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PerkClassBadge } from './PerkClassBadge';
 import { PixelIcon } from './PixelIcon';
@@ -31,6 +32,7 @@ interface LootScreenProps {
   shards: number;
   classId?: ClassId;
   bailoutAvailable?: boolean;
+  gamepadConnected?: boolean;
   onSelect: (card: LootCard) => void;
   onReroll?: () => void;
   onSalvage?: () => void;
@@ -48,6 +50,7 @@ export function LootScreen({
   shards,
   classId = 'conduit',
   bailoutAvailable = false,
+  gamepadConnected = false,
   onSelect,
   onReroll,
   onSalvage,
@@ -65,13 +68,10 @@ export function LootScreen({
   const emergencyShards = Math.round(shards * 0.6);
 
   return (
-    <div className="safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-[#070a12]/94 px-4 py-4 font-mono text-[#ECE6D4]">
+    <div className="safe-top safe-bottom ui-modal-backdrop absolute inset-0 z-30 flex items-center justify-center overflow-y-auto px-4 py-4 font-mono text-[var(--ui-text)]">
       <div className="flex w-full max-w-[520px] flex-col">
         <div className="mb-5 text-center">
-          <p
-            className="inline-flex items-center justify-center gap-1.5 font-mono text-[14px] font-semibold uppercase tracking-wide"
-            style={{ color: 'var(--fx-primary)' }}
-          >
+          <p className="inline-flex items-center justify-center gap-1.5 font-mono text-[14px] font-semibold uppercase tracking-wide text-[var(--ui-accent)]">
             {isWindfallBonus ? (
               <>
                 <PixelIcon name="sparkles" className="h-3.5 w-3.5" />
@@ -91,7 +91,7 @@ export function LootScreen({
               } · ${shards} Shards`
             )}
           </p>
-          <h2 className="ms-header px-text-shadow mt-1 text-2xl tracking-wider text-[#ECE6D4] sm:text-3xl">
+          <h2 className="ms-header px-text-shadow mt-1 text-2xl tracking-wider text-[var(--ui-text)] sm:text-3xl">
             {isWindfallBonus
               ? 'Bonus Loot Card'
               : sectorLootSource === 'terminal'
@@ -104,7 +104,7 @@ export function LootScreen({
               ? 'Claim Boss Loot'
               : 'Choose an Upgrade'}
           </h2>
-          <p className="mt-1 font-mono text-[14px] text-neutral-400">
+          <p className="mt-1 font-mono text-[14px] text-[var(--ui-text-dim)]">
             {sectorLootSource === 'trap_crate'
               ? `Choose 1 of ${choices.length} mods · Guaranteed upgrade option`
               : sectorLootSource
@@ -116,11 +116,18 @@ export function LootScreen({
           {rerollsLeft > 0 && onReroll && (
             <button
               type="button"
+              data-shortcut-key="r"
               onClick={onReroll}
-              className="ms-header px-btn mt-3 inline-flex items-center gap-1.5 rounded-none border-2 border-neutral-600 bg-[#0b101a] px-3.5 py-1.5 text-[13px] font-bold uppercase text-[#ECE6D4] transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+              aria-label={`Reroll loot (${rerollsLeft} left)`}
+              className="ms-header ui-btn-secondary mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-bold uppercase"
             >
-              <PixelIcon name="refresh" className="h-3.5 w-3.5 text-neutral-300" />
+              <PixelIcon name="refresh" className="h-3.5 w-3.5 text-[var(--ui-text-dim)]" />
               Reroll Loot ({rerollsLeft} left)
+              <InputGlyph
+                keyboard="R"
+                gamepadConnected={gamepadConnected}
+                className="ml-0.5 text-[var(--ui-text-dim)]"
+              />
             </button>
           )}
         </div>
@@ -145,17 +152,26 @@ export function LootScreen({
               <button
                 key={card.id}
                 type="button"
+                data-shortcut-key={index < 4 ? String(index + 1) : undefined}
                 onClick={() => onSelect(card)}
+                aria-label={`${card.name} — ${meta.label} — ${card.summary}`}
                 style={{
                   borderColor: meta.border,
                   backgroundColor: meta.bg,
                   animationDelay: `${index * 65}ms`,
                 }}
-                className="animate-card-enter px-card group flex w-full items-center gap-4 rounded-none border-2 p-4 text-left transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+                className="animate-card-enter ui-card group relative flex w-full items-center gap-4 p-4 text-left"
               >
+                {index < 4 && (
+                  <InputGlyph
+                    keyboard={String(index + 1)}
+                    gamepadConnected={gamepadConnected}
+                    className="pointer-events-none absolute right-2 top-2 text-[var(--ui-text-dim)]"
+                  />
+                )}
                 <div
-                  className="px-slot flex h-12 w-12 shrink-0 items-center justify-center rounded-none bg-[#070a12]"
-                  style={{ border: `2px solid ${meta.border}` }}
+                  className="ui-panel-inner flex h-12 w-12 shrink-0 items-center justify-center bg-[var(--ui-bg)]"
+                  style={{ borderColor: meta.border }}
                 >
                   <PerkCategoryIcon category={card.category} color={meta.color} className="h-6 w-6" />
                 </div>
@@ -164,43 +180,43 @@ export function LootScreen({
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[13px] font-medium">
                     {card.isUpgrade && fromMeta && fromStacks !== null ? (
                       <span
-                        className="inline-flex items-center gap-1 rounded-none border px-1.5 py-0.25 text-[12px] font-bold uppercase tracking-wide bg-[#070a12]"
+                        className="ui-tag inline-flex items-center gap-1 bg-[var(--ui-bg)] px-1.5 py-0.25 text-[12px] font-bold uppercase tracking-wide"
                         style={{ borderColor: meta.border }}
                       >
                         <span style={{ color: fromMeta.color }}>
                           {fromMeta.label.toUpperCase()}
                         </span>
-                        <span className="text-neutral-400">→</span>
+                        <span className="text-[var(--ui-text-dim)]">→</span>
                         <span style={{ color: meta.color }}>
                           {meta.label.toUpperCase()}
                         </span>
-                        <span className="text-neutral-400">·</span>
-                        <span className="text-[#ECE6D4] tabular-nums">
+                        <span className="text-[var(--ui-text-dim)]">·</span>
+                        <span className="text-[var(--ui-text)] tabular-nums">
                           x{fromStacks} → x{toStacks}
                         </span>
                       </span>
                     ) : sectorLootSource && toTier === 'gray' ? (
                       <span
-                        className="inline-flex items-center gap-1 rounded-none border px-1.5 py-0.25 text-[12px] font-bold uppercase tracking-wide bg-[#070a12]"
+                        className="ui-tag inline-flex items-center gap-1 bg-[var(--ui-bg)] px-1.5 py-0.25 text-[12px] font-bold uppercase tracking-wide"
                         style={{ borderColor: meta.border, color: meta.color }}
                       >
                         <span>NEW ({meta.label.toUpperCase()})</span>
-                        <span className="text-neutral-400">·</span>
-                        <span className="text-[#ECE6D4] tabular-nums">x{toStacks}</span>
+                        <span className="text-[var(--ui-text-dim)]">·</span>
+                        <span className="text-[var(--ui-text)] tabular-nums">x{toStacks}</span>
                       </span>
                     ) : (
                       <>
                         <span style={{ color: meta.color }}>{meta.label}</span>
-                        <span aria-hidden="true" className="text-neutral-500">
+                        <span aria-hidden="true" className="text-[var(--ui-text-faint)]">
                           ·
                         </span>
-                        <span className="text-neutral-300 tabular-nums">x{toStacks}</span>
+                        <span className="text-[var(--ui-text-dim)] tabular-nums">x{toStacks}</span>
                       </>
                     )}
-                    <span aria-hidden="true" className="text-neutral-500">
+                    <span aria-hidden="true" className="text-[var(--ui-text-faint)]">
                       ·
                     </span>
-                    <span className="text-neutral-300">
+                    <span className="text-[var(--ui-text-dim)]">
                       {getCategoryLabel(card.category, classId)}
                     </span>
                     {card.classId && (
@@ -208,17 +224,17 @@ export function LootScreen({
                     )}
                     {card.unsecured && (
                       <>
-                        <span aria-hidden="true" className="text-neutral-500">
+                        <span aria-hidden="true" className="text-[var(--ui-text-faint)]">
                           ·
                         </span>
-                        <span className="inline-flex items-center gap-0.5 font-semibold tracking-wide text-neutral-200">
+                        <span className="inline-flex items-center gap-0.5 font-semibold tracking-wide text-[var(--ui-text)]">
                           <PixelIcon name="lock" className="h-3 w-3" />
                           UNSECURED
                         </span>
                       </>
                     )}
                   </div>
-                  <div className="mt-0.5 font-mono text-[15px] font-bold leading-snug text-[#ECE6D4]">
+                  <div className="mt-0.5 font-mono text-[15px] font-bold leading-snug text-[var(--ui-text)]">
                     {card.name}
                   </div>
                   <div
@@ -227,7 +243,7 @@ export function LootScreen({
                   >
                     {card.summary}
                   </div>
-                  <div className="mt-0.5 font-mono text-[14px] leading-snug text-neutral-300">
+                  <div className="mt-0.5 font-mono text-[14px] leading-snug text-[var(--ui-text-dim)]">
                     {card.detail}
                   </div>
                   {(() => {
@@ -241,12 +257,12 @@ export function LootScreen({
                         {completedSynergies.map((syn) => (
                           <span
                             key={syn.id}
-                            className="inline-flex items-center gap-1 rounded-none border px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wide bg-[#060910]"
+                            className="ui-tag inline-flex items-center gap-1 bg-[var(--ui-bg)] px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wide"
                             style={{ borderColor: syn.color, color: syn.color }}
                           >
                             <PixelIcon name="sparkles" className="h-3 w-3 shrink-0" />
                             <span>SYNERGY · {syn.name}:</span>
-                            <span className="font-normal normal-case text-[#ECE6D4]">
+                            <span className="font-normal normal-case text-[var(--ui-text)]">
                               {syn.toast}
                             </span>
                           </span>
@@ -261,18 +277,30 @@ export function LootScreen({
         </div>
 
         {showSalvageSlot && onSalvage && (
-          <div className="mt-3.5 border-t border-neutral-800/80 pt-3">
+          <div className="mt-3.5 pt-3">
+            <hr className="ui-divider mb-3" />
             <button
               type="button"
               data-modal-cancel="true"
+              data-shortcut-key="s"
               onClick={onSalvage}
-              className="px-btn flex w-full items-center justify-between gap-2 rounded-none border-2 border-emerald-500/55 bg-[#091315] px-3.5 py-2.5 text-left transition hover:border-emerald-400 hover:bg-emerald-950/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              aria-label="Salvage for 15 shards"
+              className="ui-btn-secondary flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+              style={{ borderColor: 'var(--ui-ok)', backgroundColor: 'var(--ui-ok-bg)' }}
             >
-              <span className="inline-flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wide text-emerald-300">
-                <PixelIcon name="refresh" className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span className="inline-flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wide text-[var(--ui-ok)]">
+                <PixelIcon name="refresh" className="h-3.5 w-3.5 shrink-0 text-[var(--ui-ok)]" />
                 Salvage (+15 Shards)
+                <InputGlyph
+                  keyboard="S"
+                  gamepad="B"
+                  gamepadConnected={gamepadConnected}
+                  className={`ml-0.5 ${
+                    gamepadConnected ? '' : 'text-[var(--ui-text-dim)]'
+                  }`}
+                />
               </span>
-              <span className="font-mono text-[12px] text-neutral-300">
+              <span className="font-mono text-[12px] text-[var(--ui-text-dim)]">
                 Skip mod · Keep pool odds
               </span>
             </button>
@@ -280,15 +308,22 @@ export function LootScreen({
         )}
 
         {showBailoutSlot && (
-          <div className="mt-4 flex flex-col items-center gap-1.5 border-t border-neutral-800/80 pt-3">
+          <div className="mt-4 flex flex-col items-center gap-1.5 pt-3">
+            <hr className="ui-divider mb-1.5 w-full" />
             {canEmergencyExtract ? (
               confirmExtract ? (
-                <div className="px-panel-inner flex w-full items-center justify-between gap-2 rounded-none border-2 border-amber-500/70 bg-amber-950/35 px-3 py-2">
+                <div
+                  className="ui-panel-inner flex w-full items-center justify-between gap-2 px-3 py-2"
+                  style={{
+                    borderColor: 'var(--ui-danger-border)',
+                    backgroundColor: 'var(--ui-danger-bg)',
+                  }}
+                >
                   <div className="min-w-0 text-left">
-                    <div className="font-mono text-[13px] font-bold text-amber-300">
+                    <div className="font-mono text-[13px] font-bold text-[var(--ui-danger-text)]">
                       Consume Emergency Bailout?
                     </div>
-                    <div className="font-mono text-[12px] text-neutral-300 tabular-nums">
+                    <div className="font-mono text-[12px] text-[var(--ui-text-dim)] tabular-nums">
                       Keep +{emergencyShards} Shards (60%) &amp; secure all perks · 0.7x Rep
                     </div>
                   </div>
@@ -296,14 +331,16 @@ export function LootScreen({
                     <button
                       type="button"
                       onClick={() => setConfirmExtract(false)}
-                      className="px-btn rounded-none border border-neutral-600 bg-[#0b101a] px-2.5 py-1.5 font-mono text-[12px] font-semibold text-neutral-300 transition hover:border-neutral-400 hover:text-white"
+                      aria-label="Cancel emergency bailout"
+                      className="ui-btn-secondary px-2.5 py-1.5 font-mono text-[12px] font-semibold"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       onClick={() => onEmergencyExtract?.()}
-                      className="px-btn rounded-none border border-amber-300 bg-amber-400 px-2.5 py-1.5 font-mono text-[12px] font-bold uppercase text-[#06090f] transition hover:brightness-110"
+                      aria-label="Confirm emergency bailout now"
+                      className="ui-btn-danger px-2.5 py-1.5 font-mono text-[12px] font-bold uppercase"
                     >
                       Bail Out Now
                     </button>
@@ -313,13 +350,14 @@ export function LootScreen({
                 <button
                   type="button"
                   onClick={() => setConfirmExtract(true)}
-                  className="px-btn flex w-full flex-col gap-0.5 rounded-none border-2 border-amber-500/60 bg-[#0d121d] px-3.5 py-2 text-left transition hover:border-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+                  aria-label="Trigger emergency bailout"
+                  className="ui-btn-danger flex w-full flex-col gap-0.5 px-3.5 py-2 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-2"
                 >
-                  <span className="inline-flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wide text-amber-300">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[13px] font-bold uppercase tracking-wide text-[var(--ui-danger-text)]">
                     <PixelIcon name="logout" className="h-3.5 w-3.5 shrink-0" />
                     Trigger Emergency Bailout
                   </span>
-                  <span className="font-mono text-[12px] text-neutral-300 tabular-nums">
+                  <span className="font-mono text-[12px] text-[var(--ui-text-dim)] tabular-nums">
                     Keep 60% Shards (+{emergencyShards}) &amp; secure perks
                   </span>
                 </button>
@@ -327,10 +365,15 @@ export function LootScreen({
             ) : (
               <div
                 aria-disabled="true"
-                className="px-panel-inner flex w-full cursor-not-allowed items-center justify-between gap-2 rounded-none border border-neutral-800 bg-[#090d16]/85 px-3.5 py-2 text-left opacity-70"
+                className="ui-panel-inner flex w-full cursor-not-allowed items-center justify-between gap-2 px-3.5 py-2 text-left"
+                style={{
+                  borderColor: 'var(--ui-locked-border)',
+                  backgroundColor: 'var(--ui-locked-bg)',
+                  color: 'var(--ui-locked-text)',
+                }}
               >
-                <span className="inline-flex items-center gap-1.5 font-mono text-[12.5px] font-semibold text-neutral-400">
-                  <PixelIcon name="lock" className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
+                <span className="inline-flex items-center gap-1.5 font-mono text-[12.5px] font-semibold text-[var(--ui-locked-text)]">
+                  <PixelIcon name="lock" className="h-3.5 w-3.5 shrink-0 text-[var(--ui-locked)]" />
                   <span>
                     No Bailout Tether Equipped — Reach the Act Boss to Extract
                   </span>

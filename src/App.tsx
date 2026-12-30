@@ -7,6 +7,7 @@ import { FactionsScreen } from './components/FactionsScreen';
 import { GameOverOverlay } from './components/GameOverOverlay';
 import { HudBar } from './components/HudBar';
 import { HubOverlay } from './components/HubOverlay';
+import { InputGlyph } from './components/InputGlyph';
 import { LootScreen } from './components/LootScreen';
 import { PauseOverlay } from './components/PauseOverlay';
 import { SectorChoiceScreen } from './components/SectorChoiceScreen';
@@ -16,14 +17,18 @@ import { TetherReturnSequence } from './components/TetherReturnSequence';
 import { TerminalTab, TitleOverlay } from './components/TitleOverlay';
 import { UpgradeScreen } from './components/UpgradeScreen';
 import { VictoryOverlay } from './components/VictoryOverlay';
-import { JoystickVector, VirtualJoystick } from './components/VirtualJoystick';
 import { WeaponCacheScreen } from './components/WeaponCacheScreen';
 import { CorruptedAnomalyModal } from './components/CorruptedAnomalyModal';
 import { GameEngine } from './game/engine';
 import type { ClassId } from './game/classes';
 import { createDefaultFactionRep, FactionId } from './game/factions';
 import { LoadoutSelection } from './game/loadout';
-import { createDefaultUpgrades, loadMetaProgress, UpgradeId } from './game/meta';
+import {
+  createDefaultSeasonalCore,
+  createDefaultUpgrades,
+  loadMetaProgress,
+  UpgradeId,
+} from './game/meta';
 import { music, resolveMusicArea } from './game/music';
 import { sound } from './game/sound';
 import { getFactionCssVars } from './game/theme';
@@ -31,6 +36,7 @@ import { getSectorDoorSprite } from './game/doorSprites';
 import type { LairIndex } from './game/sectorMap';
 import { ControlMode, EquippedWeapon, GameMode, HudSnapshot, LootCard, SectorModifier } from './game/types';
 import { useGamepadMenuNav } from './hooks/useGamepadMenuNav';
+import { useMenuKeyboardNav } from './hooks/useMenuKeyboardNav';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
@@ -121,8 +127,10 @@ const INITIAL_HUD: HudSnapshot = {
   gameMode: 'boss_lair',
   masteredClasses: [],
   newlyMasteredClass: null,
+  selectedStartingPerkByClass: {},
   pendingCorruptedAnomaly: null,
   corruptedAnomaly: null,
+  seasonalCore: createDefaultSeasonalCore(),
 };
 
 function BossDoorSpritePreview({ lairIndex }: { lairIndex?: number }) {
@@ -308,6 +316,13 @@ export default function App() {
     engineRef.current?.selectClass(id);
   }, []);
 
+  const handleSelectStartingPerk = useCallback(
+    (classId: ClassId, perkId: string | null) => {
+      engineRef.current?.selectStartingPerk(classId, perkId);
+    },
+    []
+  );
+
   const handleSelectGameMode = useCallback((mode: GameMode) => {
     engineRef.current?.setGameMode(mode);
   }, []);
@@ -392,10 +407,6 @@ export default function App() {
 
   const handleAbility = useCallback(() => {
     engineRef.current?.deployTotem();
-  }, []);
-
-  const handleJoystickMove = useCallback((vec: JoystickVector) => {
-    engineRef.current?.setJoystickInput(vec.x, vec.y);
   }, []);
 
   const handleSelectControlMode = useCallback((mode: ControlMode) => {
@@ -629,6 +640,12 @@ export default function App() {
     onCancel: handleMenuCancel,
   });
 
+  useMenuKeyboardNav({
+    enabled: isMenuOpen,
+    containerRef: menuRootRef,
+    onCancel: handleMenuCancel,
+  });
+
   const showGameplayChrome = hud.phase === 'playing' || hud.phase === 'paused';
 
   return (
@@ -651,14 +668,6 @@ export default function App() {
             onPause={handlePause}
             onHeightChange={handleHudHeightChange}
           />
-
-          {/* Floating left-thumb virtual joystick for mobile movement (multi-touch safe) */}
-          {hud.controlMode === 'mobile' && (
-            <VirtualJoystick
-              active={hud.phase === 'playing' && !hud.bossPrompt && !hud.pendingCorruptedAnomaly}
-              onChange={handleJoystickMove}
-            />
-          )}
 
           {/* Subtle room/wave announcement */}
           {hud.bannerText && hud.phase === 'playing' && (
@@ -735,16 +744,26 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleEngageBoss}
-                  className="w-full rounded-none border-2 border-red-400 bg-red-600 px-3 py-2.5 font-mono text-xs font-bold tracking-wider text-white shadow-[2px_2px_0_#0B1020] transition hover:bg-red-500 active:scale-[0.98]"
+                  className="flex w-full items-center justify-center gap-2 rounded-none border-2 border-red-400 bg-red-600 px-3 py-2.5 font-mono text-xs font-bold tracking-wider text-white shadow-[2px_2px_0_#0B1020] transition hover:bg-red-500 active:scale-[0.98]"
                 >
-                  ENGAGE BOSS{hud.gamepadConnected ? ' (A)' : ' (ENTER)'}
+                  <span>ENGAGE BOSS</span>
+                  <InputGlyph
+                    keyboard="ENTER"
+                    gamepad="A"
+                    gamepadConnected={hud.gamepadConnected}
+                  />
                 </button>
                 <button
                   type="button"
                   onClick={handleDeclineBoss}
-                  className="w-full rounded-none border-2 border-slate-600 bg-slate-800 px-3 py-2 font-mono text-xs font-bold tracking-wider text-slate-200 shadow-[2px_2px_0_#0B1020] transition hover:border-emerald-400 hover:text-emerald-300 active:scale-[0.98]"
+                  className="flex w-full items-center justify-center gap-2 rounded-none border-2 border-slate-600 bg-slate-800 px-3 py-2 font-mono text-xs font-bold tracking-wider text-slate-200 shadow-[2px_2px_0_#0B1020] transition hover:border-emerald-400 hover:text-emerald-300 active:scale-[0.98]"
                 >
-                  NOT YET / EXTRACT{hud.gamepadConnected ? ' (B)' : ' (ESC)'}
+                  <span>NOT YET / EXTRACT</span>
+                  <InputGlyph
+                    keyboard="ESC"
+                    gamepad="B"
+                    gamepadConnected={hud.gamepadConnected}
+                  />
                 </button>
               </div>
             </div>
@@ -757,8 +776,10 @@ export default function App() {
               factionId={hud.factionId}
               classId={hud.classId}
               savedRunSummary={hud.savedRunSummary}
+              gamepadConnected={hud.gamepadConnected}
               onEnterHub={handleEnterHub}
               onOpenLaunchMenu={handleOpenLaunchMenu}
+              onOpenSettings={handleOpenSettings}
             />
           ) : (
             <TitleOverlay
@@ -772,6 +793,7 @@ export default function App() {
               onOpenUpgrades={handleOpenUpgrades}
               onOpenSettings={handleOpenSettings}
               onSelectClass={handleSelectClass}
+              onSelectStartingPerk={handleSelectStartingPerk}
               hud={hud}
               muted={muted}
               onSelectFaction={handleSelectFaction}
@@ -805,6 +827,7 @@ export default function App() {
                 onOpenUpgrades={handleOpenUpgrades}
                 onOpenSettings={handleOpenSettings}
                 onSelectClass={handleSelectClass}
+                onSelectStartingPerk={handleSelectStartingPerk}
                 hud={hud}
                 muted={muted}
                 onSelectFaction={handleSelectFaction}
@@ -828,6 +851,8 @@ export default function App() {
             weaponProgress={hud.weaponProgress}
             selectedFactionId={hud.factionId}
             classId={hud.classId}
+            selectedStartingPerkByClass={hud.selectedStartingPerkByClass}
+            onSelectStartingPerk={handleSelectStartingPerk}
             factionRep={hud.factionRep}
             choices={hud.weaponChoices}
             gameMode={hud.gameMode}
@@ -856,6 +881,7 @@ export default function App() {
             unlockedPerkKeys={hud.unlockedPerkKeys}
             perkProgress={hud.perkProgress}
             onBack={handleOpenUpgrades}
+            gamepadConnected={hud.gamepadConnected}
           />
         )}
 
@@ -911,6 +937,7 @@ export default function App() {
             shards={hud.shards}
             classId={hud.classId}
             bailoutAvailable={hud.bailoutAvailable}
+            gamepadConnected={hud.gamepadConnected}
             onSelect={handleSelectLoot}
             onReroll={handleRerollLoot}
             onSalvage={handleSalvageLoot}

@@ -15,9 +15,9 @@ export function HubOverlay({ bankedShards, onOpenSettings }: HubOverlayProps) {
       <div className="pointer-events-auto flex shrink-0 items-center gap-2 pt-0.5 pb-1">
         <div
           aria-label={`${bankedShards} banked shards`}
-          className="flex items-center gap-1.5 font-mono text-[13.5px] font-bold tabular-nums text-[#E0FCFF]"
+          className="flex items-center gap-1.5 font-mono text-[13.5px] font-bold tabular-nums text-[var(--ui-text)]"
         >
-          <PixelIcon name="gem" className="h-3.5 w-3.5" />
+          <PixelIcon name="gem" className="h-3.5 w-3.5" style={{ color: 'var(--ui-accent)' }} />
           <span>{bankedShards}</span>
         </div>
 
@@ -25,7 +25,7 @@ export function HubOverlay({ bankedShards, onOpenSettings }: HubOverlayProps) {
           type="button"
           onClick={onOpenSettings}
           aria-label="Open settings"
-          className="px-btn flex h-8 w-8 items-center justify-center rounded-none border bg-[#060910] text-slate-200 transition hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+          className="ui-btn-secondary flex h-8 w-8 items-center justify-center"
           style={{ borderColor: 'var(--fx-border)' }}
         >
           <PixelIcon name="settings" className="h-3.5 w-3.5" />

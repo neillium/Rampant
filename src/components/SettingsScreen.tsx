@@ -71,23 +71,23 @@ export function SettingsScreen({
     <div
       className={
         embedded
-          ? 'flex h-full min-h-0 w-full flex-col font-mono text-[#ECE6D4]'
-          : 'px-panel relative z-10 flex max-h-[92dvh] w-full max-w-[480px] flex-col rounded-none border-2 border-neutral-700 bg-[#0b101a]/95 p-5'
+          ? 'flex h-full min-h-0 w-full flex-col font-mono text-[var(--ui-text)]'
+          : 'ui-panel relative z-10 flex max-h-[92dvh] w-full max-w-[480px] flex-col p-5'
       }
     >
         {/* Top bar */}
         {!embedded && (
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b-2 border-neutral-800 pb-3.5">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b-2 border-[var(--ui-outline)] pb-3.5">
             <button
               type="button"
               onClick={onBack}
               aria-label="Back to title"
-              className="px-btn flex h-10 w-10 items-center justify-center rounded-none border-2 border-neutral-600 bg-[#090d16] text-neutral-300 transition hover:border-neutral-400 hover:text-[#ECE6D4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+              className="ui-btn-secondary flex h-10 w-10 items-center justify-center"
             >
               <PixelIcon name="arrow-left" className="h-4.5 w-4.5" />
             </button>
 
-            <h2 className="ms-header px-text-shadow text-lg tracking-wider text-[#ECE6D4]">
+            <h2 className="ms-header px-text-shadow text-lg tracking-wider text-[var(--ui-text)]">
               Settings
             </h2>
 
@@ -101,18 +101,18 @@ export function SettingsScreen({
           }`}
         >
           {/* Sound toggle */}
-          <div className="px-panel-inner flex items-center justify-between gap-3 rounded-none border border-neutral-800 bg-[#090d16] p-4">
+          <div className="ui-panel-inner flex items-center justify-between gap-3 p-4">
             <div className="flex items-center gap-3">
-              <div className="px-slot flex h-10 w-10 shrink-0 items-center justify-center rounded-none border border-neutral-700 bg-[#070a12]">
+              <div className="ui-panel-inner flex h-10 w-10 shrink-0 items-center justify-center bg-[var(--ui-bg)]">
                 {muted ? (
-                  <PixelIcon name="volume-off" className="h-5 w-5 text-neutral-400" />
+                  <PixelIcon name="volume-off" className="h-5 w-5 text-[var(--ui-text-dim)]" />
                 ) : (
-                  <PixelIcon name="volume-on" className="h-5 w-5" style={{ color: 'var(--fx-primary)' }} />
+                  <PixelIcon name="volume-on" className="h-5 w-5" style={{ color: 'var(--ui-accent)' }} />
                 )}
               </div>
               <div className="text-left">
-                <div className="font-mono text-[13px] font-bold text-[#ECE6D4]">Sound Effects</div>
-                <div className="font-mono text-[14px] text-neutral-400">
+                <div className="font-mono text-[13px] font-bold text-[var(--ui-text)]">Sound Effects</div>
+                <div className="font-mono text-[14px] text-[var(--ui-text-dim)]">
                   {muted ? 'Muted' : 'Enabled'}
                 </div>
               </div>
@@ -121,15 +121,10 @@ export function SettingsScreen({
             <button
               type="button"
               onClick={onToggleMute}
-              style={
-                !muted
-                  ? { borderColor: 'var(--fx-primary)', color: 'var(--fx-primary)' }
-                  : undefined
-              }
-              className={`ms-header px-btn h-9 min-w-[72px] rounded-none border-2 px-3 text-[13px] font-bold uppercase focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                muted
-                  ? 'border-neutral-600 bg-[#070a12] text-neutral-300 hover:border-neutral-400'
-                  : 'bg-[#070a12] hover:brightness-125'
+              aria-pressed={!muted}
+              aria-label={muted ? 'Enable sound effects' : 'Mute sound effects'}
+              className={`ms-header h-9 min-w-[72px] px-3 text-[13px] font-bold uppercase ${
+                muted ? 'ui-btn-secondary' : 'ui-btn'
               }`}
             >
               {muted ? 'Off' : 'On'}
@@ -137,19 +132,19 @@ export function SettingsScreen({
           </div>
 
           {/* Background Music toggle & volume */}
-          <div className="px-panel-inner flex flex-col justify-center gap-3 rounded-none border border-neutral-800 bg-[#090d16] p-4">
+          <div className="ui-panel-inner flex flex-col justify-center gap-3 p-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="px-slot flex h-10 w-10 shrink-0 items-center justify-center rounded-none border border-neutral-700 bg-[#070a12]">
+                <div className="ui-panel-inner flex h-10 w-10 shrink-0 items-center justify-center bg-[var(--ui-bg)]">
                   <PixelIcon
                     name={musicEnabled && !muted ? 'volume-on' : 'volume-off'}
-                    className={`h-5 w-5 ${musicEnabled && !muted ? '' : 'text-neutral-400'}`}
-                    style={musicEnabled && !muted ? { color: 'var(--fx-primary)' } : undefined}
+                    className={`h-5 w-5 ${musicEnabled && !muted ? '' : 'text-[var(--ui-text-dim)]'}`}
+                    style={musicEnabled && !muted ? { color: 'var(--ui-accent)' } : undefined}
                   />
                 </div>
                 <div className="text-left">
-                  <div className="font-mono text-[13px] font-bold text-[#ECE6D4]">Music</div>
-                  <div className="font-mono text-[14px] text-neutral-400">
+                  <div className="font-mono text-[13px] font-bold text-[var(--ui-text)]">Music</div>
+                  <div className="font-mono text-[14px] text-[var(--ui-text-dim)]">
                     {muted ? 'Muted (Master)' : musicEnabled ? `${musicVolume}%` : 'Off'}
                   </div>
                 </div>
@@ -158,15 +153,10 @@ export function SettingsScreen({
               <button
                 type="button"
                 onClick={handleToggleMusic}
-                style={
-                  musicEnabled && !muted
-                    ? { borderColor: 'var(--fx-primary)', color: 'var(--fx-primary)' }
-                    : undefined
-                }
-                className={`ms-header px-btn h-9 min-w-[72px] rounded-none border-2 px-3 text-[13px] font-bold uppercase focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                  !musicEnabled || muted
-                    ? 'border-neutral-600 bg-[#070a12] text-neutral-300 hover:border-neutral-400'
-                    : 'bg-[#070a12] hover:brightness-125'
+                aria-pressed={musicEnabled && !muted}
+                aria-label={musicEnabled ? 'Turn music off' : 'Turn music on'}
+                className={`ms-header h-9 min-w-[72px] px-3 text-[13px] font-bold uppercase ${
+                  !musicEnabled || muted ? 'ui-btn-secondary' : 'ui-btn'
                 }`}
               >
                 {musicEnabled ? 'On' : 'Off'}
@@ -174,7 +164,7 @@ export function SettingsScreen({
             </div>
 
             <div className="flex items-center gap-3">
-              <span className="font-mono text-[12px] uppercase text-neutral-400">Vol</span>
+              <span className="font-mono text-[12px] uppercase text-[var(--ui-text-dim)]">Vol</span>
               <input
                 type="range"
                 min={0}
@@ -183,150 +173,93 @@ export function SettingsScreen({
                 value={musicVolume}
                 aria-label="Music volume"
                 onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                style={{ accentColor: 'var(--fx-primary)' }}
-                className="h-1.5 flex-1 cursor-pointer bg-neutral-800"
+                className="ui-range flex-1 cursor-pointer"
               />
             </div>
           </div>
 
-          {/* Control Scheme toggle */}
-          <div className="px-panel-inner rounded-none border border-neutral-800 bg-[#090d16] p-4 text-left">
+          {/* Controls reference (Desktop-only) */}
+          <div className="ui-panel-inner p-4 text-left">
             <div className="flex items-center gap-3">
-              <div className="px-slot flex h-10 w-10 shrink-0 items-center justify-center rounded-none border border-neutral-700 bg-[#070a12]">
+              <div className="ui-panel-inner flex h-10 w-10 shrink-0 items-center justify-center bg-[var(--ui-bg)]">
                 <PixelIcon
-                  name={controlMode === 'desktop' ? 'swords' : 'wind'}
+                  name="swords"
                   className="h-5 w-5"
-                  style={{ color: 'var(--fx-primary)' }}
+                  style={{ color: 'var(--ui-accent)' }}
                 />
               </div>
               <div>
-                <div className="font-mono text-[13px] font-bold text-[#ECE6D4]">Control Scheme</div>
-                <div className="font-mono text-[14px] text-neutral-400">
-                  {controlMode === 'desktop' ? 'Desktop (Keyboard & Mouse)' : 'Mobile (Touch & Drag)'}
+                <div className="font-mono text-[13px] font-bold text-[var(--ui-text)]">Controls</div>
+                <div className="font-mono text-[14px] text-[var(--ui-text-dim)]">
+                  Desktop (Keyboard &amp; Mouse)
                 </div>
               </div>
             </div>
 
-            {/* Segmented Mode Buttons */}
-            <div className="mt-3.5 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => onSelectControlMode('desktop')}
-                style={
-                  controlMode === 'desktop'
-                    ? { borderColor: 'var(--fx-primary)', color: 'var(--fx-primary)' }
-                    : undefined
-                }
-                className={`ms-header px-btn flex h-10 items-center justify-center gap-1.5 rounded-none border-2 text-[13px] font-bold uppercase transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                  controlMode === 'desktop'
-                    ? 'border-[var(--fx-primary)] bg-[#070a12] text-[var(--fx-primary)]'
-                    : 'border-neutral-700 bg-[#070a12] text-neutral-400 hover:border-neutral-500 hover:text-[#ECE6D4]'
-                }`}
-              >
-                Desktop
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectControlMode('mobile')}
-                style={
-                  controlMode === 'mobile'
-                    ? { borderColor: 'var(--fx-primary)', color: 'var(--fx-primary)' }
-                    : undefined
-                }
-                className={`ms-header px-btn flex h-10 items-center justify-center gap-1.5 rounded-none border-2 text-[13px] font-bold uppercase transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                  controlMode === 'mobile'
-                    ? 'border-[var(--fx-primary)] bg-[#070a12] text-[var(--fx-primary)]'
-                    : 'border-neutral-700 bg-[#070a12] text-neutral-400 hover:border-neutral-500 hover:text-[#ECE6D4]'
-                }`}
-              >
-                Mobile
-              </button>
-            </div>
-
-            {/* Concise scheme breakdown */}
-            <div className="mt-3 rounded-none border border-neutral-800 bg-[#070a12] p-2.5 font-mono text-[13px] leading-relaxed text-neutral-300">
-              {controlMode === 'desktop' ? (
-                <div className="space-y-1">
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">WASD / Arrows:</span> Move character
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">Mouse Aim + LMB:</span> Shoot toward cursor
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">RMB / Space / Shift:</span> Dash / Ram / Blink
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">E / 1:</span> Tactical Totem / Barricade
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">Q / F / 2:</span> Super Ability
-                  </div>
+            <div className="ui-panel-inner mt-3 bg-[var(--ui-bg)] p-2.5 font-mono text-[13px] leading-relaxed text-[var(--ui-text-dim)]">
+              <div className="space-y-1">
+                <div>
+                  <span className="font-bold text-[var(--ui-text)]">WASD / Arrows:</span> Move character
                 </div>
-              ) : (
-                <div className="space-y-1">
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">Touch Drag:</span> Move character
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">Auto-Aim:</span> Automatically targets nearest enemy
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">Flick / Button:</span> Swipe or tap to Dash
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">Stand Still:</span> Auto-deploys tactical totem
-                  </div>
-                  <div>
-                    <span className="font-bold text-[#ECE6D4]">Double-Tap:</span> Activate Super
-                  </div>
+                <div>
+                  <span className="font-bold text-[var(--ui-text)]">Mouse Aim + LMB:</span> Shoot toward cursor
                 </div>
-              )}
+                <div>
+                  <span className="font-bold text-[var(--ui-text)]">RMB / Space / Shift:</span> Dash / Ram / Blink
+                </div>
+                <div>
+                  <span className="font-bold text-[var(--ui-text)]">E / 1:</span> Tactical Totem / Barricade
+                </div>
+                <div>
+                  <span className="font-bold text-[var(--ui-text)]">Q / F / 2:</span> Super Ability
+                </div>
+              </div>
             </div>
 
             {/* Controller / Gamepad Card */}
-            <div className="mt-3 rounded-none border border-cyan-800/60 bg-[#070e1a]/80 p-2.5 font-mono text-[13px] leading-relaxed text-neutral-300">
-              <div className="flex items-center justify-between border-b border-cyan-900/50 pb-1.5 mb-2">
-                <div className="flex items-center gap-1.5 font-bold text-cyan-200">
-                  <PixelIcon name="gamepad" className="h-3.5 w-3.5 text-cyan-400" />
+            <div className="ui-panel-inner mt-3 border-[var(--ui-info)] bg-[var(--ui-info-bg)] p-2.5 font-mono text-[13px] leading-relaxed text-[var(--ui-text-dim)]">
+              <div className="mb-2 flex items-center justify-between border-b-2 border-[var(--ui-outline)] pb-1.5">
+                <div className="flex items-center gap-1.5 font-bold text-[var(--ui-info)]">
+                  <PixelIcon name="gamepad" className="h-3.5 w-3.5 text-[var(--ui-info)]" />
                   <span>Gamepad / Controller</span>
                 </div>
                 <div className="flex items-center gap-1 text-[12px]">
                   <span
-                    className={`h-2 w-2 rounded-full ${
-                      hud.gamepadConnected ? 'bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]' : 'bg-neutral-600'
-                    }`}
+                    className="h-2 w-2 border border-[var(--ui-outline)]"
+                    style={{
+                      backgroundColor: hud.gamepadConnected ? 'var(--ui-ok)' : 'var(--ui-locked)',
+                    }}
                   />
-                  <span className={hud.gamepadConnected ? 'font-bold text-emerald-300' : 'text-neutral-400'}>
+                  <span className={hud.gamepadConnected ? 'font-bold text-[var(--ui-ok)]' : 'text-[var(--ui-text-dim)]'}>
                     {hud.gamepadConnected ? 'Connected' : 'Ready'}
                   </span>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[12.5px]">
-                <div><span className="font-bold text-[#ECE6D4]">Left Stick / D-Pad:</span> Move</div>
-                <div><span className="font-bold text-[#ECE6D4]">Right Stick:</span> Aim (Auto fallback)</div>
-                <div><span className="font-bold text-[#ECE6D4]">RT / RB:</span> Fire (Auto-fire active)</div>
-                <div><span className="font-bold text-[#ECE6D4]">A / LB / LT:</span> Dash</div>
-                <div><span className="font-bold text-[#ECE6D4]">B / X:</span> Ability</div>
-                <div><span className="font-bold text-[#ECE6D4]">Y / R3:</span> Super</div>
-                <div><span className="font-bold text-[#ECE6D4]">Start / Select:</span> Pause</div>
+                <div><span className="font-bold text-[var(--ui-text)]">Left Stick / D-Pad:</span> Move</div>
+                <div><span className="font-bold text-[var(--ui-text)]">Right Stick:</span> Aim (Auto fallback)</div>
+                <div><span className="font-bold text-[var(--ui-text)]">RT / RB:</span> Fire (Auto-fire active)</div>
+                <div><span className="font-bold text-[var(--ui-text)]">A / LB / LT:</span> Dash</div>
+                <div><span className="font-bold text-[var(--ui-text)]">B / X:</span> Ability</div>
+                <div><span className="font-bold text-[var(--ui-text)]">Y / R3:</span> Super</div>
+                <div><span className="font-bold text-[var(--ui-text)]">Start / Select:</span> Pause</div>
               </div>
             </div>
           </div>
 
           {/* Reset progress */}
-          <div className="px-panel-inner rounded-none border border-neutral-700 bg-[#090d16] p-4 text-left">
-            <div className="flex items-center gap-2 font-mono text-[13px] font-bold text-[#ECE6D4]">
-              <PixelIcon name="trash" className="h-4 w-4 text-neutral-400" />
+          <div className="ui-panel-inner p-4 text-left">
+            <div className="flex items-center gap-2 font-mono text-[13px] font-bold text-[var(--ui-text)]">
+              <PixelIcon name="trash" className="h-4 w-4 text-[var(--ui-text-dim)]" />
               Reset Rewards &amp; Earnings
             </div>
-            <p className="mt-1.5 font-mono text-[14px] leading-relaxed text-neutral-400">
+            <p className="mt-1.5 font-mono text-[14px] leading-relaxed text-[var(--ui-text-dim)]">
               Permanently clears all banked Shards, upgrades, unlocked perks, faction rep &amp; ranks, and any saved run. This cannot be undone.
             </p>
 
             {resetDone && (
-              <div className="px-slot mt-3 flex items-center gap-1.5 rounded-none border border-neutral-700 bg-[#070a12] px-3 py-2 font-mono text-[14px] text-[#ECE6D4]">
-                <PixelIcon name="check" className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--fx-primary)' }} />
+              <div className="ui-panel-inner mt-3 flex items-center gap-1.5 bg-[var(--ui-bg)] px-3 py-2 font-mono text-[14px] text-[var(--ui-text)]">
+                <PixelIcon name="check" className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ui-accent)' }} />
                 All rewards and earnings have been reset.
               </div>
             )}
@@ -339,32 +272,31 @@ export function SettingsScreen({
                   setResetDone(false);
                   setConfirming(true);
                 }}
-                className={`ms-header px-btn mt-3.5 flex h-11 w-full items-center justify-center gap-2 rounded-none border-2 text-[13px] font-bold uppercase tracking-wide focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                  hasAnyProgress
-                    ? 'border-neutral-600 bg-[#070a12] text-[#ECE6D4] hover:border-neutral-400'
-                    : 'cursor-not-allowed border-neutral-800 bg-[#070a12] text-neutral-600'
-                }`}
+                aria-label={hasAnyProgress ? 'Reset all progress' : 'Nothing to reset'}
+                className="ms-header ui-btn-danger mt-3.5 flex h-11 w-full items-center justify-center gap-2 text-[13px] font-bold uppercase tracking-wide"
               >
                 <PixelIcon name="rotate-ccw" className="h-3.5 w-3.5" />
                 {hasAnyProgress ? 'Reset All Progress' : 'Nothing to Reset'}
               </button>
             ) : (
               <div className="mt-3.5 space-y-2">
-                <div className="text-center font-mono text-[14px] font-semibold text-[#ECE6D4]">
+                <div className="text-center font-mono text-[14px] font-semibold text-[var(--ui-text)]">
                   Are you sure you want to wipe everything?
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setConfirming(false)}
-                    className="ms-header px-btn h-11 rounded-none border-2 border-neutral-600 bg-[#070a12] text-[13px] font-bold uppercase text-[#ECE6D4] transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+                    aria-label="Cancel reset"
+                    className="ms-header ui-btn-secondary h-11 text-[13px] font-bold uppercase"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
                     onClick={handleConfirmReset}
-                    className="ms-header ms-btn-hub-primary h-11 rounded-none text-[13px] font-bold uppercase text-[#06090f] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+                    aria-label="Confirm reset all progress"
+                    className="ms-header ui-btn-danger h-11 text-[13px] font-bold uppercase"
                   >
                     Confirm Reset
                   </button>
@@ -379,7 +311,7 @@ export function SettingsScreen({
   if (embedded) return content;
 
   return (
-    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-4 font-mono text-[#ECE6D4]">
+    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-4 font-mono text-[var(--ui-text)]">
       <div aria-hidden="true" className="ms-menu-glitch absolute inset-0 z-0" />
       {content}
     </div>

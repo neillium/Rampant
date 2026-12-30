@@ -114,13 +114,13 @@ export function FactionsScreen({
     <div
       className={
         embedded
-          ? 'flex h-full min-h-0 w-full flex-col font-mono text-[#ECE6D4]'
-          : 'px-panel relative z-10 flex max-h-[92dvh] w-full max-w-[540px] flex-col rounded-none border-2 border-neutral-700 bg-[#0b101a]/95 p-5'
+          ? 'flex h-full min-h-0 w-full flex-col font-mono text-[var(--ui-text)]'
+          : 'ui-panel relative z-10 flex max-h-[92dvh] w-full max-w-[540px] flex-col p-5'
       }
     >
         {/* Top bar */}
         <div
-          className={`flex shrink-0 items-center justify-between gap-3 border-b-2 border-neutral-800 ${
+          className={`flex shrink-0 items-center justify-between gap-3 border-b-2 border-[var(--ui-outline)] ${
             embedded ? 'pb-2.5' : 'pb-3.5'
           }`}
         >
@@ -129,7 +129,7 @@ export function FactionsScreen({
               type="button"
               onClick={onBack}
               aria-label="Back to upgrades"
-              className="px-btn flex h-10 w-10 items-center justify-center rounded-none border-2 border-neutral-600 bg-[#090d16] text-neutral-300 transition hover:border-neutral-400 hover:text-[#ECE6D4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+              className="ui-btn-secondary flex h-10 w-10 items-center justify-center"
             >
               <PixelIcon name="arrow-left" className="h-4.5 w-4.5" />
             </button>
@@ -138,10 +138,10 @@ export function FactionsScreen({
           )}
 
           <div className={embedded ? 'text-left sm:flex sm:items-baseline sm:gap-3' : 'text-center'}>
-            <h2 className="ms-header px-text-shadow text-lg tracking-wider text-[#ECE6D4]">
+            <h2 className="ms-header px-text-shadow text-lg tracking-wider text-[var(--ui-text)]">
               Factions
             </h2>
-            <p className="mt-0.5 font-mono text-[14px] text-neutral-400">
+            <p className="mt-0.5 font-mono text-[14px] text-[var(--ui-text-dim)]">
               Select to align inside The Crucible
             </p>
           </div>
@@ -164,6 +164,7 @@ export function FactionsScreen({
                 key={def.id}
                 role="button"
                 tabIndex={0}
+                aria-label={`Align with ${def.name}`}
                 onClick={() => onSelectFaction(def.id)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -171,31 +172,28 @@ export function FactionsScreen({
                     onSelectFaction(def.id);
                   }
                 }}
-                style={isActive ? { borderColor: 'var(--fx-primary)' } : undefined}
-                className={`px-card cursor-pointer rounded-none border-2 p-3.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                  isActive
-                    ? 'bg-[#0e1422]'
-                    : 'border-neutral-800 bg-[#090d16] opacity-75 hover:border-neutral-600 hover:opacity-100'
+                className={`ui-card cursor-pointer p-3.5 text-left ${
+                  isActive ? 'ui-card-selected' : ''
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-3">
                     <div
-                      className="px-slot flex h-12 w-12 shrink-0 items-center justify-center rounded-none border-2 bg-[#070a12]"
-                      style={{ borderColor: isActive ? 'var(--fx-primary)' : 'rgb(64,64,64)' }}
+                      className="ui-panel-inner flex h-12 w-12 shrink-0 items-center justify-center border-2 bg-[var(--ui-bg)]"
+                      style={{ borderColor: isActive ? 'var(--ui-accent)' : 'var(--ui-panel-edge)' }}
                     >
                       <FactionEmblem id={def.id} />
                     </div>
                     <div className="min-w-0">
-                      <span className="ms-header block text-[14px] tracking-wide text-[#ECE6D4]">
+                      <span className="ms-header block text-[14px] tracking-wide text-[var(--ui-text)]">
                         {def.name}
                       </span>
-                      <div className="mt-0.5 font-mono text-[13px] italic leading-snug text-neutral-400">
+                      <div className="mt-0.5 font-mono text-[13px] italic leading-snug text-[var(--ui-text-dim)]">
                         &ldquo;{def.tagline}&rdquo;
                       </div>
                       <div
                         className="font-mono text-[13px]"
-                        style={{ color: isActive ? 'var(--fx-primary)' : '#a3a3a3' }}
+                        style={{ color: isActive ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
                       >
                         {def.playstyle}
                       </div>
@@ -203,13 +201,13 @@ export function FactionsScreen({
                   </div>
 
                   <div className="shrink-0 text-right">
-                    <div className="flex items-center justify-end gap-1 font-mono text-[14px] font-bold text-[#ECE6D4]">
+                    <div className="flex items-center justify-end gap-1 font-mono text-[14px] font-bold text-[var(--ui-text)]">
                       {isActive && (
-                        <PixelIcon name="check" className="h-4 w-4" style={{ color: 'var(--fx-primary)' }} />
+                        <PixelIcon name="check" className="h-4 w-4" style={{ color: 'var(--ui-accent)' }} />
                       )}
                       <span>R{prog.rank}/5</span>
                     </div>
-                    <div className="font-mono text-[13px] tabular-nums text-neutral-400">
+                    <div className="font-mono text-[13px] tabular-nums text-[var(--ui-text-dim)]">
                       {prog.isMax
                         ? `${prog.rep} MAX`
                         : `${prog.rep}/${prog.nextThreshold}`}
@@ -218,13 +216,13 @@ export function FactionsScreen({
                 </div>
 
                 {/* Philosophy line & faction palette strip */}
-                <p className="mt-2 font-mono text-[14px] leading-snug text-neutral-300">
+                <p className="mt-2 font-mono text-[14px] leading-snug text-[var(--ui-text-dim)]">
                   {def.philosophy}
                 </p>
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <div
                     className="font-mono text-[14px] font-semibold"
-                    style={{ color: isActive ? 'var(--fx-primary)' : '#d4d4d4' }}
+                    style={{ color: isActive ? 'var(--ui-accent)' : 'var(--ui-text)' }}
                   >
                     Trait: {def.traitLabel}
                   </div>
@@ -232,7 +230,7 @@ export function FactionsScreen({
                     {def.palette.map((swatch) => (
                       <span
                         key={swatch}
-                        className="h-2.5 w-2.5 border border-neutral-600"
+                        className="h-2.5 w-2.5 border border-[var(--ui-outline)]"
                         style={{ backgroundColor: swatch }}
                       />
                     ))}
@@ -240,12 +238,12 @@ export function FactionsScreen({
                 </div>
 
                 {/* Rep progress bar */}
-                <div className="px-bar mt-2.5 h-2.5 w-full overflow-hidden rounded-none border border-neutral-700 bg-[#070a12]">
+                <div className="ui-bar mt-2.5 h-2.5 w-full">
                   <div
-                    className="px-bar-fill h-full transition-[width] duration-300"
+                    className="ui-bar-fill h-full"
                     style={{
                       width: `${prog.pct}%`,
-                      backgroundColor: isActive ? 'var(--fx-primary)' : '#737373',
+                      backgroundColor: isActive ? 'var(--ui-accent)' : 'var(--ui-locked)',
                     }}
                   />
                 </div>
@@ -253,27 +251,27 @@ export function FactionsScreen({
                 {/* Next unlock callout */}
                 <div className="mt-2 font-mono text-[13px]">
                   {prog.nextUnlock ? (
-                    <span className="text-neutral-300">
+                    <span className="text-[var(--ui-text-dim)]">
                       Next (R{prog.nextUnlock.rank}):{' '}
-                      <span className="font-bold text-[#ECE6D4]">{prog.nextUnlock.title}</span>{' '}
-                      <span className="text-neutral-400">— {prog.nextUnlock.description}</span>
+                      <span className="font-bold text-[var(--ui-text)]">{prog.nextUnlock.title}</span>{' '}
+                      <span className="text-[var(--ui-text-dim)]">— {prog.nextUnlock.description}</span>
                     </span>
                   ) : (
-                    <span style={{ color: isActive ? 'var(--fx-primary)' : '#ECE6D4' }}>
+                    <span style={{ color: isActive ? 'var(--ui-accent)' : 'var(--ui-text)' }}>
                       All rank rewards unlocked
                     </span>
                   )}
                 </div>
 
                 {/* Compact rank track */}
-                <div className="mt-2.5 space-y-1 border-t border-neutral-800 pt-2">
+                <div className="mt-2.5 space-y-1 border-t-2 border-[var(--ui-outline)] pt-2">
                   {def.unlocks.map((u) => {
                     const unlocked = prog.rank >= u.rank;
                     return (
                       <div
                         key={u.rank}
                         className={`flex items-center justify-between gap-2 font-mono text-[13px] ${
-                          unlocked ? 'text-neutral-200' : 'text-neutral-500'
+                          unlocked ? 'text-[var(--ui-text)]' : 'text-[var(--ui-locked-text)]'
                         }`}
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
@@ -281,17 +279,17 @@ export function FactionsScreen({
                             <PixelIcon
                               name="check"
                               className="h-3.5 w-3.5 shrink-0"
-                              style={{ color: isActive ? 'var(--fx-primary)' : '#d4d4d4' }}
+                              style={{ color: isActive ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
                             />
                           ) : (
-                            <PixelIcon name="lock" className="h-3 w-3 shrink-0 text-neutral-600" />
+                            <PixelIcon name="lock" className="h-3 w-3 shrink-0 text-[var(--ui-locked)]" />
                           )}
                           <span>R{u.rank}</span>
-                          <span className={`truncate ${unlocked ? 'font-bold text-[#ECE6D4]' : ''}`}>
+                          <span className={`truncate ${unlocked ? 'font-bold text-[var(--ui-text)]' : ''}`}>
                             {u.title}
                           </span>
                         </span>
-                        <span className="shrink-0 text-neutral-400">
+                        <span className="shrink-0 text-[var(--ui-text-dim)]">
                           {u.kind}
                         </span>
                       </div>
@@ -300,10 +298,10 @@ export function FactionsScreen({
                 </div>
 
                 {/* Run Contracts pool */}
-                <div className="mt-2.5 space-y-1.5 border-t border-neutral-800/80 pt-2 font-mono text-[13px]">
-                  <div className="flex items-center justify-between text-[12px] font-bold uppercase tracking-wider text-amber-400">
+                <div className="mt-2.5 space-y-1.5 border-t-2 border-[var(--ui-outline)] pt-2 font-mono text-[13px]">
+                  <div className="flex items-center justify-between text-[12px] font-bold uppercase tracking-wider text-[var(--ui-warn)]">
                     <span>Faction Run Contracts</span>
-                    <span className="text-amber-300/80">+35 Rep · +25% Shards</span>
+                    <span>+35 Rep · +25% Shards</span>
                   </div>
                   <div className="space-y-1">
                     {(FACTION_CONTRACT_DEFS[def.id] ?? []).map((contract) => (
@@ -311,10 +309,10 @@ export function FactionsScreen({
                         key={contract.title}
                         className="flex items-baseline justify-between gap-2 text-[12.5px]"
                       >
-                        <span className="font-medium text-[#ECE6D4]">
+                        <span className="font-medium text-[var(--ui-text)]">
                           • {contract.title}
                         </span>
-                        <span className="shrink-0 text-neutral-400">{contract.desc}</span>
+                        <span className="shrink-0 text-[var(--ui-text-dim)]">{contract.desc}</span>
                       </div>
                     ))}
                   </div>
@@ -329,7 +327,7 @@ export function FactionsScreen({
   if (embedded) return content;
 
   return (
-    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-4 font-mono text-[#ECE6D4]">
+    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-4 font-mono text-[var(--ui-text)]">
       <div aria-hidden="true" className="ms-menu-glitch absolute inset-0 z-0" />
       {content}
     </div>

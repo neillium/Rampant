@@ -35,7 +35,140 @@
   padding-bottom: max(14px, env(safe-area-inset-bottom));
 }
 
-/* ==================== PIXEL-ART UI CHROME ==================== */
+/* ============================================================================
+ * UNIFIED PIXEL UI KIT — TAILWIND MIGRATION TABLE
+ * ----------------------------------------------------------------------------
+ * Use this table when migrating individual menu screens from raw Tailwind
+ * classes to the unified semantic tokens & .ui-* component classes.
+ *
+ * SURFACES
+ *   bg-neutral-950 / bg-[#04060e] / bg-[#060911]   -> background: var(--ui-bg)
+ *   bg-neutral-900 / bg-slate-900                  -> background: var(--ui-panel)       or .ui-panel
+ *   bg-neutral-800 / bg-slate-800                  -> background: var(--ui-panel-soft)  or .ui-card
+ *   bg-black/40..70 / bg-neutral-950/60..90        -> background: var(--ui-panel-inset) or .ui-panel-inner
+ *   bg-black/75..85 + backdrop-blur-*              -> .ui-modal-backdrop (no blur)
+ *
+ * BORDERS & DIVIDERS
+ *   border-neutral-900 / border-black              -> border-color: var(--ui-outline)   (#0B1020)
+ *   border-neutral-700 / border-slate-700          -> border-color: var(--ui-outline)   or .ui-panel-inner / .ui-divider
+ *   border-neutral-600 / border-slate-600          -> border-color: var(--ui-panel-edge)
+ *   divide-neutral-800 / border-b border-neutral-* -> .ui-divider
+ *
+ * TEXT
+ *   text-white / text-neutral-100 / text-[#ECE6D4] -> color: var(--ui-text)
+ *   text-neutral-300 / text-neutral-400 / slate-*  -> color: var(--ui-text-dim)
+ *   text-neutral-500 / text-neutral-600            -> color: var(--ui-text-faint)
+ *
+ * STATES & ACCENTS
+ *   accent / faction highlight / selected ring     -> var(--ui-accent)  (= var(--fx-primary))
+ *   text-emerald-400 / border-emerald-500          -> var(--ui-ok)
+ *   text-amber-400 / text-yellow-400               -> var(--ui-warn)
+ *   text-cyan-400 / text-sky-400                   -> var(--ui-info)
+ *   text-neutral-500 / disabled bg-neutral-800     -> var(--ui-locked)
+ *   destructive buttons ONLY (rose, NOT #FF3B5C)   -> .ui-btn-danger / var(--ui-danger)
+ *   NOTE: #FF3B5C stays strictly reserved for in-world enemies & threats.
+ *
+ * RARITY (matches PROGRESSION_XP_CURVE in src/game/perkLevels.ts)
+ *   common    / gray   (slate-300)                 -> var(--ui-rarity-gray)   / -bg / -border
+ *   uncommon  / green  (green-400)                 -> var(--ui-rarity-green)  / -bg / -border
+ *   rare      / blue   (sky-400)                   -> var(--ui-rarity-blue)   / -bg / -border
+ *   epic      / purple (purple-400)                -> var(--ui-rarity-purple) / -bg / -border
+ *   legendary / exotic (orange-400)                -> var(--ui-rarity-exotic) / -bg / -border
+ *
+ * COMPONENTS
+ *   framed modal / screen panel                    -> .ui-panel
+ *   recessed list row / info box / slot            -> .ui-panel-inner
+ *   selectable loadout / perk / weapon card        -> .ui-card (+ .ui-card-selected or aria-selected="true")
+ *   primary CTA button                             -> .ui-btn
+ *   secondary / cancel / back button               -> .ui-btn-secondary
+ *   destructive confirm button (reset/quit/delete) -> .ui-btn-danger
+ *   tab strip button                               -> .ui-tab (+ .ui-tab-active)
+ *   badge / pill replacement (square, 0px radius)  -> .ui-tag
+ *   progress / XP / stat bar                       -> .ui-bar > .ui-bar-fill
+ *   horizontal rule / section split                -> .ui-divider
+ *   keybind / controller glyph hint                -> .ui-keycap
+ *   modal overlay scrim                            -> .ui-modal-backdrop
+ * ============================================================================ */
+
+/* ==================== UNIFIED SEMANTIC DESIGN TOKENS ==================== */
+:root {
+  /* Existing HUD scale unit (unchanged) */
+  --hud-px: 2px;
+
+  /* Fallback faction tokens (overridden dynamically by getFactionCssVars) */
+  --fx-primary: #3fe0e0;
+  --fx-secondary: #c9a24a;
+  --fx-tertiary: #ece6d4;
+  --fx-panel: rgba(8, 13, 24, 0.96);
+  --fx-panel-soft: rgba(13, 20, 34, 0.92);
+  --fx-border: rgba(201, 162, 74, 0.62);
+  --fx-btn-bg: #164e54;
+  --fx-btn-border: #c9a24a;
+  --fx-btn-text: #ece6d4;
+
+  /* Surfaces */
+  --ui-bg: #050811;
+  --ui-panel: var(--fx-panel);
+  --ui-panel-soft: var(--fx-panel-soft);
+  --ui-panel-inset: #070b14;
+  --ui-panel-edge: #2c384e;
+  --ui-outline: #0b1020;
+  --ui-shadow: #04060d;
+  --ui-backdrop: rgba(4, 6, 13, 0.84);
+
+  /* Text */
+  --ui-text: #ece6d4;
+  --ui-text-dim: #a8b2c2;
+  --ui-text-faint: #6f7a8c;
+
+  /* States (note: --ui-danger uses muted rose — #FF3B5C is reserved for enemies) */
+  --ui-accent: var(--fx-primary);
+  --ui-ok: #4ade80;
+  --ui-ok-bg: #102a1d;
+  --ui-warn: #f0b429;
+  --ui-warn-bg: #2d220a;
+  --ui-info: #38bdf8;
+  --ui-info-bg: #0d2538;
+  --ui-locked: #647082;
+  --ui-locked-bg: #161b26;
+  --ui-locked-border: #3a4354;
+  --ui-locked-text: #8c96a6;
+  --ui-danger: #c46a7a;
+  --ui-danger-bg: #3b1c26;
+  --ui-danger-border: #a35262;
+  --ui-danger-text: #f3d7dc;
+
+  /* Rarity palette (matches PROGRESSION_XP_CURVE in src/game/perkLevels.ts) */
+  --ui-rarity-gray: #cbd5e1;
+  --ui-rarity-gray-border: rgba(148, 163, 184, 0.65);
+  --ui-rarity-gray-bg: rgba(30, 41, 59, 0.82);
+
+  --ui-rarity-green: #4ade80;
+  --ui-rarity-green-border: rgba(34, 197, 94, 0.72);
+  --ui-rarity-green-bg: rgba(10, 34, 24, 0.86);
+
+  --ui-rarity-blue: #38bdf8;
+  --ui-rarity-blue-border: rgba(56, 189, 248, 0.76);
+  --ui-rarity-blue-bg: rgba(8, 30, 48, 0.86);
+
+  --ui-rarity-purple: #c084fc;
+  --ui-rarity-purple-border: rgba(168, 85, 247, 0.8);
+  --ui-rarity-purple-bg: rgba(32, 16, 52, 0.88);
+
+  --ui-rarity-exotic: #fb923c;
+  --ui-rarity-exotic-border: rgba(249, 115, 22, 0.88);
+  --ui-rarity-exotic-bg: rgba(46, 22, 10, 0.9);
+}
+
+/* Re-bind faction-derived semantic tokens on any faction-scoped subtree */
+[style*="--fx-primary"],
+.ui-theme-scope {
+  --ui-panel: var(--fx-panel);
+  --ui-panel-soft: var(--fx-panel-soft);
+  --ui-accent: var(--fx-primary);
+}
+
+/* ==================== UNIFIED PIXEL UI KIT (.ui-*) ==================== */
 .ms-header {
   font-family: var(--font-pixel);
   letter-spacing: 0.03em;
@@ -46,42 +179,623 @@
   image-rendering: crisp-edges;
 }
 
-/* Outer framed modal/card panel: crisp 0px radius, dark #0B1020 outline, pixel inner bevel & hard offset shadow */
+/* Pixel-style crisp text shadow for headings */
+.px-text-shadow {
+  text-shadow: 2px 2px 0 var(--ui-shadow);
+}
+
+/* Outer framed modal/screen panel */
+.ui-panel {
+  border-radius: 0;
+  border: 2px solid var(--fx-border, rgba(201, 162, 74, 0.62));
+  background-color: var(--ui-panel);
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.02) 0px,
+    rgba(255, 255, 255, 0.02) 2px,
+    transparent 2px,
+    transparent 4px
+  );
+  color: var(--ui-text);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.09),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.56),
+    0 0 0 2px var(--ui-outline),
+    0 4px 0 0 var(--ui-shadow);
+}
+
+/* Recessed inner container / list row / info well */
+.ui-panel-inner {
+  border-radius: 0;
+  border: 2px solid var(--ui-outline);
+  background-color: var(--ui-panel-inset);
+  color: var(--ui-text);
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.52),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 1px var(--ui-panel-edge);
+}
+
+/* Selectable card (loadout, perk, weapon, faction, option) */
+.ui-card {
+  border-radius: 0;
+  border: 2px solid var(--ui-panel-edge);
+  background-color: var(--ui-panel-soft);
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.015) 0px,
+    rgba(255, 255, 255, 0.015) 2px,
+    transparent 2px,
+    transparent 4px
+  );
+  color: var(--ui-text);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.09),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.48),
+    0 0 0 2px var(--ui-outline),
+    0 3px 0 0 var(--ui-shadow);
+  transition: border-color 60ms steps(1, end), background-color 60ms steps(1, end);
+}
+
+.ui-card:hover:not(:disabled):not([aria-disabled="true"]),
+.ui-card[data-preview-state="hover"] {
+  border-color: var(--ui-text-dim);
+}
+
+.ui-card:active:not(:disabled):not([aria-disabled="true"]),
+.ui-card[data-preview-state="pressed"] {
+  transform: translateY(2px);
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.42),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 2px var(--ui-outline),
+    0 1px 0 0 var(--ui-shadow);
+}
+
+.ui-card-selected,
+.ui-card[data-selected="true"],
+.ui-card[aria-selected="true"],
+.ui-card[aria-pressed="true"] {
+  border-color: var(--ui-accent);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.14),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px var(--ui-accent),
+    0 0 0 2px var(--ui-outline),
+    0 3px 0 0 var(--ui-shadow);
+}
+
+.ui-card:disabled,
+.ui-card[aria-disabled="true"] {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.04),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.4),
+    0 0 0 2px var(--ui-outline);
+}
+
+/* Primary action button */
+.ui-btn {
+  border-radius: 0;
+  border: 2px solid var(--fx-btn-border, var(--fx-secondary, #c9a24a));
+  background-color: var(--fx-btn-bg, #164e54);
+  color: var(--fx-btn-text, var(--ui-text));
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.2),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.45),
+    0 0 0 2px var(--ui-outline),
+    0 3px 0 0 var(--ui-shadow);
+  transition: border-color 60ms steps(1, end), background-color 60ms steps(1, end);
+}
+
+.ui-btn:hover:not(:disabled):not([aria-disabled="true"]),
+.ui-btn[data-preview-state="hover"] {
+  border-color: var(--ui-text);
+  filter: brightness(1.12);
+}
+
+.ui-btn:active:not(:disabled):not([aria-disabled="true"]),
+.ui-btn[data-preview-state="pressed"] {
+  transform: translateY(2px);
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.4),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 2px var(--ui-outline);
+  filter: brightness(0.94);
+}
+
+.ui-btn:disabled,
+.ui-btn[aria-disabled="true"] {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
+  filter: none;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.04),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.42),
+    0 0 0 2px var(--ui-outline);
+}
+
+/* Secondary / neutral button */
+.ui-btn-secondary {
+  border-radius: 0;
+  border: 2px solid var(--fx-border, var(--ui-panel-edge));
+  background-color: #0e1422;
+  color: var(--fx-tertiary, var(--ui-text));
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.09),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 2px var(--ui-outline),
+    0 2px 0 0 var(--ui-shadow);
+  transition: border-color 60ms steps(1, end), background-color 60ms steps(1, end);
+}
+
+.ui-btn-secondary:hover:not(:disabled):not([aria-disabled="true"]),
+.ui-btn-secondary[data-preview-state="hover"] {
+  border-color: var(--fx-secondary, var(--ui-text));
+  background-color: #182236;
+}
+
+.ui-btn-secondary:active:not(:disabled):not([aria-disabled="true"]),
+.ui-btn-secondary[data-preview-state="pressed"] {
+  transform: translateY(2px);
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.45),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.06),
+    0 0 0 2px var(--ui-outline);
+}
+
+.ui-btn-secondary:disabled,
+.ui-btn-secondary[aria-disabled="true"] {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.04),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.42),
+    0 0 0 2px var(--ui-outline);
+}
+
+/* Destructive action button (muted rose — #FF3B5C stays reserved for enemies) */
+.ui-btn-danger {
+  border-radius: 0;
+  border: 2px solid var(--ui-danger-border);
+  background-color: var(--ui-danger-bg);
+  color: var(--ui-danger-text);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.14),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.48),
+    0 0 0 2px var(--ui-outline),
+    0 3px 0 0 var(--ui-shadow);
+  transition: border-color 60ms steps(1, end), background-color 60ms steps(1, end);
+}
+
+.ui-btn-danger:hover:not(:disabled):not([aria-disabled="true"]),
+.ui-btn-danger[data-preview-state="hover"] {
+  border-color: #df9aa7;
+  background-color: #4d2431;
+}
+
+.ui-btn-danger:active:not(:disabled):not([aria-disabled="true"]),
+.ui-btn-danger[data-preview-state="pressed"] {
+  transform: translateY(2px);
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.46),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 2px var(--ui-outline);
+}
+
+.ui-btn-danger:disabled,
+.ui-btn-danger[aria-disabled="true"] {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.04),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.42),
+    0 0 0 2px var(--ui-outline);
+}
+
+/* Tab button & active tab state */
+.ui-tab {
+  border-radius: 0;
+  border: 2px solid var(--ui-panel-edge);
+  background-color: var(--ui-panel-inset);
+  color: var(--ui-text-dim);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.06),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 2px var(--ui-outline);
+  transition: border-color 60ms steps(1, end), color 60ms steps(1, end), background-color 60ms steps(1, end);
+}
+
+.ui-tab:hover:not(:disabled):not([aria-disabled="true"]),
+.ui-tab[data-preview-state="hover"] {
+  border-color: var(--ui-text-dim);
+  color: var(--ui-text);
+  background-color: #121a2b;
+}
+
+.ui-tab:active:not(:disabled):not([aria-disabled="true"]),
+.ui-tab[data-preview-state="pressed"] {
+  transform: translateY(2px);
+}
+
+.ui-tab-active,
+.ui-tab[aria-selected="true"] {
+  border-color: var(--ui-accent);
+  background-color: var(--ui-panel-soft);
+  color: var(--ui-accent);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.1),
+    inset -2px 0 0 rgba(0, 0, 0, 0.4),
+    inset 0 -2px 0 var(--ui-accent),
+    0 0 0 2px var(--ui-outline);
+}
+
+.ui-tab:disabled,
+.ui-tab[aria-disabled="true"] {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
+}
+
+/* Square pixel tag / badge */
+.ui-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0;
+  border: 2px solid var(--ui-outline);
+  background-color: var(--ui-panel-soft);
+  color: var(--ui-text);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.14),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.44);
+}
+
+/* Progress / XP / stat bar track & hard-edged notched fill */
+.ui-bar {
+  border-radius: 0;
+  border: 2px solid var(--ui-outline);
+  background-color: var(--ui-panel-inset);
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.68),
+    0 0 0 1px var(--ui-panel-edge);
+  overflow: hidden;
+}
+
+.ui-bar-fill,
+.px-bar-fill {
+  border-radius: 0;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.34) 0px,
+      rgba(255, 255, 255, 0.34) 2px,
+      transparent 2px,
+      transparent calc(100% - 2px),
+      rgba(11, 16, 32, 0.48) calc(100% - 2px),
+      rgba(11, 16, 32, 0.48) 100%
+    ),
+    repeating-linear-gradient(
+      90deg,
+      transparent 0px,
+      transparent 6px,
+      #0b1020 6px,
+      #0b1020 8px
+    );
+}
+
+/* Slim 4px flat pixel progress bar (1px #0B1020 outline, no glow, no gradients) */
+.ui-bar-slim {
+  height: 4px;
+  border-radius: 0;
+  border: 1px solid var(--ui-outline);
+  background-color: var(--ui-panel-inset);
+  overflow: hidden;
+}
+
+.ui-bar-slim-fill {
+  height: 100%;
+  border-radius: 0;
+}
+
+/* Crisp pixel scrollbar for internal list regions */
+.ui-pixel-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-panel-edge) var(--ui-panel-inset);
+  scrollbar-gutter: stable;
+}
+
+.ui-pixel-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.ui-pixel-scroll::-webkit-scrollbar-track {
+  background: var(--ui-panel-inset);
+  border-left: 1px solid var(--ui-outline);
+}
+
+.ui-pixel-scroll::-webkit-scrollbar-thumb {
+  background: var(--ui-panel-edge);
+  border: 1px solid var(--ui-outline);
+  border-radius: 0;
+}
+
+.ui-pixel-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--ui-accent);
+}
+
+.ui-pixel-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Hard-edged 2px horizontal or vertical rule divider */
+.ui-divider {
+  border: 0;
+  height: 2px;
+  background-color: var(--ui-outline);
+  box-shadow: 0 2px 0 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Keybind / controller button cap */
+.ui-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0;
+  border: 2px solid var(--ui-outline);
+  background-color: #1a2234;
+  color: var(--ui-text);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.18),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.55),
+    0 2px 0 0 var(--ui-shadow);
+}
+
+/* Pixel-art controller button silhouettes (hard edges, no blur, no enemy red) */
+.ui-pad-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px solid var(--ui-outline);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.38),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.45),
+    0 2px 0 0 var(--ui-shadow);
+}
+
+/* Stepped pixel-octagon face buttons (A / B / X / Y) */
+.ui-pad-face {
+  border-radius: 0;
+  clip-path: polygon(
+    28% 0%, 72% 0%,
+    100% 28%, 100% 72%,
+    72% 100%, 28% 100%,
+    0% 72%, 0% 28%
+  );
+  border-width: 1px;
+  border-color: var(--ui-outline);
+  color: #f6f8f6;
+  text-shadow: 0 1px 0 var(--ui-outline);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.38);
+}
+
+.ui-pad-face-a {
+  background-color: #2c8f56;
+}
+
+/* Muted rose (never enemy red #FF3B5C) */
+.ui-pad-face-b {
+  background-color: #a8475f;
+}
+
+.ui-pad-face-x {
+  background-color: #2e6cb8;
+}
+
+.ui-pad-face-y {
+  background-color: #b88424;
+}
+
+/* Shoulder bumper (LB / RB): flat bottom, stepped top shoulders */
+.ui-pad-bumper {
+  border-radius: 0;
+  clip-path: polygon(
+    14% 0%, 86% 0%,
+    100% 30%, 100% 100%,
+    0% 100%, 0% 30%
+  );
+  background-color: #263149;
+  color: #ece6d4;
+  border: 0;
+  text-shadow: 0 1px 0 var(--ui-outline);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.5);
+}
+
+/* Trigger (LT / RT): distinct taller tapered silhouette */
+.ui-pad-trigger {
+  border-radius: 0;
+  background-color: #1c2436;
+  color: #ece6d4;
+  border: 0;
+  text-shadow: 0 1px 0 var(--ui-outline);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.55);
+}
+
+.ui-pad-trigger-l {
+  clip-path: polygon(
+    18% 0%, 100% 0%,
+    100% 88%, 82% 100%,
+    0% 100%, 0% 24%
+  );
+}
+
+.ui-pad-trigger-r {
+  clip-path: polygon(
+    0% 0%, 82% 0%,
+    100% 24%, 100% 100%,
+    18% 100%, 0% 88%
+  );
+}
+
+/* System button (START / SELECT) */
+.ui-pad-system {
+  border-radius: 0;
+  clip-path: polygon(
+    12% 0%, 88% 0%,
+    100% 35%, 100% 65%,
+    88% 100%, 12% 100%,
+    0% 65%, 0% 35%
+  );
+  background-color: #2c374f;
+  color: #ece6d4;
+  border: 0;
+  text-shadow: 0 1px 0 var(--ui-outline);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.45);
+}
+
+/* Outer hard outline wrapper for clipped pixel controller buttons */
+.ui-pad-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 1px 2px 1px;
+  background-color: var(--ui-outline);
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ui-pad-frame-inverted {
+  background-color: #ece6d4;
+}
+
+.ui-pad-frame-face {
+  clip-path: polygon(
+    28% 0%, 72% 0%,
+    100% 28%, 100% 72%,
+    72% 100%, 28% 100%,
+    0% 72%, 0% 28%
+  );
+}
+
+.ui-pad-frame-bumper {
+  clip-path: polygon(
+    14% 0%, 86% 0%,
+    100% 30%, 100% 100%,
+    0% 100%, 0% 30%
+  );
+}
+
+.ui-pad-frame-trigger-l {
+  clip-path: polygon(
+    18% 0%, 100% 0%,
+    100% 88%, 82% 100%,
+    0% 100%, 0% 24%
+  );
+}
+
+.ui-pad-frame-trigger-r {
+  clip-path: polygon(
+    0% 0%, 82% 0%,
+    100% 24%, 100% 100%,
+    18% 100%, 0% 88%
+  );
+}
+
+.ui-pad-frame-system {
+  clip-path: polygon(
+    12% 0%, 88% 0%,
+    100% 35%, 100% 65%,
+    88% 100%, 12% 100%,
+    0% 65%, 0% 35%
+  );
+}
+
+.ui-pad-inverted {
+  box-shadow: 0 0 0 1px rgba(236, 230, 212, 0.85), 0 2px 0 0 var(--ui-shadow);
+}
+
+/* Modal overlay backdrop (no blur, hard pixel scanline scrim) */
+.ui-modal-backdrop {
+  border-radius: 0;
+  background-color: var(--ui-backdrop);
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.28) 0px,
+    rgba(0, 0, 0, 0.28) 2px,
+    transparent 2px,
+    transparent 4px
+  );
+}
+
+/* ==================== BACKWARD-COMPATIBLE ALIASES (px-* & ms-*) ====================
+ * Existing screens keep working identically while sharing the unified pixel chrome.
+ * Do not add new usages of px-* / ms-* — migrate screens to .ui-* over time.
+ */
+
+/* Outer framed modal/card panel (shadow/radius only so screen-level Tailwind bg/border keep working) */
 .px-panel {
   border-radius: 0;
   box-shadow:
     inset 2px 2px 0 rgba(255, 255, 255, 0.09),
-    inset -2px -2px 0 rgba(0, 0, 0, 0.55),
-    0 0 0 2px #0b1020,
-    0 4px 0 0 #050811;
+    inset -2px -2px 0 rgba(0, 0, 0, 0.56),
+    0 0 0 2px var(--ui-outline),
+    0 4px 0 0 var(--ui-shadow);
 }
 
 /* Recessed inner container / list row / card slot */
 .px-panel-inner {
   border-radius: 0;
   box-shadow:
-    inset 2px 2px 0 rgba(0, 0, 0, 0.48),
-    inset -1px -1px 0 rgba(255, 255, 255, 0.06),
-    0 0 0 1px #0b1020;
+    inset 2px 2px 0 rgba(0, 0, 0, 0.52),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 2px var(--ui-outline);
 }
 
 /* Raised interactive card with crisp bottom ledge */
 .px-card {
   border-radius: 0;
   box-shadow:
-    inset 2px 2px 0 rgba(255, 255, 255, 0.11),
-    inset -2px -2px 0 rgba(0, 0, 0, 0.42),
-    0 0 0 1px #0b1020,
-    0 3px 0 0 #050811;
+    inset 2px 2px 0 rgba(255, 255, 255, 0.09),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.48),
+    0 0 0 2px var(--ui-outline),
+    0 3px 0 0 var(--ui-shadow);
 }
 
 .px-card:active:not(:disabled) {
   transform: translateY(2px);
   box-shadow:
-    inset 2px 2px 0 rgba(0, 0, 0, 0.3),
-    inset -2px -2px 0 rgba(255, 255, 255, 0.06),
-    0 0 0 1px #0b1020,
-    0 1px 0 0 #050811;
+    inset 2px 2px 0 rgba(0, 0, 0, 0.42),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 2px var(--ui-outline),
+    0 1px 0 0 var(--ui-shadow);
 }
 
 /* Raised tactile pixel button */
@@ -89,17 +803,24 @@
   border-radius: 0;
   box-shadow:
     inset 2px 2px 0 rgba(255, 255, 255, 0.14),
-    inset -2px -2px 0 rgba(0, 0, 0, 0.45),
-    0 0 0 1px #0b1020,
-    0 2px 0 0 #050811;
+    inset -2px -2px 0 rgba(0, 0, 0, 0.48),
+    0 0 0 2px var(--ui-outline),
+    0 2px 0 0 var(--ui-shadow);
 }
 
 .px-btn:active:not(:disabled) {
   transform: translateY(2px);
   box-shadow:
-    inset 2px 2px 0 rgba(0, 0, 0, 0.4),
+    inset 2px 2px 0 rgba(0, 0, 0, 0.42),
     inset -1px -1px 0 rgba(255, 255, 255, 0.08),
-    0 0 0 1px #0b1020;
+    0 0 0 2px var(--ui-outline);
+}
+
+.px-btn:disabled {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
 }
 
 /* Crisp recessed icon frame */
@@ -108,74 +829,47 @@
   box-shadow:
     inset 1px 1px 0 rgba(0, 0, 0, 0.65),
     inset -1px -1px 0 rgba(255, 255, 255, 0.08),
-    0 0 0 1px #0b1020;
+    0 0 0 2px var(--ui-outline);
 }
 
 /* Pixel badge / tag */
 .px-tag {
   border-radius: 0;
   box-shadow:
-    inset 1px 1px 0 rgba(255, 255, 255, 0.12),
-    inset -1px -1px 0 rgba(0, 0, 0, 0.38);
+    inset 1px 1px 0 rgba(255, 255, 255, 0.14),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.44);
 }
 
-/* Pixel progress bar track & segmented fill */
+/* Pixel progress bar track */
 .px-bar {
   border-radius: 0;
   box-shadow:
-    inset 2px 2px 0 rgba(0, 0, 0, 0.65),
-    0 0 0 1px #0b1020;
-}
-
-.px-bar-fill {
-  background-image:
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.32) 0px,
-      rgba(255, 255, 255, 0.32) 2px,
-      transparent 2px,
-      transparent calc(100% - 2px),
-      rgba(0, 0, 0, 0.3) calc(100% - 2px)
-    ),
-    repeating-linear-gradient(
-      90deg,
-      transparent 0px,
-      transparent 6px,
-      rgba(6, 9, 16, 0.35) 6px,
-      rgba(6, 9, 16, 0.35) 8px
-    );
-}
-
-:root {
-  --hud-px: 2px;
+    inset 2px 2px 0 rgba(0, 0, 0, 0.68),
+    0 0 0 2px var(--ui-outline);
 }
 
 /* Crisp flat pixel bar & hard 1px offset shadows (no gradients, no blur) */
 .hud-hard-shadow {
-  box-shadow: 1px 1px 0 #0b1020;
+  box-shadow: 1px 1px 0 var(--ui-outline);
 }
 
 .hud-bar-flat {
   border-radius: 0;
-  border: 1px solid #0b1020;
+  border: 1px solid var(--ui-outline);
   background-color: #090e1a;
-  box-shadow: 1px 1px 0 #0b1020;
+  box-shadow: 1px 1px 0 var(--ui-outline);
 }
 
 .hud-slot-frame {
   border-radius: 0;
-  box-shadow: 1px 1px 0 #0b1020;
+  box-shadow: 1px 1px 0 var(--ui-outline);
 }
 
-/* Pixel-style crisp text shadow for headings */
-.px-text-shadow {
-  text-shadow: 2px 2px 0 #050811;
-}
-
+/* Alias: .ms-panel -> .ui-panel */
 .ms-panel {
   border-radius: 0;
-  border: 2px solid var(--fx-border, rgba(201, 162, 74, 0.55));
-  background-color: var(--fx-panel, rgba(8, 13, 24, 0.96));
+  border: 2px solid var(--fx-border, rgba(201, 162, 74, 0.62));
+  background-color: var(--ui-panel);
   background-image: repeating-linear-gradient(
     0deg,
     rgba(255, 255, 255, 0.02) 0px,
@@ -183,17 +877,19 @@
     transparent 2px,
     transparent 4px
   );
+  color: var(--ui-text);
   box-shadow:
-    inset 2px 2px 0 rgba(255, 255, 255, 0.08),
-    inset -2px -2px 0 rgba(0, 0, 0, 0.55),
-    0 0 0 2px #0b1020,
-    0 4px 0 0 #050811;
+    inset 2px 2px 0 rgba(255, 255, 255, 0.09),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.56),
+    0 0 0 2px var(--ui-outline),
+    0 4px 0 0 var(--ui-shadow);
 }
 
+/* Alias: .ms-card -> .ui-card */
 .ms-card {
   border-radius: 0;
-  border: 2px solid rgba(255, 255, 255, 0.14);
-  background-color: var(--fx-panel-soft, rgba(13, 20, 34, 0.92));
+  border: 2px solid var(--ui-panel-edge);
+  background-color: var(--ui-panel-soft);
   background-image: repeating-linear-gradient(
     0deg,
     rgba(255, 255, 255, 0.015) 0px,
@@ -201,62 +897,82 @@
     transparent 2px,
     transparent 4px
   );
+  color: var(--ui-text);
   box-shadow:
-    inset 2px 2px 0 rgba(255, 255, 255, 0.06),
+    inset 2px 2px 0 rgba(255, 255, 255, 0.09),
     inset -2px -2px 0 rgba(0, 0, 0, 0.48),
-    0 0 0 1px #0b1020,
-    0 3px 0 0 #050811;
+    0 0 0 2px var(--ui-outline),
+    0 3px 0 0 var(--ui-shadow);
 }
 
+/* Alias: .ms-btn-primary -> .ui-btn */
 .ms-btn-primary {
   border-radius: 0;
-  border: 2px solid var(--fx-btn-border, #c9a24a);
+  border: 2px solid var(--fx-btn-border, var(--fx-secondary, #c9a24a));
   background-color: var(--fx-btn-bg, #164e54);
-  color: var(--fx-btn-text, #ece6d4);
+  color: var(--fx-btn-text, var(--ui-text));
   box-shadow:
-    inset 2px 2px 0 rgba(255, 255, 255, 0.22),
-    inset -2px -2px 0 rgba(0, 0, 0, 0.42),
-    0 0 0 2px #0b1020,
-    0 3px 0 0 #050811;
-  transition: filter 80ms steps(2, end);
+    inset 2px 2px 0 rgba(255, 255, 255, 0.2),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.45),
+    0 0 0 2px var(--ui-outline),
+    0 3px 0 0 var(--ui-shadow);
+  transition: border-color 60ms steps(1, end), background-color 60ms steps(1, end);
 }
 
-.ms-btn-primary:hover {
+.ms-btn-primary:hover:not(:disabled) {
+  border-color: var(--ui-text);
   filter: brightness(1.12);
 }
 
-.ms-btn-primary:active {
+.ms-btn-primary:active:not(:disabled) {
   transform: translateY(2px);
   box-shadow:
-    inset 2px 2px 0 rgba(0, 0, 0, 0.35),
-    inset -2px -2px 0 rgba(255, 255, 255, 0.12),
-    0 0 0 2px #0b1020;
-  filter: brightness(0.92);
+    inset 2px 2px 0 rgba(0, 0, 0, 0.4),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 2px var(--ui-outline);
+  filter: brightness(0.94);
 }
 
+.ms-btn-primary:disabled {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
+  filter: none;
+}
+
+/* Alias: .ms-btn-secondary -> .ui-btn-secondary */
 .ms-btn-secondary {
   border-radius: 0;
-  border: 2px solid rgba(201, 162, 74, 0.4);
-  background-color: rgba(10, 14, 22, 0.94);
-  color: var(--fx-tertiary, #ece6d4);
+  border: 2px solid var(--fx-border, var(--ui-panel-edge));
+  background-color: #0e1422;
+  color: var(--fx-tertiary, var(--ui-text));
   box-shadow:
-    inset 1px 1px 0 rgba(255, 255, 255, 0.1),
-    inset -1px -1px 0 rgba(0, 0, 0, 0.5),
-    0 0 0 1px #0b1020,
-    0 2px 0 0 #050811;
-  transition: background-color 80ms steps(2, end), border-color 80ms steps(2, end);
+    inset 2px 2px 0 rgba(255, 255, 255, 0.09),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.5),
+    0 0 0 2px var(--ui-outline),
+    0 2px 0 0 var(--ui-shadow);
+  transition: border-color 60ms steps(1, end), background-color 60ms steps(1, end);
 }
 
-.ms-btn-secondary:hover {
-  background-color: rgba(24, 32, 48, 0.95);
-  border-color: var(--fx-secondary, #c9a24a);
+.ms-btn-secondary:hover:not(:disabled) {
+  border-color: var(--fx-secondary, var(--ui-text));
+  background-color: #182236;
 }
 
-.ms-btn-secondary:active {
+.ms-btn-secondary:active:not(:disabled) {
   transform: translateY(2px);
   box-shadow:
-    inset 1px 1px 0 rgba(0, 0, 0, 0.45),
-    0 0 0 1px #0b1020;
+    inset 2px 2px 0 rgba(0, 0, 0, 0.45),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.06),
+    0 0 0 2px var(--ui-outline);
+}
+
+.ms-btn-secondary:disabled {
+  border-color: var(--ui-locked-border);
+  background-color: var(--ui-locked-bg);
+  color: var(--ui-locked-text);
+  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -559,18 +1275,92 @@
   will-change: transform, opacity;
 }
 
-/* ==================== GAMEPAD MENU FOCUS HIGHLIGHT ==================== */
-[data-gamepad-focused="true"] {
-  position: relative;
-  z-index: 15;
-  outline: 2px solid var(--fx-primary, #3fe0e0) !important;
-  outline-offset: 1px;
+/* ==================== PIXEL RANGE SLIDER (.ui-range) ==================== */
+.ui-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  border-radius: 0;
+  border: 2px solid var(--ui-outline);
+  background-color: var(--ui-panel-inset);
+  accent-color: var(--ui-accent);
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--fx-primary, #3fe0e0) 45%, transparent),
-    0 0 0 2px #050811,
-    0 0 8px color-mix(in srgb, var(--fx-primary, #3fe0e0) 50%, transparent) !important;
-  filter: brightness(1.08);
-  transition: filter 80ms ease-out, box-shadow 80ms ease-out;
+    inset 1px 1px 0 rgba(0, 0, 0, 0.6),
+    0 0 0 1px var(--ui-panel-edge);
+}
+
+.ui-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 0;
+  background-color: var(--ui-panel-inset);
+}
+
+.ui-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 0;
+  border: 2px solid var(--ui-outline);
+  background-color: var(--ui-accent);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.38),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.42);
+}
+
+.ui-range::-moz-range-track {
+  height: 6px;
+  border-radius: 0;
+  border: 0;
+  background-color: var(--ui-panel-inset);
+}
+
+.ui-range::-moz-range-thumb {
+  width: 12px;
+  height: 18px;
+  border-radius: 0;
+  border: 2px solid var(--ui-outline);
+  background-color: var(--ui-accent);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.38),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.42);
+}
+
+/* ==================== PIXEL FOCUS FRAME (:focus-visible & GAMEPAD) ==================== */
+button:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="radio"]:focus-visible,
+input[type="range"]:focus-visible,
+[data-gamepad-clickable]:focus-visible,
+[data-gamepad-focused="true"],
+[data-preview-state="focus"] {
+  z-index: 15;
+  outline: 2px solid var(--ui-accent, var(--fx-primary, #3fe0e0)) !important;
+  outline-offset: 2px;
+  box-shadow:
+    inset 2px 2px 0 var(--ui-accent, var(--fx-primary, #3fe0e0)),
+    inset -2px -2px 0 var(--ui-accent, var(--fx-primary, #3fe0e0)),
+    0 0 0 2px var(--ui-outline, #0b1020),
+    0 4px 0 0 var(--ui-shadow, #04060d) !important;
+  background-image:
+    linear-gradient(var(--ui-accent, var(--fx-primary, #3fe0e0)), var(--ui-accent, var(--fx-primary, #3fe0e0))),
+    linear-gradient(var(--ui-accent, var(--fx-primary, #3fe0e0)), var(--ui-accent, var(--fx-primary, #3fe0e0))),
+    linear-gradient(var(--ui-accent, var(--fx-primary, #3fe0e0)), var(--ui-accent, var(--fx-primary, #3fe0e0))),
+    linear-gradient(var(--ui-accent, var(--fx-primary, #3fe0e0)), var(--ui-accent, var(--fx-primary, #3fe0e0)));
+  background-size: 6px 2px, 2px 6px, 6px 2px, 2px 6px;
+  background-position: 0 0, 0 0, 100% 100%, 100% 100%;
+  background-repeat: no-repeat;
+}
+
+button:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible),
+[role="tab"]:focus:not(:focus-visible),
+[role="radio"]:focus:not(:focus-visible),
+input[type="range"]:focus:not(:focus-visible),
+[data-gamepad-clickable]:focus:not(:focus-visible) {
+  outline: none;
 }
 
 /* ==================== ACTION DECK SYNERGY BORDER RIMS ==================== */

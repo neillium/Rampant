@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClassId } from '../game/classes';
 import {
   FACTION_CONTRACT_DEFS,
@@ -24,6 +24,7 @@ import {
 import { EquippedWeapon, GameMode, LootCard } from '../game/types';
 import { WEAPON_REROLL_COST } from '../game/weapons';
 import { DeployModeModal } from './DeployModeModal';
+import { InputGlyph } from './InputGlyph';
 import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PerkClassBadge } from './PerkClassBadge';
 import { PixelIcon } from './PixelIcon';
@@ -32,8 +33,13 @@ import { WeaponIcon } from './WeaponIcon';
 
 export interface WeaponCacheDeployState {
   canDeploy: boolean;
+  hasWeapon: boolean;
   weaponName: string | null;
+  hasUnlockedStartingPerks: boolean;
+  hasStartingPerk: boolean;
+  selectedPerk: LootCard | null;
   loadoutCost: number;
+  activeConsumablesCount: number;
   deploy: () => void;
 }
 
@@ -59,13 +65,19 @@ interface WeaponCacheScreenProps {
   gamepadConnected?: boolean;
   embedded?: boolean;
   hideDeployButton?: boolean;
+  showTabKeycaps?: boolean;
+  requestedTab?: { tab: CacheTab; seq: number } | null;
+  selectedPerkId?: string | null;
+  onSelectPerkId?: (id: string | null) => void;
+  selectedStartingPerkByClass?: Partial<Record<ClassId, string | null>>;
+  onSelectStartingPerk?: (classId: ClassId, perkId: string | null) => void;
   onDeployStateChange?: (state: WeaponCacheDeployState) => void;
 }
 
-type CacheTab = 'weapon' | 'gear';
+export type CacheTab = 'weapon' | 'gear' | 'supply';
 
 function LoadoutIcon({ id, active }: { id: LoadoutId; active: boolean }) {
-  const cls = `h-4 w-4 shrink-0 ${active ? 'text-[var(--fx-primary)]' : 'text-neutral-400'}`;
+  const cls = `h-4 w-4 shrink-0 ${active ? 'text-[var(--ui-accent)]' : 'text-[var(--ui-text-dim)]'}`;
   switch (id) {
     case 'insurance':
       return <PixelIcon name="shield-check" className={cls} />;
@@ -81,7 +93,7 @@ function LoadoutIcon({ id, active }: { id: LoadoutId; active: boolean }) {
 function SmallFactionIcon({ id, active }: { id: FactionId; active: boolean }) {
   const props = {
     className: 'h-3.5 w-3.5',
-    style: { color: active ? 'var(--fx-primary)' : '#a3a3a3' },
+    style: { color: active ? 'var(--ui-accent)' : 'var(--ui-text-dim)' },
   };
   switch (id) {
     case 'vanguard':
@@ -102,6 +114,7 @@ export function WeaponCacheScreen({
   classId = 'conduit',
   factionRep,
   choices,
+  gameMode = 'boss_lair',
   onSelectFaction,
   onSelectGameMode,
   onPick,
@@ -110,6 +123,12 @@ export function WeaponCacheScreen({
   gamepadConnected = false,
   embedded = false,
   hideDeployButton = false,
+  showTabKeycaps = !embedded,
+  requestedTab = null,
+  selectedPerkId,
+  onSelectPerkId,
+  selectedStartingPerkByClass,
+  onSelectStartingPerk,
   onDeployStateChange,
 }: WeaponCacheScreenProps) {
   const canReroll = bankedShards >= WEAPON_REROLL_COST;
@@ -118,19 +137,39 @@ export function WeaponCacheScreen({
     [unlockedPerkKeys, perkProgress, classId]
   );
 
-  const [activeTab, setActiveTab] = useState<CacheTab>('weapon');
+  const [activeTab, setActiveTab] = useState<CacheTab>(requestedTab?.tab ?? 'weapon');
   const [selectedWeaponIndex, setSelectedWeaponIndex] = useState(0);
   const [contractsExpanded, setContractsExpanded] = useState(false);
-  const [selectedPerkId, setSelectedPerkId] = useState<string | null>(null);
+  const [internalPerkId, setInternalPerkId] = useState<string | null>(
+    () => selectedStartingPerkByClass?.[classId] ?? null
+  );
+  const activePerkId = selectedPerkId !== undefined ? selectedPerkId : internalPerkId;
+  const updateSelectedPerkId = (updater: string | null | ((prev: string | null) => string | null)) => {
+    const next = typeof updater === 'function' ? updater(activePerkId) : updater;
+    if (onSelectPerkId) {
+      onSelectPerkId(next);
+    } else {
+      setInternalPerkId(next);
+    }
+    onSelectStartingPerk?.(classId, next);
+  };
   const [loadout, setLoadout] = useState<LoadoutSelection>(() => createEmptyLoadout());
   const [modeModalOpen, setModeModalOpen] = useState(false);
+  const [focusPerkTrigger, setFocusPerkTrigger] = useState(0);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
-  // Clear incompatible starting perk when switching characters
+  // Maintain or restore starting perk for this operative class across runs
   useEffect(() => {
-    setSelectedPerkId((prev) =>
-      prev && !startingPerkOptions.some((c) => c.id === prev) ? null : prev
-    );
-  }, [startingPerkOptions]);
+    const savedPerkId = selectedStartingPerkByClass?.[classId] ?? null;
+    const isCurrentValid = activePerkId && startingPerkOptions.some((c) => c.id === activePerkId);
+    if (!isCurrentValid) {
+      const isSavedValid = savedPerkId && startingPerkOptions.some((c) => c.id === savedPerkId);
+      const nextId = isSavedValid ? savedPerkId : null;
+      if (nextId !== activePerkId) {
+        updateSelectedPerkId(nextId);
+      }
+    }
+  }, [startingPerkOptions, classId, selectedStartingPerkByClass]);
 
   // Clamp selectedWeaponIndex safely if choices length changes on reroll or faction change
   useEffect(() => {
@@ -144,11 +183,10 @@ export function WeaponCacheScreen({
   const selectedWeapon = choices[safeWeaponIndex] ?? null;
 
   const selectedPerk =
-    startingPerkOptions.find((card) => card.id === selectedPerkId) ?? null;
+    startingPerkOptions.find((card) => card.id === activePerkId) ?? null;
 
   const loadoutCost = getLoadoutCost(loadout);
   const activeConsumableCount = Object.values(loadout).filter(Boolean).length;
-  const gearBadgeCount = (selectedPerk ? 1 : 0) + activeConsumableCount;
 
   // If a paid weapon reroll reduces bankedShards below the toggled loadout cost, auto-trim selection
   useEffect(() => {
@@ -176,8 +214,36 @@ export function WeaponCacheScreen({
     );
   };
 
+  const hasWeapon = Boolean(selectedWeapon);
+  const hasUnlockedStartingPerks = startingPerkOptions.length > 0;
+  const hasStartingPerk = Boolean(selectedPerk);
+  const missingWeapon = !hasWeapon;
+  const missingPerk = hasUnlockedStartingPerks && !hasStartingPerk;
+
+  useEffect(() => {
+    if (!requestedTab) return;
+    setActiveTab(requestedTab.tab);
+    if (requestedTab.tab === 'gear') {
+      setFocusPerkTrigger((prev) => prev + 1);
+    }
+    const raf = requestAnimationFrame(() => {
+      scrollBodyRef.current?.scrollTo({ top: 0 });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [requestedTab]);
+
+  useEffect(() => {
+    if (focusPerkTrigger === 0 || activeTab !== 'gear') return;
+    const raf = requestAnimationFrame(() => {
+      const firstPerk = scrollBodyRef.current?.querySelector<HTMLElement>(
+        '[data-starting-perk-option="true"]'
+      );
+      firstPerk?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusPerkTrigger, activeTab]);
+
   const handleDeploy = () => {
-    if (!selectedWeapon) return;
     setModeModalOpen(true);
   };
 
@@ -190,21 +256,38 @@ export function WeaponCacheScreen({
 
   useEffect(() => {
     onDeployStateChange?.({
-      canDeploy: Boolean(selectedWeapon),
+      canDeploy: hasWeapon && !missingPerk,
+      hasWeapon,
       weaponName: selectedWeapon?.name ?? null,
+      hasUnlockedStartingPerks,
+      hasStartingPerk,
+      selectedPerk,
       loadoutCost,
+      activeConsumablesCount: activeConsumableCount,
       deploy: () => {
         if (!selectedWeapon) return;
         onPick(selectedWeapon, selectedPerk, loadout);
       },
     });
-  }, [onDeployStateChange, selectedWeapon, selectedPerk, loadout, loadoutCost, onPick]);
+  }, [
+    onDeployStateChange,
+    hasWeapon,
+    missingPerk,
+    selectedWeapon,
+    hasUnlockedStartingPerks,
+    hasStartingPerk,
+    selectedPerk,
+    loadout,
+    loadoutCost,
+    activeConsumableCount,
+    onPick,
+  ]);
 
   const content = (
     <div
       className={
         embedded
-          ? 'flex h-full min-h-0 w-full flex-col font-mono text-[#ECE6D4]'
+          ? 'flex h-full min-h-0 w-full flex-col font-mono text-[var(--ui-text)]'
           : 'relative z-10 flex max-h-[94dvh] w-full max-w-[540px] flex-col'
       }
     >
@@ -215,36 +298,37 @@ export function WeaponCacheScreen({
               <button
                 type="button"
                 onClick={onBack}
-                className="ms-header px-btn flex h-9 items-center gap-1.5 rounded-none border-2 border-neutral-600 bg-[#090d16] px-3 text-[13px] font-bold uppercase text-[#ECE6D4] transition hover:border-neutral-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+                aria-label="Back"
+                className="ms-header ui-btn-secondary flex h-9 items-center gap-1.5 px-3 text-[13px] font-bold uppercase"
               >
-                <PixelIcon name="arrow-left" className="h-3.5 w-3.5 text-neutral-300" />
+                <PixelIcon name="arrow-left" className="h-3.5 w-3.5 text-[var(--ui-text-dim)]" />
                 Back
               </button>
 
               <div
-                className="flex items-center gap-1.5 font-mono text-[13px] font-bold tabular-nums text-[#ECE6D4]"
+                className="flex items-center gap-1.5 font-mono text-[13px] font-bold tabular-nums text-[var(--ui-text)]"
                 aria-label={`Banked Shards: ${bankedShards}`}
               >
-                <PixelIcon name="gem" className="h-3.5 w-3.5" style={{ color: 'var(--fx-primary)' }} />
+                <PixelIcon name="gem" className="h-3.5 w-3.5" style={{ color: 'var(--ui-accent)' }} />
                 <span>{bankedShards} Shards</span>
               </div>
             </div>
 
             {/* Fixed heading */}
             <div className="mb-2 shrink-0 text-center">
-              <p className="font-mono text-[12px] uppercase tracking-[0.12em] text-neutral-400">
+              <p className="font-mono text-[12px] uppercase tracking-[0.12em] text-[var(--ui-text-dim)]">
                 Pre-Run Loadout
               </p>
-              <h2 className="ms-header px-text-shadow mt-0.5 text-lg tracking-wider text-[#ECE6D4] sm:text-xl">
+              <h2 className="ms-header px-text-shadow mt-0.5 text-lg tracking-wider text-[var(--ui-text)] sm:text-xl">
                 Faction &amp; Weapon
               </h2>
             </div>
           </>
         )}
 
-        {/* Fixed 2-tab switcher */}
+        {/* Fixed 3-tab switcher */}
         <div
-          className="px-panel-inner mb-1.5 grid shrink-0 grid-cols-2 gap-1 rounded-none border border-neutral-800 bg-[#070a12] p-1"
+          className="ui-panel-inner mb-1.5 grid shrink-0 grid-cols-3 gap-1 p-1"
           role="tablist"
           aria-label="Loadout sections"
         >
@@ -256,26 +340,21 @@ export function WeaponCacheScreen({
             aria-selected={activeTab === 'weapon'}
             aria-controls="cache-panel-weapon"
             onClick={() => setActiveTab('weapon')}
-            style={
-              activeTab === 'weapon'
-                ? { borderColor: 'var(--fx-primary)', color: '#ECE6D4' }
-                : undefined
-            }
-            className={`ms-header flex h-9 items-center justify-center gap-1.5 rounded-none border-2 text-[13px] font-bold uppercase tracking-wider transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-              activeTab === 'weapon'
-                ? 'px-btn bg-[#101726]'
-                : 'border-transparent bg-transparent text-neutral-400 hover:text-neutral-200'
+            className={`ms-header ui-tab flex h-9 items-center justify-center gap-1.5 text-[13px] font-bold uppercase tracking-wider ${
+              activeTab === 'weapon' ? 'ui-tab-active' : ''
             }`}
           >
-            {gamepadConnected && (
-              <span className="px-tag rounded-none border border-neutral-600 bg-[#070a12] px-1 py-0.5 font-mono text-[11px] font-bold leading-none text-neutral-300">
-                LT
-              </span>
+            {(gamepadConnected || showTabKeycaps) && (
+              <InputGlyph
+                keyboard="Q"
+                gamepad="LT"
+                gamepadConnected={gamepadConnected}
+              />
             )}
             <PixelIcon
               name="swords"
               className="h-3.5 w-3.5"
-              style={{ color: activeTab === 'weapon' ? 'var(--fx-primary)' : undefined }}
+              style={{ color: activeTab === 'weapon' ? 'var(--ui-accent)' : undefined }}
             />
             <span>Weapon</span>
           </button>
@@ -288,42 +367,66 @@ export function WeaponCacheScreen({
             aria-selected={activeTab === 'gear'}
             aria-controls="cache-panel-gear"
             onClick={() => setActiveTab('gear')}
-            style={
-              activeTab === 'gear'
-                ? { borderColor: 'var(--fx-primary)', color: '#ECE6D4' }
-                : undefined
-            }
-            className={`ms-header flex h-9 items-center justify-center gap-1.5 rounded-none border-2 text-[13px] font-bold uppercase tracking-wider transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-              activeTab === 'gear'
-                ? 'px-btn bg-[#101726]'
-                : 'border-transparent bg-transparent text-neutral-400 hover:text-neutral-200'
+            className={`ms-header ui-tab flex h-9 items-center justify-center gap-1.5 text-[13px] font-bold uppercase tracking-wider ${
+              activeTab === 'gear' ? 'ui-tab-active' : ''
+            }`}
+          >
+            <PixelIcon
+              name="sparkles"
+              className="h-3.5 w-3.5"
+              style={{ color: activeTab === 'gear' ? 'var(--ui-accent)' : undefined }}
+            />
+            <span>Perk</span>
+            {selectedPerk && (
+              <span
+                aria-label="1 active"
+                className="ui-tag inline-flex h-4 min-w-[16px] items-center justify-center px-1 font-mono text-[12px] font-bold leading-none tabular-nums"
+                style={{ backgroundColor: 'var(--ui-accent)', color: 'var(--ui-bg)' }}
+              >
+                1
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            data-loadout-tab="true"
+            id="cache-tab-supply"
+            aria-selected={activeTab === 'supply'}
+            aria-controls="cache-panel-supply"
+            onClick={() => setActiveTab('supply')}
+            className={`ms-header ui-tab flex h-9 items-center justify-center gap-1.5 text-[13px] font-bold uppercase tracking-wider ${
+              activeTab === 'supply' ? 'ui-tab-active' : ''
             }`}
           >
             <PixelIcon
               name="package"
               className="h-3.5 w-3.5"
-              style={{ color: activeTab === 'gear' ? 'var(--fx-primary)' : undefined }}
+              style={{ color: activeTab === 'supply' ? 'var(--ui-accent)' : undefined }}
             />
-            <span>Perk &amp; Gear</span>
-            {gearBadgeCount > 0 && (
+            <span>Supply</span>
+            {activeConsumableCount > 0 && (
               <span
-                aria-label={`${gearBadgeCount} active`}
-                className="px-tag inline-flex h-4 min-w-[16px] items-center justify-center rounded-none px-1 font-mono text-[12px] font-bold leading-none tabular-nums text-[#06090f]"
-                style={{ backgroundColor: 'var(--fx-primary)' }}
+                aria-label={`${activeConsumableCount} active`}
+                className="ui-tag inline-flex h-4 min-w-[16px] items-center justify-center px-1 font-mono text-[12px] font-bold leading-none tabular-nums"
+                style={{ backgroundColor: 'var(--ui-accent)', color: 'var(--ui-bg)' }}
               >
-                {gearBadgeCount}
+                {activeConsumableCount}
               </span>
             )}
-            {gamepadConnected && (
-              <span className="px-tag rounded-none border border-neutral-600 bg-[#070a12] px-1 py-0.5 font-mono text-[11px] font-bold leading-none text-neutral-300">
-                RT
-              </span>
+            {(gamepadConnected || showTabKeycaps) && (
+              <InputGlyph
+                keyboard="E"
+                gamepad="RT"
+                gamepadConnected={gamepadConnected}
+              />
             )}
           </button>
         </div>
 
         {/* Scrollable body */}
-        <div className="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        <div ref={scrollBodyRef} className="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 py-2">
           {activeTab === 'weapon' ? (
             <div
               id="cache-panel-weapon"
@@ -334,14 +437,10 @@ export function WeaponCacheScreen({
               {/* Compact 3-faction alignment selector */}
               <div className="space-y-1">
                 {gamepadConnected && (
-                  <div className="flex items-center justify-between px-0.5 font-mono text-[11.5px] uppercase tracking-wider text-neutral-400">
-                    <span className="px-tag rounded-none border border-neutral-700 bg-[#070a12] px-1 py-0.5 font-bold leading-none text-neutral-300">
-                      LB
-                    </span>
+                  <div className="flex items-center justify-between px-0.5 font-mono text-[11.5px] uppercase tracking-wider text-[var(--ui-text-dim)]">
+                    <InputGlyph keyboard="LB" gamepad="LB" gamepadConnected />
                     <span>Cycle Faction</span>
-                    <span className="px-tag rounded-none border border-neutral-700 bg-[#070a12] px-1 py-0.5 font-bold leading-none text-neutral-300">
-                      RB
-                    </span>
+                    <InputGlyph keyboard="RB" gamepad="RB" gamepadConnected />
                   </div>
                 )}
                 <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Choose faction">
@@ -355,29 +454,25 @@ export function WeaponCacheScreen({
                         role="radio"
                         data-faction-radio="true"
                         aria-checked={isSelected}
+                        aria-label={`Align with ${def.name}, Rank ${rank}`}
                         onClick={() => onSelectFaction(def.id)}
                         title={def.tagline}
-                        style={{
-                          borderColor: isSelected ? 'var(--fx-primary)' : undefined,
-                        }}
-                        className={`px-card flex flex-col items-start rounded-none border-2 p-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                          isSelected
-                            ? 'bg-[#0d1320]'
-                            : 'border-neutral-800 bg-[#090d16] opacity-75 hover:border-neutral-600 hover:opacity-100'
+                        className={`ui-card flex flex-col items-start p-2 text-left ${
+                          isSelected ? 'ui-card-selected' : ''
                         }`}
                       >
                         <div className="flex w-full items-center justify-between gap-1">
                           <SmallFactionIcon id={def.id} active={isSelected} />
-                          <span className="font-mono text-[13px] font-bold text-neutral-300">
+                          <span className="font-mono text-[13px] font-bold text-[var(--ui-text-dim)]">
                             R{rank}
                           </span>
                         </div>
-                        <div className="mt-1 font-mono text-[13px] font-bold leading-tight text-[#ECE6D4]">
+                        <div className="mt-1 font-mono text-[13px] font-bold leading-tight text-[var(--ui-text)]">
                           {def.name}
                         </div>
                         <div
                           className="mt-0.5 line-clamp-2 font-mono text-[12px] leading-tight"
-                          style={{ color: isSelected ? 'var(--fx-primary)' : '#a3a3a3' }}
+                          style={{ color: isSelected ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
                         >
                           {def.traitLabel}
                         </div>
@@ -388,41 +483,42 @@ export function WeaponCacheScreen({
               </div>
 
               {/* Collapsible 1-line Faction Run Contract toggle */}
-              <div className="px-panel-inner rounded-none border border-neutral-800 bg-[#070b14]">
+              <div className="ui-panel-inner">
                 <button
                   type="button"
                   aria-expanded={contractsExpanded}
+                  aria-label="Toggle faction run contract details"
                   onClick={() => setContractsExpanded((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition hover:bg-[#0d1320] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left hover:bg-[var(--ui-panel-soft)]"
                 >
-                  <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-bold tracking-wide text-amber-300">
-                    <PixelIcon name="sparkles" className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-bold tracking-wide text-[var(--ui-warn)]">
+                    <PixelIcon name="sparkles" className="h-3.5 w-3.5 shrink-0 text-[var(--ui-warn)]" />
                     <span className="truncate">
                       Faction Run Contract · +35 Rep · +25% Shards
                     </span>
                   </span>
                   {contractsExpanded ? (
-                    <PixelIcon name="chevron-up" className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                    <PixelIcon name="chevron-up" className="h-3.5 w-3.5 shrink-0 text-[var(--ui-text-dim)]" />
                   ) : (
-                    <PixelIcon name="chevron-down" className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                    <PixelIcon name="chevron-down" className="h-3.5 w-3.5 shrink-0 text-[var(--ui-text-dim)]" />
                   )}
                 </button>
 
                 {contractsExpanded && (
-                  <div className="space-y-1.5 border-t border-neutral-800/80 px-2.5 py-2">
-                    <p className="text-[12px] leading-snug text-neutral-400">
+                  <div className="space-y-1.5 border-t-2 border-[var(--ui-outline)] px-2.5 py-2">
+                    <p className="text-[12px] leading-snug text-[var(--ui-text-dim)]">
                       Each run rolls 1 seeded contract. Complete it and extract for the bonus payout:
                     </p>
                     <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                       {(FACTION_CONTRACT_DEFS[selectedFactionId] ?? []).map((c) => (
                         <div
                           key={c.title}
-                          className="px-slot flex items-start gap-1.5 rounded-none border border-neutral-800/80 bg-[#0d1320] px-2 py-1 text-[12px]"
+                          className="ui-panel-inner flex items-start gap-1.5 bg-[var(--ui-panel-soft)] px-2 py-1 text-[12px]"
                         >
-                          <span className="font-bold text-amber-400">•</span>
+                          <span className="font-bold text-[var(--ui-warn)]">•</span>
                           <div className="min-w-0">
-                            <span className="font-semibold text-[#ECE6D4]">{c.title}:</span>{' '}
-                            <span className="text-neutral-400">{c.desc}</span>
+                            <span className="font-semibold text-[var(--ui-text)]">{c.title}:</span>{' '}
+                            <span className="text-[var(--ui-text-dim)]">{c.desc}</span>
                           </div>
                         </div>
                       ))}
@@ -449,19 +545,21 @@ export function WeaponCacheScreen({
                       key={`${weapon.id}-${weapon.rarity}-${index}`}
                       type="button"
                       role="radio"
+                      data-shortcut-key={index < 4 ? String(index + 1) : undefined}
                       aria-checked={isSelected}
+                      aria-label={`Select weapon: ${weapon.name}`}
                       onClick={() => setSelectedWeaponIndex(index)}
                       style={{
                         borderColor: isSelected ? meta.color : meta.border,
                         backgroundColor: meta.bg,
                         animationDelay: `${index * 60}ms`,
                       }}
-                      className={`animate-card-enter px-card group flex w-full items-center gap-3 rounded-none border-2 p-2.5 text-left transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4] ${
-                        isSelected ? 'brightness-110' : 'opacity-85 hover:opacity-100'
+                      className={`animate-card-enter ui-card group flex w-full items-center gap-3 p-2.5 text-left ${
+                        isSelected ? 'ui-card-selected' : ''
                       }`}
                     >
                       <div
-                        className="px-slot flex h-10 w-10 shrink-0 items-center justify-center rounded-none bg-[#070a12]"
+                        className="ui-panel-inner flex h-10 w-10 shrink-0 items-center justify-center bg-[var(--ui-bg)]"
                         style={{ border: `2px solid ${isSelected ? meta.color : meta.border}` }}
                       >
                         <WeaponIcon weaponId={weapon.id} className="h-5 w-5" color={meta.color} />
@@ -473,44 +571,44 @@ export function WeaponCacheScreen({
                             <span style={{ color: meta.color }}>{meta.label}</span>
                             {bonusPct > 0 && (
                               <>
-                                <span aria-hidden="true" className="text-neutral-500">
+                                <span aria-hidden="true" className="text-[var(--ui-text-faint)]">
                                   ·
                                 </span>
-                                <span className="tabular-nums text-neutral-300">
+                                <span className="tabular-nums text-[var(--ui-text-dim)]">
                                   +{bonusPct}%
                                 </span>
                               </>
                             )}
                             {factionDef && (
                               <>
-                                <span aria-hidden="true" className="text-neutral-500">
+                                <span aria-hidden="true" className="text-[var(--ui-text-faint)]">
                                   ·
                                 </span>
-                                <span className="text-neutral-300">
+                                <span className="text-[var(--ui-text-dim)]">
                                   {factionDef.name}
                                 </span>
                               </>
                             )}
                           </div>
                           <span
-                            className="px-tag shrink-0 rounded-none border px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider"
+                            className="ui-tag shrink-0 border px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider"
                             style={{
-                              borderColor: !progress.isMax ? 'var(--fx-border)' : 'rgba(115, 115, 115, 0.4)',
-                              color: !progress.isMax ? 'var(--fx-primary)' : '#a3a3a3',
-                              backgroundColor: 'rgba(10, 15, 24, 0.9)',
+                              borderColor: !progress.isMax ? 'var(--fx-border)' : 'var(--ui-panel-edge)',
+                              color: !progress.isMax ? 'var(--ui-accent)' : 'var(--ui-text-dim)',
+                              backgroundColor: 'var(--ui-bg)',
                             }}
                           >
                             {!progress.isMax ? 'Leveling' : 'Max'}
                           </span>
                         </div>
-                        <div className="font-mono text-[14px] font-bold leading-snug text-[#ECE6D4]">
+                        <div className="font-mono text-[14px] font-bold leading-snug text-[var(--ui-text)]">
                           {weapon.name}
                         </div>
                         <div className="font-mono text-[13.5px]" style={{ color: meta.color }}>
                           {weapon.summary}
                         </div>
                         {progress.xpRequired !== null ? (
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11.5px] leading-none text-neutral-300 tabular-nums">
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11.5px] leading-none text-[var(--ui-text-dim)] tabular-nums">
                             <ProgressDots
                               pct={progress.pct}
                               color={nextMeta?.color ?? meta.color}
@@ -531,15 +629,24 @@ export function WeaponCacheScreen({
                         )}
                       </div>
 
-                      <div
-                        aria-hidden="true"
-                        className="px-slot flex h-6 w-6 shrink-0 items-center justify-center rounded-none border-2"
-                        style={{
-                          borderColor: isSelected ? meta.color : 'rgba(115, 115, 115, 0.55)',
-                          backgroundColor: isSelected ? meta.color : 'rgba(7, 10, 18, 0.8)',
-                        }}
-                      >
-                        {isSelected && <PixelIcon name="check" className="h-3.5 w-3.5 text-[#06090f]" />}
+                      <div className="flex shrink-0 flex-col items-center gap-1">
+                        {index < 4 && (
+                          <InputGlyph
+                            keyboard={String(index + 1)}
+                            gamepadConnected={gamepadConnected}
+                            className="text-[var(--ui-text-dim)]"
+                          />
+                        )}
+                        <div
+                          aria-hidden="true"
+                          className="ui-panel-inner flex h-6 w-6 shrink-0 items-center justify-center border-2"
+                          style={{
+                            borderColor: isSelected ? meta.color : 'var(--ui-panel-edge)',
+                            backgroundColor: isSelected ? meta.color : 'var(--ui-bg)',
+                          }}
+                        >
+                          {isSelected && <PixelIcon name="check" className="h-3.5 w-3.5 text-[var(--ui-bg)]" />}
+                        </div>
                       </div>
                     </button>
                   );
@@ -551,11 +658,8 @@ export function WeaponCacheScreen({
                 type="button"
                 onClick={handleReroll}
                 disabled={!canReroll}
-                className={`ms-header px-btn flex h-10 w-full items-center justify-center gap-2 rounded-none border-2 text-[13px] font-bold uppercase tracking-wide focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                  canReroll
-                    ? 'border-neutral-600 bg-[#090d16] text-[#ECE6D4] hover:border-neutral-400'
-                    : 'cursor-not-allowed border-neutral-800 bg-[#070a12] text-neutral-600'
-                }`}
+                aria-label={`Reroll weapons for ${WEAPON_REROLL_COST} Shards`}
+                className="ms-header ui-btn-secondary flex h-10 w-full items-center justify-center gap-2 text-[13px] font-bold uppercase tracking-wide"
               >
                 <PixelIcon name="refresh" className="h-3.5 w-3.5" />
                 <span>Reroll Weapons</span>
@@ -565,7 +669,7 @@ export function WeaponCacheScreen({
                 </span>
               </button>
             </div>
-          ) : (
+          ) : activeTab === 'gear' ? (
             <div
               id="cache-panel-gear"
               role="tabpanel"
@@ -573,18 +677,30 @@ export function WeaponCacheScreen({
               className="space-y-2.5"
             >
               {/* Starting Perk selector (keeps perk rarity tier colors) */}
-              <div className="px-panel-inner rounded-none border border-neutral-800 bg-[#0b101a] p-2.5">
+              <div className="ui-panel-inner bg-[var(--ui-panel)] p-2.5">
                 <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[14px] font-semibold">
-                  <span className="inline-flex items-center gap-1.5 text-[#ECE6D4]">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--ui-text)]">
                     <PixelIcon
                       name="sparkles"
                       className="h-3.5 w-3.5"
-                      style={{ color: 'var(--fx-primary)' }}
+                      style={{ color: 'var(--ui-accent)' }}
                     />
                     Starting Perk
                   </span>
-                  <span className="text-[13px] font-normal text-neutral-400">
-                    {selectedPerk ? 'Active from Room 1' : 'Optional · Pick 1'}
+                  <span
+                    className="text-[13px] font-normal"
+                    style={{
+                      color:
+                        !selectedPerk && hasUnlockedStartingPerks
+                          ? 'var(--ui-warn)'
+                          : 'var(--ui-text-dim)',
+                    }}
+                  >
+                    {selectedPerk
+                      ? 'Active from Room 1'
+                      : hasUnlockedStartingPerks
+                      ? 'Required · Pick 1'
+                      : 'Optional · Pick 1'}
                   </span>
                 </div>
 
@@ -596,27 +712,31 @@ export function WeaponCacheScreen({
                       const progress = getTierProgressView(tier, savedXp);
                       const meta = progress.tierMeta;
                       const nextMeta = progress.nextTierMeta;
-                      const isSelected = selectedPerk?.id === card.id;
+                      const isSelected = activePerkId === card.id;
                       return (
                         <button
                           key={card.id}
                           type="button"
+                          data-starting-perk-option="true"
                           onClick={() =>
-                            setSelectedPerkId((prev) => (prev === card.id ? null : card.id))
+                            updateSelectedPerkId((prev) => (prev === card.id ? null : card.id))
                           }
                           aria-pressed={isSelected}
+                          aria-label={`Select starting perk: ${card.name}`}
                           style={{
                             borderColor: isSelected ? meta.color : meta.border,
-                            backgroundColor: isSelected ? meta.bg : '#070b12',
+                            backgroundColor: isSelected ? meta.bg : 'var(--ui-panel-inset)',
                           }}
-                          className="px-card flex min-h-[44px] w-full items-center gap-2.5 rounded-none border-2 px-2.5 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+                          className={`ui-card flex min-h-[44px] w-full items-center gap-2.5 px-2.5 py-2 text-left ${
+                            isSelected ? 'ui-card-selected' : ''
+                          }`}
                         >
                           <div
-                            className="px-slot flex h-7 w-7 shrink-0 items-center justify-center rounded-none bg-[#070a12]"
+                            className="ui-panel-inner flex h-7 w-7 shrink-0 items-center justify-center bg-[var(--ui-bg)]"
                             style={{ border: `1px solid ${meta.border}` }}
                           >
                             {isSelected ? (
-                              <PixelIcon name="check" className="h-3.5 w-3.5 text-[#ECE6D4]" />
+                              <PixelIcon name="check" className="h-3.5 w-3.5 text-[var(--ui-text)]" />
                             ) : (
                               <PerkCategoryIcon
                                 category={card.category}
@@ -627,17 +747,17 @@ export function WeaponCacheScreen({
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="line-clamp-2 break-words font-mono text-[14px] font-bold leading-snug text-[#ECE6D4]">
+                              <span className="line-clamp-2 break-words font-mono text-[14px] font-bold leading-snug text-[var(--ui-text)]">
                                 {card.name}
                               </span>
                               <div className="flex shrink-0 items-center gap-1">
                                 <PerkClassBadge classId={card.classId} compact />
                                 <span
-                                  className="px-tag shrink-0 rounded-none border px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider"
+                                  className="ui-tag shrink-0 border px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider"
                                   style={{
-                                    borderColor: !progress.isMax ? 'var(--fx-border)' : 'rgba(115, 115, 115, 0.4)',
-                                    color: !progress.isMax ? 'var(--fx-primary)' : '#a3a3a3',
-                                    backgroundColor: 'rgba(10, 15, 24, 0.9)',
+                                    borderColor: !progress.isMax ? 'var(--fx-border)' : 'var(--ui-panel-edge)',
+                                    color: !progress.isMax ? 'var(--ui-accent)' : 'var(--ui-text-dim)',
+                                    backgroundColor: 'var(--ui-bg)',
                                   }}
                                 >
                                   {!progress.isMax ? 'Leveling' : 'Max'}
@@ -651,7 +771,7 @@ export function WeaponCacheScreen({
                               {meta.label} · {card.summary}
                             </div>
                             {progress.xpRequired !== null ? (
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11.5px] leading-none text-neutral-300 tabular-nums">
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11.5px] leading-none text-[var(--ui-text-dim)] tabular-nums">
                                 <ProgressDots
                                   pct={progress.pct}
                                   color={nextMeta?.color ?? meta.color}
@@ -676,19 +796,26 @@ export function WeaponCacheScreen({
                     })}
                   </div>
                 ) : (
-                  <p className="font-mono text-[14px] text-neutral-400">
+                  <p className="font-mono text-[14px] text-[var(--ui-text-dim)]">
                     Extract with any perk to unlock it as a Starting Perk.
                   </p>
                 )}
               </div>
-
+            </div>
+          ) : (
+            <div
+              id="cache-panel-supply"
+              role="tabpanel"
+              aria-labelledby="cache-tab-supply"
+              className="space-y-2.5"
+            >
               {/* Pre-run Loadout consumables */}
-              <div className="px-panel-inner rounded-none border border-neutral-800 bg-[#0b101a] p-2.5">
+              <div className="ui-panel-inner bg-[var(--ui-panel)] p-2.5">
                 <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[14px] font-semibold">
-                  <span className="text-[#ECE6D4]">Consumables</span>
-                  <span className="text-[13px] font-normal tabular-nums text-neutral-400">
-                    Cost: <span style={{ color: 'var(--fx-primary)' }}>{loadoutCost}</span> · Banked:{' '}
-                    <span className="text-[#ECE6D4]">{bankedShards}</span>
+                  <span className="text-[var(--ui-text)]">Consumables</span>
+                  <span className="text-[13px] font-normal tabular-nums text-[var(--ui-text-dim)]">
+                    Cost: <span style={{ color: 'var(--ui-accent)' }}>{loadoutCost}</span> · Banked:{' '}
+                    <span className="text-[var(--ui-text)]">{bankedShards}</span>
                   </span>
                 </div>
 
@@ -701,50 +828,44 @@ export function WeaponCacheScreen({
                         key={def.id}
                         type="button"
                         aria-pressed={isActive}
+                        aria-label={`${def.name}, ${def.cost} Shards`}
                         disabled={!canAfford}
                         onClick={() => toggleLoadout(def.id, def.cost)}
-                        style={
-                          isActive ? { borderColor: 'var(--fx-primary)' } : undefined
-                        }
-                        className={`px-card flex w-full items-center gap-2.5 rounded-none border-2 px-2.5 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                          isActive
-                            ? 'bg-[#0d1320]'
-                            : canAfford
-                            ? 'border-neutral-800 bg-[#080c14] hover:border-neutral-600'
-                            : 'cursor-not-allowed border-neutral-900 bg-[#06090f] opacity-50'
+                        className={`ui-card flex w-full items-center gap-2.5 px-2.5 py-2 text-left ${
+                          isActive ? 'ui-card-selected' : ''
                         }`}
                       >
                         <div
-                          className="px-slot flex h-7 w-7 shrink-0 items-center justify-center rounded-none border bg-[#070a12]"
+                          className="ui-panel-inner flex h-7 w-7 shrink-0 items-center justify-center border bg-[var(--ui-bg)]"
                           style={{
-                            borderColor: isActive ? 'var(--fx-primary)' : 'rgb(64, 64, 64)',
+                            borderColor: isActive ? 'var(--ui-accent)' : 'var(--ui-panel-edge)',
                           }}
                         >
                           {isActive ? (
                             <PixelIcon
                               name="check"
                               className="h-3.5 w-3.5"
-                              style={{ color: 'var(--fx-primary)' }}
+                              style={{ color: 'var(--ui-accent)' }}
                             />
                           ) : (
                             <LoadoutIcon id={def.id} active={false} />
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate font-mono text-[14px] font-bold leading-tight text-[#ECE6D4]">
+                          <div className="truncate font-mono text-[14px] font-bold leading-tight text-[var(--ui-text)]">
                             {def.name}
                           </div>
-                          <div className="truncate font-mono text-[13px] leading-tight text-neutral-400">
+                          <div className="truncate font-mono text-[13px] leading-tight text-[var(--ui-text-dim)]">
                             {def.description}
                           </div>
                         </div>
                         <span
                           className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-[14px] font-bold tabular-nums ${
                             isActive
-                              ? 'text-[var(--fx-primary)]'
+                              ? 'text-[var(--ui-accent)]'
                               : canAfford
-                              ? 'text-[#ECE6D4]'
-                              : 'text-neutral-600'
+                              ? 'text-[var(--ui-text)]'
+                              : 'text-[var(--ui-locked)]'
                           }`}
                         >
                           <PixelIcon name="gem" className="h-3 w-3" />
@@ -761,10 +882,9 @@ export function WeaponCacheScreen({
 
         {/* Fixed bottom Deploy primary button */}
         {!hideDeployButton && (
-          <div className="mt-2.5 shrink-0 border-t-2 border-neutral-800/80 pt-2.5">
+          <div className="mt-2.5 shrink-0 border-t-2 border-[var(--ui-outline)] pt-2.5">
             <button
               type="button"
-              disabled={!selectedWeapon}
               onClick={handleDeploy}
               aria-label={
                 selectedWeapon
@@ -773,16 +893,12 @@ export function WeaponCacheScreen({
                     }`
                   : 'Deploy'
               }
-              className={`ms-header ms-btn-hub-primary flex h-12 w-full items-center justify-center gap-2 rounded-none px-5 text-[14px] font-bold uppercase tracking-wider text-[#06090f] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4] ${
-                selectedWeapon
-                  ? 'hover:brightness-110'
-                  : 'cursor-not-allowed opacity-50'
-              }`}
+              className="ms-header ui-btn flex h-12 w-full items-center justify-center gap-2 px-5 text-[14px] font-bold uppercase tracking-wider"
             >
               <PixelIcon name="play" className="h-4 w-4" />
               <span>Deploy</span>
               {loadoutCost > 0 && (
-                <span className="ml-1 inline-flex items-center gap-1 rounded-none bg-black/20 px-1.5 py-0.5 font-mono text-[13px] font-bold tabular-nums">
+                <span className="ui-tag ml-1 inline-flex items-center gap-1 bg-[var(--ui-bg)] px-1.5 py-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--ui-text)]">
                   <PixelIcon name="gem" className="h-3 w-3" />
                   {loadoutCost}
                 </span>
@@ -792,7 +908,25 @@ export function WeaponCacheScreen({
         )}
       <DeployModeModal
         open={modeModalOpen}
+        gameMode={gameMode}
         loadoutCost={loadoutCost}
+        activeConsumablesCount={activeConsumableCount}
+        weaponName={selectedWeapon?.name ?? null}
+        selectedPerk={selectedPerk}
+        hasUnlockedPerks={hasUnlockedStartingPerks}
+        missingWeapon={missingWeapon}
+        missingPerk={missingPerk}
+        gamepadConnected={gamepadConnected}
+        onGoToSelection={(target) => {
+          setModeModalOpen(false);
+          setActiveTab(target);
+          if (target === 'gear') {
+            setFocusPerkTrigger((prev) => prev + 1);
+          }
+          requestAnimationFrame(() => {
+            scrollBodyRef.current?.scrollTo({ top: 0 });
+          });
+        }}
         onConfirm={handleConfirmMode}
         onCancel={() => setModeModalOpen(false)}
       />
@@ -802,7 +936,7 @@ export function WeaponCacheScreen({
   if (embedded) return content;
 
   return (
-    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-4 font-mono text-[#ECE6D4]">
+    <div className="ms-menu-bg safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden px-4 font-mono text-[var(--ui-text)]">
       <div aria-hidden="true" className="ms-menu-glitch absolute inset-0 z-0" />
       {content}
     </div>

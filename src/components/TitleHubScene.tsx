@@ -1,31 +1,94 @@
-import { useEffect, useRef, type RefObject } from 'react';
-import conduitPixelSpriteUrl from '../assets/images/conduit_px_front_rifle.png';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import conduitBackRifleUrl from '../assets/images/conduit_px_back_rifle.png';
+import conduitTitleHeroUrl from '../assets/images/title/conduit_title_hero_half.png';
+import titleHubBackdropUrl from '../assets/images/title/title_hub_backdrop_960x540.png';
 import type { ClassId } from '../game/classes';
-import { bakeHubFloorCanvas } from '../game/arenaRenderer';
 import type { FactionId } from '../game/factions';
 import {
-  FIREWALL_BODY_ANCHOR_X,
-  FIREWALL_FRONT_IDLE_URLS,
   FIREWALL_GROUND_OFFSET_PX,
+  FIREWALL_POSE_URLS,
+  FIREWALL_VIEW_BODY_ANCHOR_X,
 } from '../game/firewallSprites';
 import {
-  GLITCH_BODY_ANCHOR_X,
   GLITCH_GROUND_OFFSET_PX,
   GLITCH_POSE_URLS,
+  GLITCH_VIEW_BODY_ANCHOR_X,
 } from '../game/glitchSprites';
 import { HERO_VIEW_BODY_ANCHOR_X } from '../game/heroSprites';
-import compilerFrontRifleUrl from '../assets/images/compiler_px_front_rifle.png';
-import compilerDroneHover0Url from '../assets/images/compiler_px_drone_hover_0.png';
-import compilerDroneHover1Url from '../assets/images/compiler_px_drone_hover_1.png';
-import { COMPILER_ANCHOR_X, COMPILER_ORIGIN_Y } from '../game/compilerSprites';
 import { getFactionTheme } from '../game/theme';
+import {
+  AURA_TITLE_TRANSMISSIONS,
+  bakeForegroundCanvas,
+  bakeHubCanvas,
+  bakeMidStructureCanvas,
+  bakeRimLitHeroSprite,
+  bakeTitleBackdropCanvas,
+  bakeTitleHeroHalves,
+  bakeVoidCanvas,
+  bayer8,
+  CATWALK_LIP_Y,
+  CATWALK_TOP_Y,
+  createRng,
+  drawApertureReticle,
+  drawBootReveal,
+  drawRingsStaticSweep,
+  drawSwayingCables,
+  GLITCH_CHARS,
+  LAYER_PAD,
+  makeOffscreen,
+  PADDED_H,
+  PADDED_W,
+  PAL,
+  renderDampeningRings,
+  RING_CENTER_X,
+  RING_CENTER_Y,
+  TITLE_HUB_SCENE_CONFIG,
+  type TitleHeroHalves,
+} from './titleHubSceneArt';
+
+export { TITLE_HUB_SCENE_CONFIG };
+
+export interface TitleHeroEntry {
+  src: string;
+  w: number;
+  h: number;
+  /** Sprite pixel X coordinate at the middle of the boots. */
+  feetX: number;
+  /** Sprite pixel Y coordinate at the bottom of the boots. */
+  feetY: number;
+  /** Flip sprite horizontally to face the opposite direction before rim lighting. */
+  flipX?: boolean;
+}
+
+/**
+ * High-fidelity 1:1 title-scene hero sprites drawn directly on the 960x540 art grid.
+ *
+ * To add Firewall or Glitch later:
+ *   1. Save the outlined transparent PNG to src/assets/images/title/ (e.g. firewall_title_hero_half.png).
+ *   2. Import it at the top of this file like `conduitTitleHeroUrl`.
+ *   3. Add an entry below with its pixel dimensions and boot center/bottom anchor:
+ *      firewall: { src: firewallTitleHeroUrl, w, h, feetX, feetY },
+ *      glitch:   { src: glitchTitleHeroUrl,   w, h, feetX, feetY },
+ * Classes without an entry automatically fall back to their existing baked gameplay sprite.
+ * The suppressed Compiler falls back to the Conduit title hero.
+ */
+export const TITLE_HEROES: Partial<Record<ClassId, TitleHeroEntry>> = {
+  conduit: {
+    src: conduitTitleHeroUrl,
+    w: 69,
+    h: 131,
+    feetX: 32,
+    feetY: 130,
+    flipX: true,
+  },
+};
 
 interface TitleHubSceneProps {
   factionId: FactionId;
   classId: ClassId;
-  /** Layout anchor marking the centerpiece slot above the logo. */
+  /** Layout anchor retained for caller compatibility. */
   anchorRef: RefObject<HTMLDivElement | null>;
-  /** Changes when layout height shifts (e.g. expanding the class row) so the hub re-anchors cleanly. */
+  /** Changes when layout height shifts so the display canvas re-measures cleanly. */
   layoutKey?: number;
 }
 
@@ -60,29 +123,53 @@ interface WeldingSpark {
   color: string;
 }
 
+const BOOT_SESSION_KEY = 'rampant_title_boot_seen_v1';
+const BOOT_DURATION_SEC = 1.85;
+const MAX_FRAME_MS = 1000 / 30;
+const RING_STEP_SEC = 0.25; // ~4 fps stepped ring rotation
+const CABLE_STEP_SEC = 0.34; // <= 3 steps/sec
+const STATIC_SWEEP_DURATION_SEC = 3.2;
+const STATIC_STEP_SEC = 0.34; // <= 3 steps/sec
 const MOTE_COUNT = 26;
+const HERO_ART_X = Math.round(TITLE_HUB_SCENE_CONFIG.artWidth * 0.27); // ~27% width, clear steel grating left of center column
+const HERO_FEET_Y = 426; // solidly planted in middle of the perspective catwalk surface (398..448)
+const HERO_SPRITE_SCALE = 3; // fallback integer scale for existing gameplay sprites
 
-function createSeededRng(seed: number) {
-  let s = (seed >>> 0) || 1;
-  return () => {
-    let t = (s = (s + 0x6d2b79f5) >>> 0);
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+const TRANS_TYPE_SEC = 1.6;
+const TRANS_HOLD_SEC = 5.0;
+const TRANS_CORRUPT_SEC = 0.8;
+const TRANS_CYCLE_SEC = TRANS_TYPE_SEC + TRANS_HOLD_SEC + TRANS_CORRUPT_SEC;
+const TRANS_TICK_MS = 110; // slow stepped typewriter tick
+
+function readBootSeen(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(BOOT_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeBootSeen(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem(BOOT_SESSION_KEY, '1');
+    }
+  } catch {
+    // Storage may be blocked in strict private contexts
+  }
 }
 
 function buildMotes(seed: number): AmbientMote[] {
-  const rng = createSeededRng(seed);
+  const rng = createRng(seed);
   const sizes: (1 | 2 | 3)[] = [1, 2, 2, 2, 3, 1];
   const out: AmbientMote[] = [];
   for (let i = 0; i < MOTE_COUNT; i++) {
     out.push({
-      xFrac: 0.06 + rng() * 0.88,
+      xFrac: 0.04 + rng() * 0.92,
       yFrac: rng(),
       size: sizes[Math.floor(rng() * sizes.length)],
-      speed: 0.018 + rng() * 0.032,
-      baseAlpha: 0.14 + rng() * 0.24,
+      speed: 0.015 + rng() * 0.025,
+      baseAlpha: 0.16 + rng() * 0.26,
       phase: rng() * Math.PI * 2,
       isSilver: i % 4 === 0,
     });
@@ -91,224 +178,119 @@ function buildMotes(seed: number): AmbientMote[] {
 }
 
 function buildFilaments(seed: number): FilamentLine[] {
-  const rng = createSeededRng(seed);
+  const rng = createRng(seed);
   const lines: FilamentLine[] = [];
-  for (let i = 0; i < 11; i++) {
-    const spread = (i / 10 - 0.5) * 62;
+  for (let i = 0; i < 12; i++) {
+    const spread = (i / 11 - 0.5) * 96;
     lines.push({
       xOffsetArt: Math.round(spread + (rng() - 0.5) * 4),
-      heightArt: 22 + Math.floor(rng() * 28),
+      heightArt: 20 + Math.floor(rng() * 34),
       yOffset: rng(),
-      speed: 0.06 + rng() * 0.06,
+      speed: 0.05 + rng() * 0.06,
       phase: rng() * Math.PI * 2,
       color: i % 2 === 0 ? 'magenta' : 'indigo',
-      alpha: 0.18 + rng() * 0.22,
+      alpha: 0.22 + rng() * 0.28,
     });
   }
   return lines;
 }
 
-function drawArtPx(
-  ctx: CanvasRenderingContext2D,
-  ox: number,
-  oy: number,
-  scale: number,
-  ax: number,
-  ay: number,
-  aw: number,
-  ah: number,
-  color: string
-) {
-  ctx.fillStyle = color;
-  ctx.fillRect(ox + ax * scale, oy + ay * scale, aw * scale, ah * scale);
+function isReducedMotion(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  } catch {
+    return false;
+  }
 }
 
-/**
- * Draws a crisp pixel-art perspective circular pad centered at (padCenterX, padCenterY).
- */
-function drawFloorPad(
-  ctx: CanvasRenderingContext2D,
-  padCenterX: number,
-  padCenterY: number,
-  scale: number,
-  accentColor: string,
-  pulseAlpha: number
-) {
-  // Art-pixel radii: wide horizontal ellipse (~68 art px across total with totem/cradle clearance)
-  const rxOuter = 30;
-  const ryOuter = 6;
-  const ox = Math.round(padCenterX);
-  const oy = Math.round(padCenterY);
+function isTouchDevice(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+        navigator.maxTouchPoints > 0)
+    );
+  } catch {
+    return false;
+  }
+}
 
-  const fillEllipse = (rx: number, ry: number, color: string) => {
-    ctx.fillStyle = color;
-    for (let dy = -ry; dy <= ry; dy++) {
-      const norm = dy / (ry + 0.35);
-      const halfW = Math.round(rx * Math.sqrt(Math.max(0, 1 - norm * norm)));
-      if (halfW <= 0) continue;
-      ctx.fillRect(ox - halfW * scale, oy + dy * scale, halfW * 2 * scale, scale);
+function formatTransmission(line: string, cycleT: number, stepTick: number): { text: string; corrupting: boolean } {
+  if (cycleT < TRANS_TYPE_SEC) {
+    const ratio = Math.min(1, cycleT / TRANS_TYPE_SEC);
+    const revealed = Math.max(1, Math.floor(ratio * line.length));
+    let out = line.slice(0, revealed);
+    if (revealed < line.length) {
+      const gIdx = (stepTick * 7 + revealed) % GLITCH_CHARS.length;
+      out = out.slice(0, -1) + GLITCH_CHARS[gIdx];
     }
-  };
-
-  // Dark outline base rim
-  fillEllipse(rxOuter + 1, ryOuter + 1, '#0B1020');
-  // Subtle raised lip edge (slightly darker navy)
-  fillEllipse(rxOuter, ryOuter, '#141D30');
-  // Inner recessed metallic deck
-  fillEllipse(rxOuter - 2, ryOuter - 1, '#1C2740');
-
-  // Faint faction-tinted circular ring around the pad perimeter
-  ctx.save();
-  ctx.globalAlpha = 0.24 + pulseAlpha * 0.14;
-  ctx.fillStyle = accentColor;
-  const ringRx = rxOuter - 3;
-  const ringRy = ryOuter - 1;
-  for (let i = 0; i < 64; i++) {
-    const a = (i / 64) * Math.PI * 2;
-    const px = Math.round(Math.cos(a) * ringRx);
-    const py = Math.round(Math.sin(a) * ringRy);
-    ctx.fillRect(ox + px * scale, oy + py * scale, scale, scale);
+    return { text: out, corrupting: false };
   }
-  ctx.restore();
-
-  // Inner faint core plate line
-  ctx.save();
-  ctx.globalAlpha = 0.18;
-  ctx.fillStyle = '#2F4560';
-  ctx.fillRect(ox - 12 * scale, oy, 24 * scale, scale);
-  ctx.restore();
-}
-
-/**
- * Draws a matching pixel-art Harmonic Totem (11x21 art px) with a slow pulsing crystal core.
- */
-function drawHarmonicTotem(
-  ctx: CanvasRenderingContext2D,
-  centerX: number,
-  groundY: number,
-  scale: number,
-  coreColor: string,
-  coreHighlight: string,
-  pulse: number
-) {
-  // Base origin = top-left of 11x21 grid, grounded at row 20
-  const ox = Math.round(centerX - 5 * scale);
-  const oy = Math.round(groundY - 21 * scale);
-
-  // Subtle flat ground shadow
-  ctx.save();
-  ctx.globalAlpha = 0.35;
-  drawArtPx(ctx, ox, oy, scale, 1, 20, 9, 2, '#06090F');
-  ctx.restore();
-
-  // Pedestal base (outline + brass foot)
-  drawArtPx(ctx, ox, oy, scale, 1, 18, 9, 3, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 2, 19, 7, 1, '#8A6A28');
-  drawArtPx(ctx, ox, oy, scale, 3, 18, 5, 1, '#C9A24A');
-
-  // Lower stem
-  drawArtPx(ctx, ox, oy, scale, 3, 12, 5, 6, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 4, 13, 3, 5, '#1C2740');
-  drawArtPx(ctx, ox, oy, scale, 4, 15, 3, 1, '#C9A24A');
-  drawArtPx(ctx, ox, oy, scale, 5, 13, 1, 2, '#2F4560');
-
-  // Side prongs cradling crystal
-  drawArtPx(ctx, ox, oy, scale, 1, 7, 2, 6, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 8, 7, 2, 6, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 2, 8, 1, 4, '#2F4560');
-  drawArtPx(ctx, ox, oy, scale, 8, 8, 1, 4, '#2F4560');
-  drawArtPx(ctx, ox, oy, scale, 2, 11, 1, 1, '#C9A24A');
-  drawArtPx(ctx, ox, oy, scale, 8, 11, 1, 1, '#C9A24A');
-
-  // Floating/nested crystal body (outline)
-  drawArtPx(ctx, ox, oy, scale, 4, 2, 3, 1, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 3, 3, 5, 9, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 4, 11, 3, 1, '#0B1020');
-
-  // Crystal fill
-  drawArtPx(ctx, ox, oy, scale, 4, 3, 3, 8, coreColor);
-  drawArtPx(ctx, ox, oy, scale, 5, 4, 1, 4, coreHighlight);
-  drawArtPx(ctx, ox, oy, scale, 4, 5, 1, 2, coreHighlight);
-
-  // Soft pulsing aura halo around the crystal (compositor-friendly flat alpha rects)
-  const haloAlpha = 0.09 + pulse * 0.16;
-  ctx.save();
-  ctx.globalAlpha = haloAlpha;
-  drawArtPx(ctx, ox, oy, scale, 2, 2, 7, 10, coreColor);
-  ctx.globalAlpha = haloAlpha * 0.55;
-  drawArtPx(ctx, ox, oy, scale, 0, 1, 11, 12, coreColor);
-  ctx.restore();
-
-  // Tiny apex sparkle pixel during peak pulse
-  if (pulse > 0.65) {
-    ctx.save();
-    ctx.globalAlpha = (pulse - 0.65) * 2.2;
-    drawArtPx(ctx, ox, oy, scale, 5, 0, 1, 1, coreHighlight);
-    ctx.restore();
+  if (cycleT < TRANS_TYPE_SEC + TRANS_HOLD_SEC) {
+    return { text: line, corrupting: false };
   }
+  // Brief stepped corruption before advancing to next line
+  const frac = (cycleT - TRANS_TYPE_SEC - TRANS_HOLD_SEC) / TRANS_CORRUPT_SEC;
+  let out = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === ' ') {
+      out += ' ';
+      continue;
+    }
+    const h = Math.sin((i + 1) * 17.31 + stepTick * 11.73) * 43758.5453;
+    const r = h - Math.floor(h);
+    if (r < frac * 0.92) {
+      out += GLITCH_CHARS[(i + stepTick) % GLITCH_CHARS.length];
+    } else {
+      out += ch;
+    }
+  }
+  return { text: out, corrupting: true };
 }
 
-/**
- * Draws The Menders brass cradle holding a softly glowing Core Shard (11x11 art px).
- */
-function drawBrassShardCradle(
-  ctx: CanvasRenderingContext2D,
-  centerX: number,
-  groundY: number,
-  scale: number,
-  pulse: number
-) {
-  const ox = Math.round(centerX - 5 * scale);
-  const oy = Math.round(groundY - 12 * scale);
-
-  // Contact shadow
-  ctx.save();
-  ctx.globalAlpha = 0.34;
-  drawArtPx(ctx, ox, oy, scale, 1, 11, 9, 1, '#06090F');
-  ctx.restore();
-
-  // Soft cyan shard glow behind prongs
-  ctx.save();
-  ctx.globalAlpha = 0.12 + pulse * 0.15;
-  drawArtPx(ctx, ox, oy, scale, 2, 0, 7, 7, '#3FE0E0');
-  ctx.globalAlpha = 0.06 + pulse * 0.08;
-  drawArtPx(ctx, ox, oy, scale, 0, -1, 11, 9, '#3FE0E0');
-  ctx.restore();
-
-  // Brass tripod/cradle outline & body
-  drawArtPx(ctx, ox, oy, scale, 1, 9, 9, 3, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 2, 10, 7, 1, '#8A6A28');
-  drawArtPx(ctx, ox, oy, scale, 3, 9, 5, 1, '#C9A24A');
-
-  // Cradle arms
-  drawArtPx(ctx, ox, oy, scale, 2, 5, 2, 4, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 7, 5, 2, 4, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 3, 6, 1, 3, '#C9A24A');
-  drawArtPx(ctx, ox, oy, scale, 7, 6, 1, 3, '#C9A24A');
-
-  // Glowing Core Shard diamond
-  drawArtPx(ctx, ox, oy, scale, 4, 1, 3, 1, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 3, 2, 5, 5, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 4, 7, 3, 1, '#0B1020');
-  drawArtPx(ctx, ox, oy, scale, 4, 2, 3, 5, '#3FE0E0');
-  drawArtPx(ctx, ox, oy, scale, 5, 3, 1, 3, '#E0FCFF');
-  drawArtPx(ctx, ox, oy, scale, 4, 3, 1, 1, '#E0FCFF');
-}
-
-export function TitleHubScene({ factionId, classId = 'conduit', anchorRef, layoutKey = 0 }: TitleHubSceneProps) {
+export function TitleHubScene({
+  factionId,
+  classId = 'conduit',
+  anchorRef,
+  layoutKey = 0,
+}: TitleHubSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const spriteRef = useRef<HTMLImageElement | null>(null);
-  const firewallSpritesRef = useRef<HTMLImageElement[]>([]);
-  const glitchSpritesRef = useRef<HTMLImageElement[]>([]);
-  const compilerSpriteRef = useRef<HTMLImageElement | null>(null);
-  const compilerDroneSpritesRef = useRef<HTMLImageElement[]>([]);
   const measureRef = useRef<(() => void) | null>(null);
-  const floorCacheRef = useRef<{
-    w: number;
-    h: number;
-    factionId: FactionId;
-    canvas: HTMLCanvasElement;
-  } | null>(null);
+
+  // Reusable offscreen layer caches across renders & resizes
+  const artBufferRef = useRef<HTMLCanvasElement | null>(null);
+  const voidCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ringsCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const midCacheRef = useRef<{ factionId: FactionId; canvas: HTMLCanvasElement } | null>(null);
+  const hubCacheRef = useRef<{ factionId: FactionId; canvas: HTMLCanvasElement } | null>(null);
+  const backdropImgRef = useRef<HTMLImageElement | null>(null);
+  const backdropCacheRef = useRef<{ factionId: FactionId; canvas: HTMLCanvasElement } | null>(null);
+  const fgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const heroShadowRef = useRef<{ title: HTMLCanvasElement; fallback: HTMLCanvasElement } | null>(null);
+
+  // High-fidelity 1:1 title hero sprites & pre-baked rim-lit breathing halves
+  const titleHeroImgsRef = useRef<Partial<Record<ClassId, HTMLImageElement>>>({});
+  const titleHeroHalvesCacheRef = useRef<Map<string, TitleHeroHalves>>(new Map());
+
+  // Back-view fallback gameplay hero sprites (Compiler falls back to Conduit per spec)
+  const conduitImgRef = useRef<HTMLImageElement | null>(null);
+  const firewallImgsRef = useRef<HTMLImageElement[]>([]);
+  const glitchImgsRef = useRef<HTMLImageElement[]>([]);
+  const rimCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+
+  // Decorative AURA transmission plate state (frozen when reduced motion is on)
+  const [transmissionText, setTransmissionText] = useState<string>(() =>
+    TITLE_HUB_SCENE_CONFIG.transmissionsEnabled ? AURA_TITLE_TRANSMISSIONS[0] : ''
+  );
+  const [transmissionCorrupt, setTransmissionCorrupt] = useState(false);
+
+  // Boot replay counter for dev-only hotkey
+  const [bootReplayCount, setBootReplayCount] = useState(0);
 
   useEffect(() => {
     const id = window.requestAnimationFrame(() => {
@@ -317,368 +299,506 @@ export function TitleHubScene({ factionId, classId = 'conduit', anchorRef, layou
     return () => window.cancelAnimationFrame(id);
   }, [layoutKey]);
 
+  // Preload high-craft backdrop plate, title heroes, and fallback back-view gameplay sprites once
   useEffect(() => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.src = conduitPixelSpriteUrl;
-    spriteRef.current = img;
+    const backdropImg = new Image();
+    backdropImg.decoding = 'async';
+    backdropImg.src = titleHubBackdropUrl;
+    backdropImgRef.current = backdropImg;
 
-    firewallSpritesRef.current = FIREWALL_FRONT_IDLE_URLS.map((url) => {
+    (Object.entries(TITLE_HEROES) as Array<[ClassId, TitleHeroEntry]>).forEach(([cid, entry]) => {
+      const heroImg = new Image();
+      heroImg.decoding = 'async';
+      heroImg.src = entry.src;
+      titleHeroImgsRef.current[cid] = heroImg;
+    });
+
+    const conduitImg = new Image();
+    conduitImg.decoding = 'async';
+    conduitImg.src = conduitBackRifleUrl;
+    conduitImgRef.current = conduitImg;
+
+    firewallImgsRef.current = FIREWALL_POSE_URLS['back-idle'].map((url) => {
       const f = new Image();
       f.decoding = 'async';
       f.src = url;
       return f;
     });
 
-    glitchSpritesRef.current = GLITCH_POSE_URLS.idle.map((url) => {
+    glitchImgsRef.current = GLITCH_POSE_URLS['back-idle'].map((url) => {
       const g = new Image();
       g.decoding = 'async';
       g.src = url;
       return g;
     });
-
-    const compImg = new Image();
-    compImg.decoding = 'async';
-    compImg.src = compilerFrontRifleUrl;
-    compilerSpriteRef.current = compImg;
-
-    compilerDroneSpritesRef.current = [compilerDroneHover0Url, compilerDroneHover1Url].map((url) => {
-      const d = new Image();
-      d.decoding = 'async';
-      d.src = url;
-      return d;
-    });
   }, []);
 
+  // AURA Transmission typewriter loop (purely decorative, paused when tab hidden or reduced motion)
+  useEffect(() => {
+    if (!TITLE_HUB_SCENE_CONFIG.transmissionsEnabled) return;
+    if (isReducedMotion()) {
+      setTransmissionText(AURA_TITLE_TRANSMISSIONS[0]);
+      setTransmissionCorrupt(false);
+      return;
+    }
+
+    let lineIdx = 0;
+    let cycleT = 0;
+    let stepTick = 0;
+    let hidden = typeof document !== 'undefined' ? document.hidden : false;
+
+    const timer = window.setInterval(() => {
+      if (hidden) return;
+      cycleT += TRANS_TICK_MS / 1000;
+      stepTick += 1;
+      if (cycleT >= TRANS_CYCLE_SEC) {
+        cycleT = 0;
+        lineIdx = (lineIdx + 1) % AURA_TITLE_TRANSMISSIONS.length;
+      }
+      const res = formatTransmission(AURA_TITLE_TRANSMISSIONS[lineIdx], cycleT, stepTick);
+      setTransmissionText(res.text);
+      setTransmissionCorrupt(res.corrupting);
+    }, TRANS_TICK_MS);
+
+    const onVis = () => {
+      hidden = document.hidden;
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  // Main 960×540 pixel-art scene render loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const displayCtx = canvas.getContext('2d');
+    if (!displayCtx) return;
+
+    const artW = TITLE_HUB_SCENE_CONFIG.artWidth;
+    const artH = TITLE_HUB_SCENE_CONFIG.artHeight;
+
+    // Ensure reusable offscreen canvases exist
+    if (!artBufferRef.current) {
+      artBufferRef.current = makeOffscreen(artW, artH);
+    }
+    if (!voidCanvasRef.current) {
+      voidCanvasRef.current = bakeVoidCanvas();
+    }
+    if (!ringsCanvasRef.current) {
+      ringsCanvasRef.current = makeOffscreen(PADDED_W, PADDED_H);
+      renderDampeningRings(ringsCanvasRef.current, 0);
+    }
+    if (!midCacheRef.current || midCacheRef.current.factionId !== factionId) {
+      midCacheRef.current = { factionId, canvas: bakeMidStructureCanvas(factionId) };
+    }
+    if (!hubCacheRef.current || hubCacheRef.current.factionId !== factionId) {
+      hubCacheRef.current = { factionId, canvas: bakeHubCanvas(factionId) };
+    }
+    if (!fgCanvasRef.current) {
+      fgCanvasRef.current = bakeForegroundCanvas();
+    }
+    if (!heroShadowRef.current) {
+      const bakeShadow = (rx: number, ry: number): HTMLCanvasElement => {
+        const c = makeOffscreen(rx * 2 + 1, ry * 2 + 1);
+        const sctx = c.getContext('2d');
+        if (sctx) {
+          sctx.fillStyle = PAL.void0;
+          for (let sy = -ry; sy <= ry; sy++) {
+            const dy = sy / ry;
+            for (let sx = -rx; sx <= rx; sx++) {
+              const dx = sx / rx;
+              const dist = Math.sqrt(dx * dx + dy * dy);
+              if (dist >= 1) continue;
+              const scaled = (1 - dist) * 3;
+              const band = Math.floor(scaled) + (scaled - Math.floor(scaled) > bayer8(sx, sy) ? 1 : 0);
+              if (band <= 0) continue;
+              sctx.globalAlpha = band >= 3 ? 0.65 : band === 2 ? 0.42 : 0.22;
+              sctx.fillRect(rx + sx, ry + sy, 1, 1);
+            }
+          }
+          sctx.globalAlpha = 1;
+        }
+        return c;
+      };
+      heroShadowRef.current = {
+        title: bakeShadow(30, 6),
+        fallback: bakeShadow(28, 6),
+      };
+    }
+
+    const artCanvas = artBufferRef.current;
+    const artCtx = artCanvas.getContext('2d');
+    if (!artCtx) return;
+    artCtx.imageSmoothingEnabled = false;
 
     const theme = getFactionTheme(factionId);
     const motes = buildMotes(7717);
     const filaments = buildFilaments(3391);
-    const sparkRng = createSeededRng(5011);
+    const sparkRng = createRng(5011);
     const sparks: WeldingSpark[] = [];
-    let nextSparkTimer = 0.65;
+    let nextSparkTimer = factionId === 'wardens' ? 0.55 : 2.1;
 
-    let reducedMotion = false;
-    try {
-      reducedMotion =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    } catch {
-      reducedMotion = false;
-    }
+    const reducedMotion = isReducedMotion();
+    const allowParallax = TITLE_HUB_SCENE_CONFIG.parallaxEnabled && !reducedMotion && !isTouchDevice();
 
-    let width = 0;
-    let height = 0;
-    let centerX = 0;
-    let groundY = 0;
-    let spriteScale = 3;
+    // Boot sequence state (runs once per browser session unless replayed via dev hotkey)
+    let bootActive =
+      TITLE_HUB_SCENE_CONFIG.bootEnabled &&
+      !reducedMotion &&
+      (bootReplayCount > 0 || !readBootSeen());
+    let bootElapsed = 0;
+
+    let displayW = 1;
+    let displayH = 1;
+    let displayScale = 1;
+    let currentDpr = 1;
+    let drawDestX = 0;
+    let drawDestY = 0;
+    let drawDestW: number = artW;
+    let drawDestH: number = artH;
+
+    // Stepped pointer parallax (-1..1) with deadzone
+    let targetPx = 0;
+    let targetPy = 0;
+    let currentPx = 0;
+    let currentPy = 0;
+
     let rafId = 0;
     let lastTs = 0;
+    let lastRenderTs = 0;
     let elapsed = 0;
+    let lastRingStep = -1;
     let isHidden = typeof document !== 'undefined' ? document.hidden : false;
 
     const measure = () => {
-      width = Math.max(1, window.innerWidth);
-      height = Math.max(1, window.innerHeight);
+      const cssW = Math.max(1, window.innerWidth);
+      const cssH = Math.max(1, window.innerHeight);
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const physW = Math.round(cssW * dpr);
+      const physH = Math.round(cssH * dpr);
 
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
+      if (canvas.width !== physW || canvas.height !== physH) {
+        canvas.width = physW;
+        canvas.height = physH;
       }
+      displayW = physW;
+      displayH = physH;
+      currentDpr = dpr;
 
-      // Integer pixel scale: 128px tall (4x) on modern phones/desktop, 96px tall (3x) on compact viewports
-      spriteScale = width >= 390 && height >= 740 ? 4 : 3;
+      // Integer scale when it fits cleanly without excessive cropping, else crisp nearest-neighbor cover
+      const exactScaleX = physW / artW;
+      const exactScaleY = physH / artH;
+      const coverScale = Math.max(exactScaleX, exactScaleY);
+      const roundInt = Math.max(1, Math.round(coverScale));
+      const floorInt = Math.max(1, Math.floor(coverScale));
 
-      const anchorEl = anchorRef.current;
-      if (anchorEl) {
-        const rect = anchorEl.getBoundingClientRect();
-        centerX = Math.round(rect.left + rect.width / 2);
-        // Reserve 10 art px below the feet for the lower ellipse of the pad
-        groundY = Math.round(rect.bottom - 5 * spriteScale);
+      const cropFrac = (s: number) =>
+        Math.max(0, 1 - physW / (artW * s)) + Math.max(0, 1 - physH / (artH * s));
+
+      let scale: number;
+      if (artW * roundInt >= physW && artH * roundInt >= physH && cropFrac(roundInt) <= 0.28) {
+        scale = roundInt;
+      } else if (artW * floorInt >= physW && artH * floorInt >= physH && cropFrac(floorInt) <= 0.28) {
+        scale = floorInt;
       } else {
-        centerX = Math.round(width / 2);
-        groundY = Math.round(height * 0.34);
+        scale = coverScale;
       }
 
-      const cached = floorCacheRef.current;
-      if (!cached || cached.w !== width || cached.h !== height || cached.factionId !== factionId) {
-        floorCacheRef.current = {
-          w: width,
-          h: height,
-          factionId,
-          canvas: bakeHubFloorCanvas(width, height, factionId, 104729),
-        };
-      }
+      displayScale = scale;
+      drawDestW = Math.round(artW * scale);
+      drawDestH = Math.round(artH * scale);
+      drawDestX = Math.round((physW - drawDestW) * 0.5);
+      // Anchor slightly lower on tall portrait viewports so the catwalk + hero stay framed
+      const verticalBias = physH > physW ? 0.62 : 0.5;
+      drawDestY = Math.round((physH - drawDestH) * verticalBias);
     };
 
     const spawnWeldingBurst = () => {
-      const originX = centerX + (sparkRng() < 0.62 ? 19 : -17) * spriteScale;
-      const originY = groundY - Math.round((1 + sparkRng() * 2) * spriteScale);
-      const count = 4 + Math.floor(sparkRng() * 4);
-      const palette = ['#FF8A34', '#E6B82E', '#FFE066'];
+      const originX = 724;
+      const originY = 392;
+      const isActive = factionId === 'wardens';
+      const count = isActive ? 5 + Math.floor(sparkRng() * 5) : 2 + Math.floor(sparkRng() * 2);
+      const palette = [PAL.amber2, PAL.amber3, PAL.amber4, PAL.static4];
       for (let i = 0; i < count; i++) {
         const angle = -Math.PI * (0.2 + sparkRng() * 0.62);
-        const speed = 38 + sparkRng() * 78;
+        const speed = 36 + sparkRng() * (isActive ? 74 : 44);
         sparks.push({
-          x: originX + (sparkRng() - 0.5) * 6,
+          x: originX + (sparkRng() - 0.5) * 4,
           y: originY,
           vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 10,
+          vy: Math.sin(angle) * speed - 12,
           life: 0,
-          maxLife: 0.28 + sparkRng() * 0.32,
+          maxLife: 0.34 + sparkRng() * 0.38,
           size: sparkRng() < 0.45 ? 2 : 1,
           color: palette[Math.floor(sparkRng() * palette.length)],
         });
       }
     };
 
+    const getHeroDrawInfo = (): { img: HTMLImageElement | null; key: string; anchorX: number; groundOffset: number } => {
+      // Compiler is suppressed -> fall back to Conduit per spec
+      const resolvedClass: ClassId = classId === 'compiler' ? 'conduit' : classId;
+      if (resolvedClass === 'firewall') {
+        const idx = reducedMotion ? 0 : Math.floor(elapsed * 1.4) % 2;
+        const img = firewallImgsRef.current[idx] ?? firewallImgsRef.current[0] ?? null;
+        return {
+          img,
+          key: `fw_${idx}_${factionId}`,
+          anchorX: FIREWALL_VIEW_BODY_ANCHOR_X.back,
+          groundOffset: FIREWALL_GROUND_OFFSET_PX,
+        };
+      }
+      if (resolvedClass === 'glitch') {
+        const idx = reducedMotion ? 0 : Math.floor(elapsed * 1.8) % 2;
+        const img = glitchImgsRef.current[idx] ?? glitchImgsRef.current[0] ?? null;
+        return {
+          img,
+          key: `gl_${idx}_${factionId}`,
+          anchorX: GLITCH_VIEW_BODY_ANCHOR_X.back,
+          groundOffset: GLITCH_GROUND_OFFSET_PX,
+        };
+      }
+      return {
+        img: conduitImgRef.current,
+        key: `cd_0_${factionId}`,
+        anchorX: HERO_VIEW_BODY_ANCHOR_X.back,
+        groundOffset: 1,
+      };
+    };
+
     const renderFrame = (dt: number) => {
-      const floorCache = floorCacheRef.current;
-      ctx.imageSmoothingEnabled = false;
-
-      // 1. Dark base fill
-      ctx.fillStyle = '#070a12';
-      ctx.fillRect(0, 0, width, height);
-
-      // 2. Existing machine-panel arena floor art at ~28% brightness (no border/frame lines)
-      if (floorCache) {
-        ctx.save();
-        ctx.globalAlpha = 0.28;
-        ctx.drawImage(floorCache.canvas, 0, 0, width, height);
-        ctx.restore();
+      // Smoothly step parallax toward target (integer art-px offsets)
+      if (allowParallax) {
+        currentPx += (targetPx - currentPx) * Math.min(1, dt * 8);
+        currentPy += (targetPy - currentPy) * Math.min(1, dt * 8);
+      } else {
+        currentPx = 0;
+        currentPy = 0;
       }
 
-      // 3. Soft edge vignette for focus & text legibility (no red grid or edge overlays)
-      const vignette = ctx.createRadialGradient(
-        centerX,
-        groundY - 12 * spriteScale,
-        Math.min(width, height) * 0.14,
-        width / 2,
-        height / 2,
-        Math.max(width, height) * 0.72
-      );
-      vignette.addColorStop(0, 'rgba(6, 9, 16, 0.04)');
-      vignette.addColorStop(0.55, 'rgba(6, 9, 16, 0.34)');
-      vignette.addColorStop(1, 'rgba(4, 6, 12, 0.78)');
-      ctx.fillStyle = vignette;
-      ctx.fillRect(0, 0, width, height);
+      const offFarX = Math.round(currentPx * 2);
+      const offFarY = Math.round(currentPy * 2);
+      const offMidX = Math.round(currentPx * 4);
+      const offMidY = Math.round(currentPy * 4);
+      const offHubX = Math.round(currentPx * 6);
+      const offHubY = Math.round(currentPy * 6);
+      const offFgX = Math.round(currentPx * 10);
+      const offFgY = Math.round(currentPy * 10);
 
-      // 4. Faction-tinted radial glow directly behind the Conduit
-      const glowRadius = 56 * spriteScale;
-      const glowY = groundY - 16 * spriteScale;
-      const radialGlow = ctx.createRadialGradient(centerX, glowY, 4, centerX, glowY, glowRadius);
-      radialGlow.addColorStop(0, `${theme.primary}38`);
-      radialGlow.addColorStop(0.45, `${theme.primary}14`);
-      radialGlow.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = radialGlow;
-      ctx.fillRect(centerX - glowRadius, glowY - glowRadius, glowRadius * 2, glowRadius * 2);
+      // Re-bake rotating reticle/rings only at stepped ~4 fps cadence
+      const ringStep = reducedMotion ? 0 : Math.floor(elapsed / RING_STEP_SEC);
+      const ringAngle = ringStep * TITLE_HUB_SCENE_CONFIG.ringsSpeed;
 
-      // 5. Faction-specific backdrop lighting behind the centerpiece
-      const totemPulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(elapsed * 2.1);
+      const backdropImg = backdropImgRef.current;
+      const hasBackdrop = Boolean(backdropImg && backdropImg.complete && backdropImg.naturalWidth > 0);
 
-      if (factionId === 'vanguard') {
-        // The Menders: warm amber overhead light cone
-        const coneTopHalf = Math.round(14 * spriteScale);
-        const coneBotHalf = Math.round(44 * spriteScale);
-        const coneGrad = ctx.createLinearGradient(0, 0, 0, groundY + 12 * spriteScale);
-        coneGrad.addColorStop(0, 'rgba(232, 184, 92, 0.16)');
-        coneGrad.addColorStop(0.65, 'rgba(218, 168, 78, 0.09)');
-        coneGrad.addColorStop(1, 'rgba(201, 162, 74, 0)');
-        ctx.save();
-        ctx.fillStyle = coneGrad;
-        ctx.beginPath();
-        ctx.moveTo(centerX - coneTopHalf, 0);
-        ctx.lineTo(centerX + coneTopHalf, 0);
-        ctx.lineTo(centerX + coneBotHalf, groundY + 12 * spriteScale);
-        ctx.lineTo(centerX - coneBotHalf, groundY + 12 * spriteScale);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      } else if (factionId === 'brokers') {
-        // The Chorus-Bound: thin magenta/indigo filaments slowly rising behind the Conduit
-        ctx.save();
-        const spanH = Math.max(200, groundY + 40);
-        for (let i = 0; i < filaments.length; i++) {
-          const fl = filaments[i];
-          const progress = reducedMotion ? fl.yOffset : (fl.yOffset + elapsed * fl.speed) % 1;
-          const baseY = Math.round(groundY + 14 - progress * spanH);
-          const sway = reducedMotion ? 0 : Math.round(Math.sin(elapsed * 0.9 + fl.phase) * 1.5);
-          const fx = centerX + (fl.xOffsetArt + sway) * spriteScale;
-          const fh = fl.heightArt * spriteScale;
-          const edgeFade = Math.sin(progress * Math.PI);
-          ctx.globalAlpha = fl.alpha * (0.35 + edgeFade * 0.65);
-          ctx.fillStyle = fl.color === 'magenta' ? '#D43FD0' : '#9E82FF';
-          ctx.fillRect(fx, baseY - fh, Math.max(1, Math.floor(spriteScale / 2)), fh);
+      if (!hasBackdrop && ringStep !== lastRingStep && ringsCanvasRef.current) {
+        lastRingStep = ringStep;
+        renderDampeningRings(ringsCanvasRef.current, ringAngle);
+      }
+
+      artCtx.imageSmoothingEnabled = false;
+      artCtx.fillStyle = PAL.void0;
+      artCtx.fillRect(0, 0, artW, artH);
+
+      if (hasBackdrop && backdropImg) {
+        if (!backdropCacheRef.current || backdropCacheRef.current.factionId !== factionId) {
+          backdropCacheRef.current = {
+            factionId,
+            canvas: bakeTitleBackdropCanvas(backdropImg, factionId),
+          };
         }
-        ctx.restore();
-      }
+        // High-craft 960×540 pixel-art scene plate with edge-clamped parallax
+        artCtx.drawImage(backdropCacheRef.current.canvas, -LAYER_PAD + offMidX, -LAYER_PAD + offMidY);
 
-      // 6. Ambient upward drifting pixel motes (26 tiny dots in 3 discrete sizes)
-      ctx.save();
-      for (let i = 0; i < motes.length; i++) {
-        const m = motes[i];
-        const yNorm = reducedMotion
-          ? m.yFrac
-          : (m.yFrac - elapsed * m.speed + 10) % 1;
-        const sway = reducedMotion ? 0 : Math.sin(elapsed * 0.7 + m.phase) * 5;
-        const mx = Math.round(m.xFrac * width + sway);
-        const my = Math.round(yNorm * height);
-        const verticalFade = Math.sin(yNorm * Math.PI);
-        const alpha = m.baseAlpha * (0.4 + verticalFade * 0.6);
-
-        ctx.globalAlpha = alpha;
-        // Chorus-Bound adds pale silver motes mixed with its faction accent
-        ctx.fillStyle =
-          factionId === 'brokers' && m.isSilver ? '#CFD3E2' : theme.primary;
-        ctx.fillRect(mx, my, m.size, m.size);
-      }
-      ctx.restore();
-
-      // 7. Centerpiece floor pad
-      drawFloorPad(ctx, centerX, groundY, spriteScale, theme.primary, totemPulse);
-
-      // 8. Harmonic Totem planted beside the Conduit on the left
-      const totemX = centerX - 21 * spriteScale;
-      drawHarmonicTotem(
-        ctx,
-        totemX,
-        groundY - 1 * spriteScale,
-        spriteScale,
-        theme.totemRing,
-        theme.totemSpark,
-        totemPulse
-      );
-
-      // 9. The Menders brass cradle holding a softly glowing Core Shard (right of pad)
-      if (factionId === 'vanguard') {
-        const shardPulse = reducedMotion ? 0.55 : 0.5 + 0.5 * Math.sin(elapsed * 2.6 + 1.1);
-        drawBrassShardCradle(
-          ctx,
-          centerX + 22 * spriteScale,
-          groundY - 1 * spriteScale,
-          spriteScale,
-          shardPulse
+        // Subtle stepped rotating reticle inside the central biosphere ring aperture
+        drawApertureReticle(
+          artCtx,
+          RING_CENTER_X + offFarX,
+          RING_CENTER_Y + offFarY,
+          ringAngle,
+          factionId
         );
-      }
 
-      // 10. Ground contact shadow under the Conduit's boots
-      ctx.save();
-      ctx.globalAlpha = 0.42;
-      ctx.fillStyle = '#06090F';
-      ctx.fillRect(centerX - 10 * spriteScale, groundY - spriteScale, 20 * spriteScale, 2 * spriteScale);
-      ctx.restore();
-
-      // 11. Large integer-scaled nearest-neighbor character pixel sprite with idle bob / stepped frames
-      if (classId === 'glitch') {
-        const glFrames = glitchSpritesRef.current;
-        const frameIdx = reducedMotion ? 0 : Math.floor(elapsed * 4) % 2;
-        const glImg = glFrames[frameIdx] ?? glFrames[0];
-        if (glImg && glImg.complete && glImg.naturalWidth > 0) {
-          const drawW = glImg.naturalWidth * spriteScale;
-          const drawH = glImg.naturalHeight * spriteScale;
-          const drawX = Math.round(centerX - GLITCH_BODY_ANCHOR_X * spriteScale);
-          const drawY = Math.round(
-            groundY - drawH + (GLITCH_GROUND_OFFSET_PX - 1) * spriteScale
-          );
-          ctx.drawImage(glImg, drawX, drawY, drawW, drawH);
-        }
-      } else if (classId === 'firewall') {
-        const fwFrames = firewallSpritesRef.current;
-        const frameIdx = reducedMotion ? 0 : Math.floor(elapsed / 0.78) % 2;
-        const fwImg = fwFrames[frameIdx] ?? fwFrames[0];
-        if (fwImg && fwImg.complete && fwImg.naturalWidth > 0) {
-          const drawW = fwImg.naturalWidth * spriteScale;
-          const drawH = fwImg.naturalHeight * spriteScale;
-          const drawX = Math.round(centerX - FIREWALL_BODY_ANCHOR_X * spriteScale);
-          // Feet sit FIREWALL_GROUND_OFFSET_PX art px above bottom of canvas
-          const drawY = Math.round(
-            groundY - drawH + (FIREWALL_GROUND_OFFSET_PX - 1) * spriteScale
-          );
-          ctx.drawImage(fwImg, drawX, drawY, drawW, drawH);
-        }
-      } else if (classId === 'compiler') {
-        const compImg = compilerSpriteRef.current;
-        if (compImg && compImg.complete && compImg.naturalWidth > 0) {
-          const drawW = compImg.naturalWidth * spriteScale;
-          const drawH = compImg.naturalHeight * spriteScale;
-          const bobOffsetPx = reducedMotion
-            ? 0
-            : Math.floor(elapsed / 0.8) % 2 === 1
-            ? -spriteScale
-            : 0;
-          const drawX = Math.round(centerX - COMPILER_ANCHOR_X * spriteScale);
-          const drawY = Math.round(groundY - COMPILER_ORIGIN_Y * spriteScale + bobOffsetPx);
-
-          // Render 3 orbiting micro-drones around The Compiler at ~30 art px radius
-          const droneFrames = compilerDroneSpritesRef.current;
-          const droneFrameIdx = Math.floor(elapsed * 9) % (droneFrames.length || 1);
-          const droneImg = droneFrames[droneFrameIdx] ?? droneFrames[0];
-
-          const droneOrbitR = 30 * spriteScale;
-          const orbitSpeed = (Math.PI * 2) / 3.5;
-          const drones = [0, 1, 2].map((idx) => {
-            const angle = elapsed * orbitSpeed + (idx * Math.PI * 2) / 3;
-            const dx = Math.round(centerX + Math.cos(angle) * droneOrbitR);
-            const dy = Math.round(groundY - 18 * spriteScale + Math.sin(angle) * (droneOrbitR * 0.42));
-            const isBehind = Math.sin(angle) < 0;
-            return { dx, dy, isBehind };
-          });
-
-          // Draw behind drones
-          if (droneImg && droneImg.complete && droneImg.naturalWidth > 0) {
-            const dw = droneImg.naturalWidth * spriteScale;
-            const dh = droneImg.naturalHeight * spriteScale;
-            for (const d of drones) {
-              if (d.isBehind) {
-                ctx.drawImage(droneImg, Math.round(d.dx - dw / 2), Math.round(d.dy - dh / 2), dw, dh);
-              }
-            }
-          }
-
-          // Draw Compiler body
-          ctx.drawImage(compImg, drawX, drawY, drawW, drawH);
-
-          // Draw in-front drones
-          if (droneImg && droneImg.complete && droneImg.naturalWidth > 0) {
-            const dw = droneImg.naturalWidth * spriteScale;
-            const dh = droneImg.naturalHeight * spriteScale;
-            for (const d of drones) {
-              if (!d.isBehind) {
-                ctx.drawImage(droneImg, Math.round(d.dx - dw / 2), Math.round(d.dy - dh / 2), dw, dh);
-              }
-            }
+        // Periodic slow pixel-static sweep across the upper void & rings ONLY
+        if (!reducedMotion && TITLE_HUB_SCENE_CONFIG.staticSweepPeriodSec > 0) {
+          const cycle = elapsed % TITLE_HUB_SCENE_CONFIG.staticSweepPeriodSec;
+          if (cycle < STATIC_SWEEP_DURATION_SEC) {
+            const progress = cycle / STATIC_SWEEP_DURATION_SEC;
+            const noiseStep = Math.floor(elapsed / STATIC_STEP_SEC);
+            artCtx.save();
+            artCtx.translate(-LAYER_PAD + offFarX, -LAYER_PAD + offFarY);
+            drawRingsStaticSweep(artCtx, progress, noiseStep);
+            artCtx.restore();
           }
         }
       } else {
-        const spriteImg = spriteRef.current;
-        if (spriteImg && spriteImg.complete && spriteImg.naturalWidth > 0) {
-          const drawW = spriteImg.naturalWidth * spriteScale;
-          const drawH = spriteImg.naturalHeight * spriteScale;
-          const bobOffsetPx = reducedMotion
-            ? 0
-            : Math.floor(elapsed / 0.8) % 2 === 1
-            ? -spriteScale
-            : 0;
-          const drawX = Math.round(centerX - HERO_VIEW_BODY_ANCHOR_X.front * spriteScale);
-          const drawY = Math.round(groundY - drawH + bobOffsetPx);
-          ctx.drawImage(spriteImg, drawX, drawY, drawW, drawH);
+        // Fallback procedural layers while the backdrop PNG finishes decoding
+        if (voidCanvasRef.current) {
+          artCtx.drawImage(voidCanvasRef.current, -LAYER_PAD + offFarX, -LAYER_PAD + offFarY);
+        }
+        if (ringsCanvasRef.current) {
+          artCtx.drawImage(ringsCanvasRef.current, -LAYER_PAD + offFarX, -LAYER_PAD + offFarY);
+        }
+        if (!reducedMotion && TITLE_HUB_SCENE_CONFIG.staticSweepPeriodSec > 0) {
+          const cycle = elapsed % TITLE_HUB_SCENE_CONFIG.staticSweepPeriodSec;
+          if (cycle < STATIC_SWEEP_DURATION_SEC) {
+            const progress = cycle / STATIC_SWEEP_DURATION_SEC;
+            const noiseStep = Math.floor(elapsed / STATIC_STEP_SEC);
+            artCtx.save();
+            artCtx.translate(-LAYER_PAD + offFarX, -LAYER_PAD + offFarY);
+            drawRingsStaticSweep(artCtx, progress, noiseStep);
+            artCtx.restore();
+          }
+        }
+        if (midCacheRef.current) {
+          artCtx.drawImage(midCacheRef.current.canvas, -LAYER_PAD + offMidX, -LAYER_PAD + offMidY);
+        }
+        if (hubCacheRef.current) {
+          artCtx.drawImage(hubCacheRef.current.canvas, -LAYER_PAD + offHubX, -LAYER_PAD + offHubY);
         }
       }
 
-      // 12. The Harvest occasional orange & yellow pixel welding sparks near the pad
-      if (factionId === 'wardens' && !reducedMotion) {
+      // 3B. Animated stepped harmonic-tether pulse along the catwalk front girder rim
+      const pulseColor =
+        factionId === 'vanguard' ? PAL.teal4 : factionId === 'wardens' ? PAL.amber4 : PAL.violet4;
+      const tetherY = CATWALK_LIP_Y + 6 + offHubY;
+      const pulseStep = reducedMotion ? 0 : Math.floor(elapsed / 0.35);
+      const pulseX = (pulseStep * 28) % (artW + 80) - 40 + offHubX;
+      artCtx.fillStyle = pulseColor;
+      artCtx.fillRect(pulseX, tetherY, 18, 2);
+      artCtx.fillStyle = PAL.static4;
+      artCtx.fillRect(pulseX + 6, tetherY, 6, 2);
+
+      // 3C. Chorus-Bound rising vertical data filaments above right server monolith
+      artCtx.save();
+      const filamentActive = factionId === 'brokers';
+      const filamentBaseX = 906 + offHubX;
+      for (let i = 0; i < filaments.length; i++) {
+        const fl = filaments[i];
+        const progress = reducedMotion ? fl.yOffset : (fl.yOffset + elapsed * fl.speed) % 1;
+        const baseY = Math.round(234 - progress * 170) + offHubY;
+        const sway = reducedMotion ? 0 : Math.round(Math.sin(Math.floor(elapsed * 2) * 0.6 + fl.phase) * 2);
+        const fx = filamentBaseX + fl.xOffsetArt * 0.5 + sway;
+        const fh = fl.heightArt;
+        const edgeFade = Math.sin(progress * Math.PI);
+        artCtx.globalAlpha = fl.alpha * (filamentActive ? 0.95 : 0.35) * (0.35 + edgeFade * 0.65);
+        artCtx.fillStyle = fl.color === 'magenta' ? PAL.violet3 : PAL.indigo3;
+        artCtx.fillRect(fx, baseY - fh, 1, fh);
+      }
+      artCtx.restore();
+
+      // 4. Hero sprite (in front of hub & railing, behind foreground sparks/motes/cables)
+      if (TITLE_HUB_SCENE_CONFIG.heroEnabled) {
+        const resolvedClass: ClassId = classId === 'compiler' ? 'conduit' : classId;
+        const titleEntry = TITLE_HEROES[resolvedClass];
+        const heroDrawXBase = HERO_ART_X + offHubX;
+        const heroDrawYBase = HERO_FEET_Y + offHubY;
+
+        // Check viewport bounds & center-column overlap (hide hero on narrow/portrait instead of scaling)
+        const visibleLeftArt = -drawDestX / Math.max(0.01, displayScale);
+        const centerColHalfArt = (Math.min(window.innerWidth, 360) * 0.5 * currentDpr) / Math.max(0.01, displayScale);
+        const centerLeftArt = (displayW * 0.5 - drawDestX) / Math.max(0.01, displayScale) - centerColHalfArt;
+
+        const effectiveFeetX = titleEntry
+          ? titleEntry.flipX
+            ? titleEntry.w - 1 - titleEntry.feetX
+            : titleEntry.feetX
+          : 0;
+        const heroLeftArt = titleEntry
+          ? HERO_ART_X - effectiveFeetX
+          : HERO_ART_X - 24 * HERO_SPRITE_SCALE * 0.5;
+        const heroRightArt = titleEntry
+          ? heroLeftArt + titleEntry.w
+          : HERO_ART_X + 24 * HERO_SPRITE_SCALE * 0.5;
+
+        const heroFitsCleanly =
+          displayW >= displayH &&
+          heroLeftArt >= visibleLeftArt + 2 &&
+          heroRightArt <= centerLeftArt - 4;
+
+        if (heroFitsCleanly) {
+          if (titleEntry) {
+            // High-fidelity 1:1 title hero sprite: draw nothing until preloaded
+            const heroImg = titleHeroImgsRef.current[resolvedClass];
+            if (heroImg && heroImg.complete && heroImg.naturalWidth > 0) {
+              const cacheKey = `${resolvedClass}_${factionId}_${titleEntry.flipX ? 'flip' : 'norm'}`;
+              let halves = titleHeroHalvesCacheRef.current.get(cacheKey);
+              if (!halves) {
+                const baked = bakeTitleHeroHalves(heroImg, factionId, Boolean(titleEntry.flipX));
+                if (baked) {
+                  titleHeroHalvesCacheRef.current.set(cacheKey, baked);
+                  halves = baked;
+                }
+              }
+
+              if (halves) {
+                // 3-band ordered-dither cast shadow ellipse on the deck at the feet (cached)
+                const shadowShiftX = factionId === 'vanguard' ? 6 : -6;
+                const shadowCx = heroDrawXBase + shadowShiftX;
+                const shadowCy = heroDrawYBase - 1;
+                if (heroShadowRef.current) {
+                  artCtx.drawImage(heroShadowRef.current.title, Math.round(shadowCx - 30), Math.round(shadowCy - 6));
+                }
+
+                // 1:1 integer placement anchored at feetX / feetY
+                const dx = Math.round(heroDrawXBase - effectiveFeetX);
+                const dy = Math.round(heroDrawYBase - titleEntry.feetY);
+                // Stepped breathing idle: upper half moves up 1 art px for 1s, down for 1s (frozen under reduced motion)
+                const breatheOffsetY = reducedMotion ? 0 : Math.floor(elapsed) % 2 === 1 ? -1 : 0;
+
+                // Draw lower part (fixed hem & boots), then upper part with 1-row overlap
+                artCtx.drawImage(halves.lower, dx, dy + halves.splitY);
+                artCtx.drawImage(halves.upper, dx, dy + breatheOffsetY);
+              }
+            }
+          } else {
+            // Fallback to existing baked gameplay sprite at integer scale
+            const { img, key, anchorX, groundOffset } = getHeroDrawInfo();
+
+            // Ordered-dither cast shadow ellipse (3 bands, cached)
+            const shadowShiftX = factionId === 'vanguard' ? 6 : -6;
+            const shadowCx = heroDrawXBase + shadowShiftX;
+            const shadowCy = heroDrawYBase - 1;
+            if (heroShadowRef.current) {
+              artCtx.drawImage(heroShadowRef.current.fallback, Math.round(shadowCx - 28), Math.round(shadowCy - 6));
+            }
+
+            if (img && img.complete && img.naturalWidth > 0) {
+              let baked = rimCacheRef.current.get(key);
+              if (!baked) {
+                const created = bakeRimLitHeroSprite(img, factionId, true);
+                if (created) {
+                  if (rimCacheRef.current.size > 16) {
+                    rimCacheRef.current.clear();
+                  }
+                  rimCacheRef.current.set(key, created);
+                  baked = created;
+                }
+              }
+              const drawSrc: CanvasImageSource = baked ?? img;
+              const drawW = img.naturalWidth * HERO_SPRITE_SCALE;
+              const drawH = img.naturalHeight * HERO_SPRITE_SCALE;
+              const bobPx = reducedMotion ? 0 : Math.floor(elapsed) % 2 === 1 ? -1 : 0;
+              const dx = Math.round(heroDrawXBase - anchorX * HERO_SPRITE_SCALE);
+              const dy = Math.round(heroDrawYBase - drawH + groundOffset * HERO_SPRITE_SCALE + bobPx);
+              artCtx.drawImage(drawSrc, dx, dy, drawW, drawH);
+            }
+          }
+        }
+      }
+
+      // 5A. Welding sparks from the Harvest cluster (orange -> gold -> ivory, stepped)
+      if (!reducedMotion) {
         nextSparkTimer -= dt;
         if (nextSparkTimer <= 0) {
           spawnWeldingBurst();
-          nextSparkTimer = 1.15 + sparkRng() * 1.9;
+          nextSparkTimer = factionId === 'wardens' ? 0.9 + sparkRng() * 1.3 : 2.6 + sparkRng() * 2.8;
         }
-        ctx.save();
         for (let i = sparks.length - 1; i >= 0; i--) {
           const sp = sparks[i];
           sp.life += dt;
@@ -686,28 +806,62 @@ export function TitleHubScene({ factionId, classId = 'conduit', anchorRef, layou
             sparks.splice(i, 1);
             continue;
           }
-          sp.vy += 240 * dt;
+          sp.vy += 190 * dt;
           sp.x += sp.vx * dt;
           sp.y += sp.vy * dt;
           const fade = 1 - sp.life / sp.maxLife;
-          ctx.globalAlpha = Math.max(0, fade);
-          ctx.fillStyle = sp.color;
-          const sz = sp.size * Math.max(2, Math.floor(spriteScale / 2));
-          ctx.fillRect(Math.round(sp.x), Math.round(sp.y), sz, sz);
+          artCtx.globalAlpha = fade > 0.6 ? 1 : fade > 0.3 ? 0.65 : 0.32;
+          artCtx.fillStyle = sp.color;
+          artCtx.fillRect(Math.round(sp.x) + offHubX, Math.round(sp.y) + offHubY, sp.size, sp.size);
         }
-        ctx.restore();
-      } else if (factionId === 'wardens' && reducedMotion) {
-        // Static welding glint dots near the pad for reduced-motion users
-        ctx.save();
-        ctx.fillStyle = '#FFE066';
-        ctx.globalAlpha = 0.72;
-        ctx.fillRect(centerX + 18 * spriteScale, groundY - 3 * spriteScale, 3, 3);
-        ctx.fillStyle = '#FF8A34';
-        ctx.globalAlpha = 0.55;
-        ctx.fillRect(centerX + 20 * spriteScale, groundY - 5 * spriteScale, 2, 2);
-        ctx.fillRect(centerX + 16 * spriteScale, groundY - 6 * spriteScale, 2, 2);
-        ctx.restore();
+        artCtx.globalAlpha = 1;
+      } else {
+        // Static crisp welding glint dots under reduced motion
+        artCtx.fillStyle = PAL.amber4;
+        artCtx.fillRect(724 + offHubX, 392 + offHubY, 2, 2);
+        artCtx.fillStyle = PAL.amber3;
+        artCtx.fillRect(730 + offHubX, 388 + offHubY, 1, 1);
+        artCtx.fillRect(720 + offHubX, 387 + offHubY, 1, 1);
       }
+
+      // 5B. Existing drifting ambient dust motes (26 tiny dots in 3 discrete sizes)
+      for (let i = 0; i < motes.length; i++) {
+        const m = motes[i];
+        const yNorm = reducedMotion ? m.yFrac : (m.yFrac - elapsed * m.speed + 10) % 1;
+        const sway = reducedMotion ? 0 : Math.sin(elapsed * 0.65 + m.phase) * 6;
+        const mx = Math.round(m.xFrac * artW + sway) + offFgX;
+        const my = Math.round(yNorm * artH) + offFgY;
+        const vFade = Math.sin(yNorm * Math.PI);
+        artCtx.globalAlpha = m.baseAlpha * (0.4 + vFade * 0.6);
+        artCtx.fillStyle = factionId === 'brokers' && m.isSilver ? PAL.static4 : theme.primary;
+        artCtx.fillRect(mx, my, m.size, m.size);
+      }
+      artCtx.globalAlpha = 1;
+
+      // 5C. Foreground top-corner rafters (fallback only) & stepped swaying hanging cables
+      if (!hasBackdrop && fgCanvasRef.current) {
+        artCtx.drawImage(fgCanvasRef.current, -LAYER_PAD + offFgX, -LAYER_PAD + offFgY);
+      }
+      const steppedCableTime = reducedMotion ? 0 : Math.floor(elapsed / CABLE_STEP_SEC) * CABLE_STEP_SEC;
+      drawSwayingCables(artCtx, offFgX, offFgY, steppedCableTime);
+
+      // 6. Boot sequence dithered static reveal (once per session; never blocks button clicks!)
+      if (bootActive) {
+        bootElapsed += dt;
+        const progress = Math.min(1, bootElapsed / BOOT_DURATION_SEC);
+        const stepIdx = Math.floor(bootElapsed / 0.12);
+        drawBootReveal(artCtx, artW, artH, progress, stepIdx);
+        if (progress >= 1) {
+          bootActive = false;
+          writeBootSeen();
+        }
+      }
+
+      // Final crisp nearest-neighbor blit onto DPR-sized display canvas
+      displayCtx.imageSmoothingEnabled = false;
+      displayCtx.fillStyle = PAL.void0;
+      displayCtx.fillRect(0, 0, displayW, displayH);
+      displayCtx.drawImage(artCanvas, 0, 0, artW, artH, drawDestX, drawDestY, drawDestW, drawDestH);
     };
 
     const tick = (ts: number) => {
@@ -716,8 +870,13 @@ export function TitleHubScene({ factionId, classId = 'conduit', anchorRef, layou
         return;
       }
       if (!lastTs) lastTs = ts;
-      const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+      if (lastRenderTs && ts - lastRenderTs < MAX_FRAME_MS) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      const dt = Math.min(0.08, Math.max(0, (ts - lastTs) / 1000));
       lastTs = ts;
+      lastRenderTs = ts;
       elapsed += dt;
 
       renderFrame(dt);
@@ -727,6 +886,7 @@ export function TitleHubScene({ factionId, classId = 'conduit', anchorRef, layou
     const startLoop = () => {
       if (reducedMotion || isHidden || rafId) return;
       lastTs = 0;
+      lastRenderTs = 0;
       rafId = window.requestAnimationFrame(tick);
     };
 
@@ -758,16 +918,54 @@ export function TitleHubScene({ factionId, classId = 'conduit', anchorRef, layou
       }
     };
 
-    const img = spriteRef.current;
-    const fwImgs = firewallSpritesRef.current;
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!allowParallax) return;
+      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+      const deadzone = 0.08;
+      targetPx = Math.abs(nx) < deadzone ? 0 : nx;
+      targetPy = Math.abs(ny) < deadzone ? 0 : ny;
+    };
+
+    const handleSkipBoot = (e?: Event) => {
+      if (bootActive) {
+        bootActive = false;
+        writeBootSeen();
+        if (reducedMotion) renderFrame(0);
+      }
+      // Dev-only replay key ('b') to re-trigger the boot sequence
+      if (
+        import.meta.env.DEV &&
+        e instanceof KeyboardEvent &&
+        !e.repeat &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'b'
+      ) {
+        const t = e.target as HTMLElement | null;
+        if (
+          t &&
+          (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+        ) {
+          return;
+        }
+        setBootReplayCount((c) => c + 1);
+      }
+    };
+
     const handleImgLoad = () => {
       if (reducedMotion || isHidden) renderFrame(0);
     };
-    if (img && !img.complete) {
-      img.addEventListener('load', handleImgLoad);
-    }
-    for (const f of fwImgs) {
-      if (!f.complete) f.addEventListener('load', handleImgLoad);
+    const imgs = [
+      backdropImgRef.current,
+      ...Object.values(titleHeroImgsRef.current),
+      conduitImgRef.current,
+      ...firewallImgsRef.current,
+      ...glitchImgsRef.current,
+    ].filter((i): i is HTMLImageElement => Boolean(i));
+    for (const img of imgs) {
+      if (!img.complete) img.addEventListener('load', handleImgLoad);
     }
 
     measureRef.current = handleResize;
@@ -776,28 +974,46 @@ export function TitleHubScene({ factionId, classId = 'conduit', anchorRef, layou
     startLoop();
 
     window.addEventListener('resize', handleResize);
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('keydown', handleSkipBoot);
+    window.addEventListener('pointerdown', handleSkipBoot, { passive: true });
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       measureRef.current = null;
       stopLoop();
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('keydown', handleSkipBoot);
+      window.removeEventListener('pointerdown', handleSkipBoot);
       document.removeEventListener('visibilitychange', handleVisibility);
-      if (img) {
+      for (const img of imgs) {
         img.removeEventListener('load', handleImgLoad);
       }
-      for (const f of fwImgs) {
-        f.removeEventListener('load', handleImgLoad);
-      }
     };
-  }, [factionId, classId, anchorRef]);
+  }, [factionId, classId, anchorRef, bootReplayCount]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 h-full w-full"
-      style={{ imageRendering: 'pixelated' }}
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 h-full w-full"
+        style={{ imageRendering: 'pixelated' }}
+      />
+      {TITLE_HUB_SCENE_CONFIG.transmissionsEnabled && transmissionText && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 bottom-3 z-[2] flex justify-center px-4"
+        >
+          <div className="max-w-[680px] border-2 border-[#0B1020] bg-[#070B16]/85 px-3 py-1 font-mono text-[11px] uppercase tracking-[0.12em] text-[#8E9AA8] shadow-[2px_2px_0_#0B1020]">
+            <span className="mr-2 text-[#48C4C4]">&gt;</span>
+            <span className={transmissionCorrupt ? 'text-[#C8C4B4]' : 'text-[#8E9AA8]'}>
+              {transmissionText}
+            </span>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

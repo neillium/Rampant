@@ -75,7 +75,11 @@ import {
   CompilerFxRenderer,
   type CompilerBeamRender,
 } from './compilerFx';
-import { ArenaRenderer, type ArcAnomalyRenderState } from './arenaRenderer';
+import {
+  ArenaRenderer,
+  getThermalGrateState,
+  type ArcAnomalyRenderState,
+} from './arenaRenderer';
 import {
   isPurgePreviewActive,
   renderPurgeMinimapBorder,
@@ -85,6 +89,7 @@ import {
 import type { HubTargetTab } from './hubObjects';
 import {
   createHubState,
+  interactHubObject,
   renderHubScene,
   resetHubPlayerPosition,
   syncHubArena,
@@ -148,6 +153,7 @@ import {
   getPerkTierRank,
   getPerkTierStacks,
   isAltCatchUpUnlocked,
+  ORPHANED_STABILIZER_DEF,
   PERK_TIER_META,
   PERK_TIER_ORDER,
   PerkTier,
@@ -155,6 +161,8 @@ import {
   PROGRESSION_XP_AWARDS,
   PROGRESSION_XP_CURVE,
   rarityToPerkTier,
+  SEASONAL_CORE_ID,
+  SEASONAL_CORE_XP_AWARDS,
   tierToRarity,
 } from './perkLevels';
 import {
@@ -266,6 +274,10 @@ import {
   renderPixelDataCrate,
   renderSetPieceDebugOverlay,
 } from './setPieceSprites';
+import {
+  consumeTetherAnchorDevNotification,
+  renderPixelTetherAnchor,
+} from './tetherAnchorSprites';
 import {
   consumeDoorDevNotification,
   getDevDoorLairOverride,
@@ -787,6 +799,13 @@ export class GameEngine {
   private startingPerkBaseId: string | null = null;
   private runStartingPerkXp = 0;
   private runWeaponXp = 0;
+  private runSeasonalCoreXp = 0;
+  private stabilizerCharges = 1;
+  private stabilizerCooldownLeft = 0;
+  private stabilizerOvershield = 0;
+  private stabilizerOvershieldTimer = 0;
+  private stabilizerOverclockTimer = 0;
+  private stabilizerCheatDeathUsed = false;
   private activeMidRunPerkIds: string[] = [];
   private sectorLootSource: 'crate' | 'terminal' | 'trap_crate' | null = null;
   private sectorLootCount = 3;
@@ -923,6 +942,10 @@ export class GameEngine {
   private doorAnimRoomId: number | null = null;
   private doorAnimLastLocked: boolean | null = null;
   private doorUnlockAnimTimer = 0;
+  private pendingAnomalyDoorBadges: Array<{
+    dir: Direction;
+    rect: { x: number; y: number; w: number; h: number };
+  }> = [];
   private lastPurgeTierNotified = 0;
   private bossPurgeBannerShown = false;
   private bossPurgeHazard: {
@@ -1070,7 +1093,7 @@ export class GameEngine {
     this.onLootReady = onLootReady;
 
     this.meta = loadMetaProgress();
-    this.controlMode = this.meta.controlMode ?? 'desktop';
+    this.controlMode = 'desktop';
     this.gameMode = this.meta.gameMode ?? 'boss_lair';
     this.ensurePendingWeaponCache();
     this.factionId = this.meta.selectedFactionId;
@@ -1087,13 +1110,12 @@ export class GameEngine {
     this.emitHud();
   }
 
-  public setControlMode(mode: ControlMode): void {
-    this.controlMode = mode;
-    this.meta.controlMode = mode;
+  public setControlMode(_mode: ControlMode): void {
+    this.controlMode = 'desktop';
+    this.meta.controlMode = 'desktop';
     saveMetaProgress(this.meta);
     if (this.canvas) {
-      this.canvas.style.cursor =
-        mode === 'desktop' && this.phase === 'playing' ? 'crosshair' : 'default';
+      this.canvas.style.cursor = this.phase === 'playing' ? 'crosshair' : 'default';
     }
     this.emitHud();
   }
@@ -1606,6 +1628,15 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public selectStartingPerk(classId: ClassId, perkId: string | null): void {
+    if (!this.meta.selectedStartingPerkByClass) {
+      this.meta.selectedStartingPerkByClass = {};
+    }
+    this.meta.selectedStartingPerkByClass[classId] = perkId;
+    saveMetaProgress(this.meta);
+    this.emitHud();
+  }
+
   public openFactions(): void {
     sound.unlock();
     this.activePointerId = null;
@@ -1636,6 +1667,8 @@ export class GameEngine {
     this.weapon = null;
     this.runStartingPerkXp = 0;
     this.runWeaponXp = 0;
+    this.runSeasonalCoreXp = 0;
+    this.resetStabilizerRunState();
     this.overclockBuff = null;
     this.corruptedAnomaly = null;
     this.pendingCorruptedAnomaly = null;
@@ -2047,6 +2080,14 @@ export class GameEngine {
         ? 'compiler'
         : 'conduit';
 
+    if (startingPerk) {
+      if (!this.meta.selectedStartingPerkByClass) {
+        this.meta.selectedStartingPerkByClass = {};
+      }
+      this.meta.selectedStartingPerkByClass[this.classId] = startingPerk.id;
+      saveMetaProgress(this.meta);
+    }
+
     let stats = applyMetaUpgrades(createBaseStats(), this.meta.upgrades);
     let hp = stats.maxHp;
     const initialPerks: AcquiredPerk[] = [];
@@ -2114,6 +2155,8 @@ export class GameEngine {
     this.stats = stats;
     this.runStartingPerkXp = 0;
     this.runWeaponXp = 0;
+    this.runSeasonalCoreXp = 0;
+    this.resetStabilizerRunState();
     this.postExfilProgress = [];
     this.newlyMasteredClassThisRun = null;
     if (weapon) {
@@ -2329,6 +2372,17 @@ export class GameEngine {
     this.perks = Array.isArray(snap.perks) ? snap.perks.map((p) => ({ ...p })) : [];
     this.runStartingPerkXp = Math.max(0, snap.runStartingPerkXp ?? 0);
     this.runWeaponXp = Math.max(0, snap.runWeaponXp ?? 0);
+    this.runSeasonalCoreXp = Math.max(0, snap.runSeasonalCoreXp ?? 0);
+    this.stabilizerCheatDeathUsed = Boolean(snap.stabilizerCheatDeathUsed);
+    this.stabilizerOvershield = 0;
+    this.stabilizerOvershieldTimer = 0;
+    this.stabilizerOverclockTimer = 0;
+    const resumedMaxCharges = this.getStabilizerMaxCharges();
+    this.stabilizerCharges = Math.max(
+      0,
+      Math.min(resumedMaxCharges, snap.stabilizerCharges ?? resumedMaxCharges)
+    );
+    this.stabilizerCooldownLeft = Math.max(0, snap.stabilizerCooldownLeft ?? 0);
     this.postExfilProgress = [];
     this.newlyMasteredClassThisRun = null;
     if (typeof snap.runStartingPerkXp === 'number') {
@@ -2916,6 +2970,8 @@ export class GameEngine {
     this.weapon = null;
     this.runStartingPerkXp = 0;
     this.runWeaponXp = 0;
+    this.runSeasonalCoreXp = 0;
+    this.resetStabilizerRunState();
     this.postExfilProgress = [];
     this.savedLootOffers = [];
     this.beamActive = false;
@@ -3116,6 +3172,7 @@ export class GameEngine {
     this.isBossRoom = isBossRoomNumber(roomNum);
     this.shardCarry = 0;
     this.minHpRatioThisRoom = 1.0;
+    this.resetStabilizerForNewRoom(this.isBossRoom);
     if (this.isBossRoom) {
       this.sectorModifier = 'standard';
     }
@@ -3200,34 +3257,36 @@ export class GameEngine {
     const homeY = Math.round(
       this.arena.y + Math.min(92, Math.max(bossRadius + 24, this.arena.h * 0.28))
     );
+    const spawnX = Math.round(this.arena.x + this.arena.w / 2);
+    const spawnY = Math.round(this.arena.y + this.arena.h / 2);
     const chargeBottomY = this.arena.y + this.arena.h - Math.max(46, bossRadius + 12);
     const boss: Boss = {
       id: BOSS_ID,
       kind,
       name,
-      x: this.arena.x + this.arena.w / 2,
-      y: homeY,
+      x: spawnX,
+      y: spawnY,
       homeY,
       radius: bossRadius,
       hp: maxHp,
       maxHp,
       phase: 1,
       phase2: false,
-      invulnTimer: 0,
+      invulnTimer: 1.1,
       phaseFlash: 0,
       fightTime: 0,
       enraged: false,
       ringOffset: 0,
       action: 'idle',
-      timer: 1.35,
+      timer: 1.65,
       patternIndex: 0,
       angle: 0,
       hitFlash: 0,
       stunTimer: 0,
-      chargeTargetX: this.arena.x + this.arena.w / 2,
+      chargeTargetX: spawnX,
       chargeTargetY: chargeBottomY,
-      chargeStartX: this.arena.x + this.arena.w / 2,
-      chargeStartY: homeY,
+      chargeStartX: spawnX,
+      chargeStartY: spawnY,
       chargeEndY: chargeBottomY,
       driftPhase: 0,
       trail: [],
@@ -3636,6 +3695,182 @@ export class GameEngine {
       });
       sound.playLootPick();
       this.emitHud();
+    }
+  }
+
+  private getActiveSeasonalCoreTier(): PerkTier {
+    const saved = this.meta.seasonalCore;
+    return advanceProgressionXp(saved.tier, saved.xp, this.runSeasonalCoreXp).newTier;
+  }
+
+  private isBossOrPurgeActive(): boolean {
+    if (this.isBossRoom || (this.boss !== null && this.boss.hp > 0)) return true;
+    const map = this.sectorMap;
+    if (!map) return false;
+    if (map.purgeActive) return true;
+    return map.rooms[map.currentRoomId]?.role === 'boss';
+  }
+
+  private getStabilizerMaxCharges(): number {
+    const tier = this.getActiveSeasonalCoreTier();
+    if (getPerkTierRank(tier) >= 3 && this.isBossOrPurgeActive()) {
+      return 2;
+    }
+    return 1;
+  }
+
+  private resetStabilizerRunState(): void {
+    this.stabilizerOvershield = 0;
+    this.stabilizerOvershieldTimer = 0;
+    this.stabilizerOverclockTimer = 0;
+    this.stabilizerCooldownLeft = 0;
+    this.stabilizerCheatDeathUsed = false;
+    this.stabilizerCharges = this.getStabilizerMaxCharges();
+  }
+
+  private resetStabilizerForNewRoom(isBossRoom = false): void {
+    const tier = this.getActiveSeasonalCoreTier();
+    const maxCharges =
+      getPerkTierRank(tier) >= 3 && (isBossRoom || this.isBossOrPurgeActive()) ? 2 : 1;
+    this.stabilizerCharges = maxCharges;
+    this.stabilizerCooldownLeft = 0;
+  }
+
+  private primeStabilizerForMajorEncounter(): void {
+    const tier = this.getActiveSeasonalCoreTier();
+    if (getPerkTierRank(tier) >= 3) {
+      const maxCharges = this.getStabilizerMaxCharges();
+      this.stabilizerCharges = Math.max(this.stabilizerCharges, maxCharges);
+      if (this.stabilizerCharges >= maxCharges) {
+        this.stabilizerCooldownLeft = 0;
+      }
+    }
+  }
+
+  private awardSeasonalCoreXp(amount: number): void {
+    if (amount <= 0) return;
+    const prevTier = this.getActiveSeasonalCoreTier();
+    this.runSeasonalCoreXp = Math.round((this.runSeasonalCoreXp + amount) * 10000) / 10000;
+    const nextTier = this.getActiveSeasonalCoreTier();
+
+    if (getPerkTierRank(nextTier) > getPerkTierRank(prevTier)) {
+      const meta = PERK_TIER_META[nextTier];
+      if (getPerkTierRank(nextTier) >= 3 && this.isBossOrPurgeActive()) {
+        this.stabilizerCharges = Math.max(this.stabilizerCharges, this.getStabilizerMaxCharges());
+        if (this.stabilizerCharges >= this.getStabilizerMaxCharges()) {
+          this.stabilizerCooldownLeft = 0;
+        }
+      }
+      this.floatingTexts.push({
+        x: this.player.x,
+        y: this.player.y - 68,
+        vy: -36,
+        text: `Stabilizer ↑ ${meta.label.toUpperCase()}`,
+        life: 1.25,
+        maxLife: 1.25,
+        color: meta.color,
+        scale: 0.96,
+      });
+      sound.playLootPick();
+      this.emitHud();
+    }
+  }
+
+  private shaveStabilizerCooldown(seconds: number): void {
+    if (seconds <= 0) return;
+    const rank = getPerkTierRank(this.getActiveSeasonalCoreTier());
+    if (rank < 1) return;
+    const maxCharges = this.getStabilizerMaxCharges();
+    if (this.stabilizerCharges >= maxCharges || this.stabilizerCooldownLeft <= 0) return;
+    this.stabilizerCooldownLeft = Math.max(0, this.stabilizerCooldownLeft - seconds);
+    if (this.stabilizerCooldownLeft <= 0) {
+      this.stabilizerCharges = Math.min(maxCharges, this.stabilizerCharges + 1);
+      this.stabilizerCooldownLeft = this.stabilizerCharges < maxCharges ? 20 : 0;
+    }
+  }
+
+  private triggerStasisPulse(isCheatDeath: boolean): void {
+    const rank = getPerkTierRank(this.getActiveSeasonalCoreTier());
+    if (!isCheatDeath) {
+      this.stabilizerCharges = Math.max(0, this.stabilizerCharges - 1);
+      if (rank >= 1 && this.stabilizerCharges < this.getStabilizerMaxCharges() && this.stabilizerCooldownLeft <= 0) {
+        this.stabilizerCooldownLeft = 20;
+      }
+    }
+
+    const pulseRadius = isCheatDeath
+      ? Math.max(this.arena.w, this.arena.h) * 1.1
+      : rank >= 1
+      ? 155 * 1.2
+      : 155;
+    const shieldAmount = rank >= 1 ? 26 : 18;
+    const shieldDuration = rank >= 1 ? 4.5 : 3.0;
+    this.stabilizerOvershield = Math.max(this.stabilizerOvershield, shieldAmount);
+    this.stabilizerOvershieldTimer = Math.max(this.stabilizerOvershieldTimer, shieldDuration);
+
+    if (rank >= 2) {
+      this.stabilizerOverclockTimer = Math.max(this.stabilizerOverclockTimer, 3.5);
+    }
+
+    const primaryColor = isCheatDeath ? '#C4B5FD' : '#3FE0E0';
+    this.shockwaves.push({
+      x: this.player.x,
+      y: this.player.y,
+      radius: this.player.radius + 6,
+      maxRadius: pulseRadius,
+      life: isCheatDeath ? 0.55 : 0.38,
+      maxLife: isCheatDeath ? 0.55 : 0.38,
+      color: primaryColor,
+      lineWidth: isCheatDeath ? 4.5 : 3,
+    });
+    this.spawnBurst(this.player.x, this.player.y, primaryColor, isCheatDeath ? 28 : 18, 210);
+    this.spawnBurst(this.player.x, this.player.y, '#ECE6D4', isCheatDeath ? 14 : 8, 150);
+    sound.playTotemDeploy();
+    this.triggerGamepadVibrate(isCheatDeath ? 220 : 110, 0.65, 0.45);
+
+    this.floatingTexts.push({
+      x: this.player.x,
+      y: this.player.y - 42,
+      vy: -40,
+      text: isCheatDeath ? 'EMERGENCY OVERRIDE' : 'STASIS PULSE',
+      life: 0.95,
+      maxLife: 0.95,
+      color: primaryColor,
+      scale: isCheatDeath ? 1.15 : 0.98,
+    });
+
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const proj = this.projectiles[i];
+      if (!proj.isEnemy) continue;
+      if (isCheatDeath || Math.hypot(proj.x - this.player.x, proj.y - this.player.y) <= pulseRadius) {
+        this.spawnBurst(proj.x, proj.y, primaryColor, 4, 85);
+        this.projectiles.splice(i, 1);
+      }
+    }
+
+    const knockDist = isCheatDeath ? 92 : 58;
+    for (const e of this.enemies) {
+      if (e.hp <= 0) continue;
+      const dx = e.x - this.player.x;
+      const dy = e.y - this.player.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      if (isCheatDeath || dist <= pulseRadius + e.radius) {
+        e.x += (dx / dist) * knockDist;
+        e.y += (dy / dist) * knockDist;
+        const pad = e.radius + 6;
+        e.x = Math.max(this.arena.x + pad, Math.min(this.arena.x + this.arena.w - pad, e.x));
+        e.y = Math.max(this.arena.y + pad, Math.min(this.arena.y + this.arena.h - pad, e.y));
+        if (rank >= 3) {
+          e.fracturedTimer = Math.max(e.fracturedTimer ?? 0, 4.0);
+        }
+      }
+    }
+
+    if (rank >= 3 && this.boss && this.boss.hp > 0) {
+      const bDist = Math.hypot(this.boss.x - this.player.x, this.boss.y - this.player.y);
+      if (isCheatDeath || bDist <= pulseRadius + this.boss.radius) {
+        this.boss.fracturedTimer = Math.max(this.boss.fracturedTimer ?? 0, 4.0);
+      }
     }
   }
 
@@ -4062,7 +4297,7 @@ export class GameEngine {
             ? 'MAX (Exotic)'
             : `${committed.remainingXpToNext} XP to ${PROGRESSION_XP_CURVE[committed.nextTier!]?.label ?? 'Next'}`;
         console.log(
-          `[Exfil XP] Perk "${perk.name}" (${perk.baseId}) | Prev: ${prevMeta.label} (${committed.prevXp}/${prevMeta.xpToNext ?? 'MAX'} XP, total ${committed.prevCumulativeXp}) | Awarded: +${committed.xpAwarded} XP (combat ${combatXp} + exfil ${exfilBonusXp}) | New: ${nextMeta.label} (${committed.newXp}/${committed.nextTierXpRequired ?? 'MAX'} XP, total ${committed.newCumulativeXp}) | Remaining: ${remainingLabel}`
+          `[Exfil XP] Perk "${perk.name}" | baseXp=${baseTotalXp} (combat=${combatXp}, exfil=${exfilBonusXp}) | multipliers: catchUp=${perkCatchUpMult}x (+${perkCatchUpPct}%), seasonal=1x (none), other=${isEmergencyBailout ? `emergencyBailout=${PROGRESSION_XP_AWARDS.emergencyBailoutMultiplier}x(exfilOnly)` : '1x (none)'} | finalXp=${committed.xpAwarded} | ${prevMeta.label} (${committed.prevXp}/${prevMeta.xpToNext ?? 'MAX'}) -> ${nextMeta.label} (${committed.newXp}/${committed.nextTierXpRequired ?? 'MAX'}, ${remainingLabel})`
         );
 
         exfilSummary.push({
@@ -4135,7 +4370,7 @@ export class GameEngine {
           ? 'MAX (Exotic)'
           : `${committed.remainingXpToNext} XP to ${PROGRESSION_XP_CURVE[committed.nextTier!]?.label ?? 'Next'}`;
       console.log(
-        `[Exfil XP] Weapon "${this.weapon.name}" (${this.weapon.id}${this.weapon.factionId ? `, faction:${this.weapon.factionId}` : ''}) | Prev: ${prevMeta.label} (${committed.prevXp}/${prevMeta.xpToNext ?? 'MAX'} XP, total ${committed.prevCumulativeXp}) | Awarded: +${committed.xpAwarded} XP (combat ${combatXp} + exfil ${exfilBonusXp}${weaponCatchUpPct > 0 ? ` +${weaponCatchUpPct}% catch-up` : ''}) | New: ${nextMeta.label} (${committed.newXp}/${committed.nextTierXpRequired ?? 'MAX'} XP, total ${committed.newCumulativeXp}) | Remaining: ${remainingLabel}`
+        `[Exfil XP] Weapon "${this.weapon.name}" | baseXp=${baseTotalXp} (combat=${combatXp}, exfil=${exfilBonusXp}) | multipliers: catchUp=${weaponCatchUpMult}x (+${weaponCatchUpPct}%), seasonal=1x (none), other=${isEmergencyBailout ? `emergencyBailout=${PROGRESSION_XP_AWARDS.emergencyBailoutMultiplier}x(exfilOnly)` : '1x (none)'} | finalXp=${committed.xpAwarded} | ${prevMeta.label} (${committed.prevXp}/${prevMeta.xpToNext ?? 'MAX'}) -> ${nextMeta.label} (${committed.newXp}/${committed.nextTierXpRequired ?? 'MAX'}, ${remainingLabel})`
       );
 
       exfilSummary.push({
@@ -4159,9 +4394,60 @@ export class GameEngine {
       });
     }
 
+    {
+      const prevCore = this.meta.seasonalCore;
+      const baseTier: PerkTier = prevCore.tier;
+      const baseXp = prevCore.xp;
+      const combatXp = this.runSeasonalCoreXp;
+      const baseTotalXp = combatXp + exfilBonusXp;
+      const { multiplier: coreCatchUpMult, bonusPct: coreCatchUpPct } = getAltCatchUpXpMultiplier({
+        itemTier: baseTier,
+        catchUpUnlocked,
+      });
+      const totalAwarded = Math.round(baseTotalXp * coreCatchUpMult * 10000) / 10000;
+      const committed = advanceProgressionXp(baseTier, baseXp, totalAwarded);
+
+      this.meta.seasonalCore = {
+        id: prevCore.id || SEASONAL_CORE_ID,
+        tier: committed.newTier,
+        xp: committed.newXp,
+      };
+
+      const prevMeta = PROGRESSION_XP_CURVE[committed.prevTier];
+      const nextMeta = PROGRESSION_XP_CURVE[committed.newTier];
+      const remainingLabel =
+        committed.remainingXpToNext === null
+          ? 'MAX (Exotic)'
+          : `${committed.remainingXpToNext} XP to ${PROGRESSION_XP_CURVE[committed.nextTier!]?.label ?? 'Next'}`;
+      console.log(
+        `[Exfil XP] Core "${ORPHANED_STABILIZER_DEF.name}" | baseXp=${baseTotalXp} (combat=${combatXp}, exfil=${exfilBonusXp}) | multipliers: catchUp=${coreCatchUpMult}x (+${coreCatchUpPct}%), seasonal=1x (none), other=${isEmergencyBailout ? `emergencyBailout=${PROGRESSION_XP_AWARDS.emergencyBailoutMultiplier}x(exfilOnly)` : '1x (none)'} | finalXp=${committed.xpAwarded} | ${prevMeta.label} (${committed.prevXp}/${prevMeta.xpToNext ?? 'MAX'}) -> ${nextMeta.label} (${committed.newXp}/${committed.nextTierXpRequired ?? 'MAX'}, ${remainingLabel})`
+      );
+
+      exfilSummary.push({
+        kind: 'core',
+        id: this.meta.seasonalCore.id,
+        name: ORPHANED_STABILIZER_DEF.name,
+        prevTier: committed.prevTier,
+        prevXp: committed.prevXp,
+        prevCumulativeXp: committed.prevCumulativeXp,
+        xpAwarded: committed.xpAwarded,
+        combatXp,
+        exfilBonusXp,
+        catchUpBonusPct: coreCatchUpPct,
+        newTier: committed.newTier,
+        newXp: committed.newXp,
+        newCumulativeXp: committed.newCumulativeXp,
+        xpRequiredForNext: committed.nextTierXpRequired,
+        remainingXpToNext: committed.remainingXpToNext,
+        leveledUp: committed.leveledUp,
+      });
+    }
+
     this.postExfilProgress = exfilSummary;
     this.runStartingPerkXp = 0;
     this.runWeaponXp = 0;
+    this.runSeasonalCoreXp = 0;
+    this.resetStabilizerRunState();
     this.awardRunRep(true, effectiveRepMult, contractRepBonus);
     this.meta.pendingWeaponCache = null;
 
@@ -5286,39 +5572,21 @@ export class GameEngine {
     this.mouseInCanvas = true;
     this.lastInputDevice = 'keyboard_mouse';
 
-    if (this.controlMode === 'desktop') {
-      if (e.button === 2) {
-        // Right click: Dash / Ram / Blink towards mouse cursor
-        e.preventDefault();
-        const dashDx = this.mouseWorldX - this.player.x;
-        const dashDy = this.mouseWorldY - this.player.y;
-        this.triggerDash(dashDx, dashDy);
-        return;
-      }
-      if (e.button === 0) {
-        // Left click: Fire weapon toward cursor
-        this.isMouseDown = true;
-        this.player.angle = Math.atan2(this.mouseWorldY - this.player.y, this.mouseWorldX - this.player.x);
-        if (Math.abs(Math.cos(this.player.angle)) > 0.15) {
-          this.heroFacingDir = Math.cos(this.player.angle) >= 0 ? 1 : -1;
-        }
-      }
+    if (e.button === 2) {
+      // Right click: Dash / Ram / Blink towards mouse cursor
+      e.preventDefault();
+      const dashDx = this.mouseWorldX - this.player.x;
+      const dashDy = this.mouseWorldY - this.player.y;
+      this.triggerDash(dashDx, dashDy);
       return;
     }
-
-    // Mobile control mode:
-    if (this.activePointerId !== null) return;
-    this.activePointerId = e.pointerId;
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
-    this.dragOrigin = { x: e.clientX, y: e.clientY };
-    this.dragCueAlpha = 0.55;
-    this.tapStartTime = performance.now();
-    this.tapMoved = 0;
-    try {
-      this.canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore capture errors on synthetic events
+    if (e.button === 0) {
+      // Left click: Fire weapon toward cursor
+      this.isMouseDown = true;
+      this.player.angle = Math.atan2(this.mouseWorldY - this.player.y, this.mouseWorldX - this.player.x);
+      if (Math.abs(Math.cos(this.player.angle)) > 0.15) {
+        this.heroFacingDir = Math.cos(this.player.angle) >= 0 ? 1 : -1;
+      }
     }
   }
 
@@ -5438,7 +5706,7 @@ export class GameEngine {
       }
       if (!this.gamepadMenuWaitRelease && justPressed(0) && this.hubState.activeInteractable) {
         this.lastInputDevice = 'gamepad';
-        this.onHubInteract?.(this.hubState.activeInteractable.targetTab);
+        interactHubObject(this.hubState, (tab) => this.onHubInteract?.(tab));
       }
       this.gamepadAiming = false;
       this.isGamepadFiring = false;
@@ -5552,111 +5820,51 @@ export class GameEngine {
     this.mouseInCanvas = true;
     this.lastInputDevice = 'keyboard_mouse';
 
-    if (this.controlMode === 'desktop') {
-      this.player.angle = Math.atan2(this.mouseWorldY - this.player.y, this.mouseWorldX - this.player.x);
-      if (Math.abs(Math.cos(this.player.angle)) > 0.15) {
-        this.heroFacingDir = Math.cos(this.player.angle) >= 0 ? 1 : -1;
-      }
-      return;
-    }
-
-    // Mobile control mode: movement is driven by the floating left-thumb VirtualJoystick.
-    // Right-half canvas pointer tracking only records tap/flick distance for Super/Dash gestures.
-    if (e.pointerId !== this.activePointerId) return;
-
-    const dx = e.clientX - this.lastPointerX;
-    const dy = e.clientY - this.lastPointerY;
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
-
-    const stepDist = Math.hypot(dx, dy);
-    this.tapMoved += stepDist;
-    if (stepDist > 0.75) {
-      this.lastDragDirX = dx / stepDist;
-      this.lastDragDirY = dy / stepDist;
-      this.lastDragAt = performance.now();
+    this.player.angle = Math.atan2(this.mouseWorldY - this.player.y, this.mouseWorldX - this.player.x);
+    if (Math.abs(Math.cos(this.player.angle)) > 0.15) {
+      this.heroFacingDir = Math.cos(this.player.angle) >= 0 ? 1 : -1;
     }
   }
 
   public onPointerUp(e: PointerEvent): void {
-    if (this.controlMode === 'desktop') {
-      if (e.button === 0) {
-        this.isMouseDown = false;
-      }
-      return;
-    }
-
-    // Mobile control mode:
-    if (e.pointerId === this.activePointerId) {
-      this.activePointerId = null;
-      const now = performance.now();
-      const elapsed = now - this.tapStartTime;
-      const netDx = e.clientX - this.dragOrigin.x;
-      const netDy = e.clientY - this.dragOrigin.y;
-      const netDist = Math.hypot(netDx, netDy);
-      const isQuickTap = elapsed < 230 && this.tapMoved < 18;
-      const isQuickFlick =
-        !isQuickTap && elapsed < 185 && netDist >= 42 && this.tapMoved <= netDist * 1.45;
-
-      if (isQuickTap && this.phase === 'playing' && !this.bossPromptActive && !this.pendingCorruptedAnomaly) {
-        if (now - this.lastTapAt < 340) {
-          this.lastTapAt = 0;
-          if (this.superCharge >= SUPER_CHARGE_NEEDED) {
-            this.triggerSuper();
-          }
-        } else {
-          this.lastTapAt = now;
-        }
-      } else if (isQuickFlick && this.phase === 'playing' && !this.bossPromptActive && !this.pendingCorruptedAnomaly) {
-        this.lastTapAt = 0;
-        this.triggerDash(netDx, netDy);
-      } else {
-        this.lastTapAt = 0;
-      }
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore release errors
-      }
+    if (e.button === 0) {
+      this.isMouseDown = false;
     }
   }
 
   public onKeyDown(e: KeyboardEvent): void {
+    if (e.defaultPrevented) {
+      return;
+    }
     const key = e.key.toLowerCase();
     if (this.phase === 'playing' && this.pendingCorruptedAnomaly) {
       return;
     }
-    this.keys.add(key);
+    const canTrackKeys =
+      (this.phase === 'playing' && !this.bossPromptActive) ||
+      (this.phase === 'hub' && !this.hubMenuOpen);
+    if (canTrackKeys) {
+      this.keys.add(key);
+    }
     this.lastInputDevice = 'keyboard_mouse';
 
     if (this.phase === 'playing') {
       if (this.bossPromptActive) {
-        if (!e.repeat && key === 'enter') {
-          e.preventDefault();
-          this.engageSectorBoss();
-        } else if (!e.repeat && key === 'escape') {
-          e.preventDefault();
-          this.declineSectorBoss();
-        }
         return;
       }
       if (key === ' ' || key === 'shift') {
         e.preventDefault();
         if (!e.repeat) {
-          if (this.controlMode === 'desktop') {
-            let kx = 0;
-            let ky = 0;
-            if (this.keys.has('arrowleft') || this.keys.has('a')) kx -= 1;
-            if (this.keys.has('arrowright') || this.keys.has('d')) kx += 1;
-            if (this.keys.has('arrowup') || this.keys.has('w')) ky -= 1;
-            if (this.keys.has('arrowdown') || this.keys.has('s')) ky += 1;
-            if (kx !== 0 || ky !== 0) {
-              this.triggerDash(kx, ky);
-            } else {
-              this.triggerDash(this.mouseWorldX - this.player.x, this.mouseWorldY - this.player.y);
-            }
+          let kx = 0;
+          let ky = 0;
+          if (this.keys.has('arrowleft') || this.keys.has('a')) kx -= 1;
+          if (this.keys.has('arrowright') || this.keys.has('d')) kx += 1;
+          if (this.keys.has('arrowup') || this.keys.has('w')) ky -= 1;
+          if (this.keys.has('arrowdown') || this.keys.has('s')) ky += 1;
+          if (kx !== 0 || ky !== 0) {
+            this.triggerDash(kx, ky);
           } else {
-            this.triggerDash();
+            this.triggerDash(this.mouseWorldX - this.player.x, this.mouseWorldY - this.player.y);
           }
         }
       } else if (key === 'e' || key === '1') {
@@ -5674,13 +5882,12 @@ export class GameEngine {
         this.devLegSeamDebug = !this.devLegSeamDebug;
       }
     } else if (this.phase === 'hub' && !this.hubMenuOpen && !e.repeat && key === 'e') {
-      if (this.hubState.activeInteractable) {
+      if (interactHubObject(this.hubState, (tab) => this.onHubInteract?.(tab))) {
         e.preventDefault();
-        this.onHubInteract?.(this.hubState.activeInteractable.targetTab);
       }
     } else if (this.phase === 'hub' && !this.hubMenuOpen && import.meta.env.DEV && !e.repeat && key === 'l') {
       this.devLegSeamDebug = !this.devLegSeamDebug;
-    } else if (this.phase === 'paused' && (key === 'escape' || key === 'p')) {
+    } else if (this.phase === 'paused' && key === 'p') {
       e.preventDefault();
       this.togglePause();
     }
@@ -6019,6 +6226,10 @@ export class GameEngine {
         startingPerkBaseId: this.startingPerkBaseId,
         runStartingPerkXp: this.runStartingPerkXp,
         runWeaponXp: this.runWeaponXp,
+        runSeasonalCoreXp: this.runSeasonalCoreXp,
+        stabilizerCharges: this.stabilizerCharges,
+        stabilizerCooldownLeft: this.stabilizerCooldownLeft,
+        stabilizerCheatDeathUsed: this.stabilizerCheatDeathUsed,
         activeMidRunPerkIds: [...this.activeMidRunPerkIds],
         sectorLootSource: resumeTarget === 'loot' ? this.sectorLootSource : null,
         sectorLootCount: this.sectorLootCount,
@@ -6309,21 +6520,6 @@ export class GameEngine {
       this.earthShieldRegenLeft = 0;
     }
 
-    // Twin Threshold (Firewall) auto-deploy whenever ready.
-    // Note: Conduit's Seeking Totem keeps the totem at the player's feet and fires an arc bolt on landing.
-    // Glitch's Swap Protocol decoys are always 100% manual / player-controlled.
-    const hasTargets = this.enemies.length > 0 || (this.boss !== null && this.boss.hp > 0);
-    if (
-      this.classId === 'firewall' &&
-      this.stats.autoBarricade &&
-      this.totemAvailableCharges > 0 &&
-      this.seekingTotemDelay <= 0 &&
-      hasTargets
-    ) {
-      const nearest = this.findNearestTarget(this.player.x, this.player.y);
-      this.deployAegisBarricade(nearest?.x, nearest?.y);
-    }
-
     if (this.dashTimer > 0) {
       const stepDt = Math.min(dt, this.dashTimer);
       const dashStartX = this.player.x;
@@ -6442,22 +6638,35 @@ export class GameEngine {
           this.lowGravDriftVy = 0;
         }
         this.idleTime += dt;
-        if (
-          this.controlMode === 'mobile' &&
-          this.classId !== 'compiler' &&
-          this.classId !== 'glitch' &&
-          !(this.classId === 'firewall' && this.stats.autoBarricade) &&
-          this.idleTime >= 0.5 &&
-          this.totemAvailableCharges > 0 &&
-          hasTargets
-        ) {
-          this.deployTotem();
-        }
       }
     }
 
     if (this.player.invulnTimer > 0) this.player.invulnTimer -= dt;
     if (this.player.flash > 0) this.player.flash -= dt;
+    if (this.stabilizerOvershieldTimer > 0) {
+      this.stabilizerOvershieldTimer = Math.max(0, this.stabilizerOvershieldTimer - dt);
+      if (this.stabilizerOvershieldTimer <= 0) {
+        this.stabilizerOvershield = 0;
+      }
+    }
+    if (this.stabilizerOverclockTimer > 0) {
+      this.stabilizerOverclockTimer = Math.max(0, this.stabilizerOverclockTimer - dt);
+    }
+    if (getPerkTierRank(this.getActiveSeasonalCoreTier()) >= 1) {
+      const maxStabCharges = this.getStabilizerMaxCharges();
+      if (this.stabilizerCharges < maxStabCharges) {
+        if (this.stabilizerCooldownLeft <= 0) {
+          this.stabilizerCooldownLeft = 20;
+        }
+        this.stabilizerCooldownLeft = Math.max(0, this.stabilizerCooldownLeft - dt);
+        if (this.stabilizerCooldownLeft <= 0) {
+          this.stabilizerCharges = Math.min(maxStabCharges, this.stabilizerCharges + 1);
+          this.stabilizerCooldownLeft = this.stabilizerCharges < maxStabCharges ? 20 : 0;
+        }
+      } else {
+        this.stabilizerCooldownLeft = 0;
+      }
+    }
     if (this.superReadyFlash > 0) {
       this.superReadyFlash = Math.max(0, this.superReadyFlash - dt * 2.2);
     }
@@ -6556,7 +6765,8 @@ export class GameEngine {
         consumeSetPieceDevNotification() ??
         consumeDoorDevNotification() ??
         consumeLowGravDevNotification() ??
-        consumeHazardDevNotification();
+        consumeHazardDevNotification() ??
+        consumeTetherAnchorDevNotification();
       if (devMsg) {
         this.floatingTexts.push({
           x: this.player.x,
@@ -6657,7 +6867,7 @@ export class GameEngine {
       return;
     }
 
-    const isDesktop = this.controlMode === 'desktop';
+    const isDesktop = true;
     const weaponId = this.weapon?.id ?? null;
     const powerMult = this.weapon?.powerMult ?? 1.0;
     const weaponMaxRange = getWeaponMaxRange(this.weapon);
@@ -6774,7 +6984,9 @@ export class GameEngine {
           const rampMult = 0.45 + this.beamHeat * 0.8;
           const ocCrit = 0;
           const ocDmg = (this.overclockBuff?.kind === 'glass_override' ? 1.4 : 1) * (this.corruptedAnomaly?.id === 'glass-override' ? 1.35 : 1);
-          const ocFire = this.overclockBuff?.kind === 'hot_barrel' ? 1.3 : 1;
+          const ocFire =
+            (this.overclockBuff?.kind === 'hot_barrel' ? 1.3 : 1) *
+            (this.stabilizerOverclockTimer > 0 ? 1.3 : 1);
           const isCrit =
             isAmbushTick || this.rng.next() < Math.min(0.92, this.stats.critChance + ocCrit);
           const ambushBonus = isAmbushTick ? 1.5 : 1;
@@ -6911,6 +7123,9 @@ export class GameEngine {
     }
     if (this.corruptedAnomaly?.id === 'unstable-capacitor') {
       fireRateMult *= 1.4;
+    }
+    if (this.stabilizerOverclockTimer > 0) {
+      fireRateMult *= 1.3;
     }
 
     const shouldFire = isGlitchStealth
@@ -7092,7 +7307,8 @@ export class GameEngine {
         const basePierce =
           this.stats.pierce +
           (weaponId === 'wardens_carbine' ? 2 : 0) +
-          (isArcRailShot ? 2 : 0);
+          (isArcRailShot ? 2 : 0) +
+          (this.stabilizerOverclockTimer > 0 ? 1 : 0);
 
         this.projectiles.push({
           x: mx,
@@ -7420,8 +7636,10 @@ export class GameEngine {
       boss.trail.pop();
     }
 
-    // Smooth entry slide from top
-    if (boss.y < boss.homeY && boss.action === 'idle') {
+    const isSpawningWake = boss.action === 'idle' && boss.invulnTimer > 0 && boss.fightTime < 1.2;
+
+    // Smoothly glide toward homeY patrol line once awake (hold center during spawn wake-up)
+    if (!isSpawningWake && boss.action === 'idle' && Math.abs(boss.homeY - boss.y) > 0.5) {
       boss.y += (boss.homeY - boss.y) * Math.min(1, dt * 4.5);
     }
 
@@ -7434,10 +7652,12 @@ export class GameEngine {
 
     switch (boss.action) {
       case 'idle': {
-        // Gentle lateral patrol along the top of the screen
-        const targetX = centerX + Math.sin(boss.driftPhase) * driftRange * 0.72;
-        boss.x += (targetX - boss.x) * Math.min(1, dt * 2.6 * speedMult);
-        boss.x = Math.max(minX, Math.min(maxX, boss.x));
+        if (!isSpawningWake) {
+          // Gentle lateral patrol along the top of the screen
+          const targetX = centerX + Math.sin(boss.driftPhase) * driftRange * 0.72;
+          boss.x += (targetX - boss.x) * Math.min(1, dt * 2.6 * speedMult);
+          boss.x = Math.max(minX, Math.min(maxX, boss.x));
+        }
 
         if (boss.timer <= 0) {
           this.startNextBossPattern(boss);
@@ -7742,9 +7962,9 @@ export class GameEngine {
       }
     }
 
-    // Contact collision with player
+    // Contact collision with player (disabled while boss is invulnerable / waking up)
     const dist = Math.hypot(boss.x - this.player.x, boss.y - this.player.y);
-    if (dist < boss.radius + this.player.radius - 6) {
+    if (boss.invulnTimer <= 0 && dist < boss.radius + this.player.radius - 6) {
       const dashing = boss.action === 'charge_dash' || boss.action === 'arc_charge_dash';
       this.damagePlayer(dashing ? Math.round(boss.damage * 1.2) : boss.damage);
     }
@@ -8385,6 +8605,7 @@ export class GameEngine {
       this.score += 1000;
       this.awardPerkXp(PROGRESSION_XP_AWARDS.perBossKill);
       this.awardWeaponXp(PROGRESSION_XP_AWARDS.perBossKill);
+      this.awardSeasonalCoreXp(PROGRESSION_XP_AWARDS.perBossKill);
       this.awardShards(24);
       this.bossDefeatedThisRun = true;
       this.roomsClearedThisRun += 1;
@@ -9849,13 +10070,19 @@ export class GameEngine {
     }
     if (this.sectorMap) {
       const room = this.sectorMap.rooms[this.sectorMap.currentRoomId];
+      let ventIndex = 0;
       for (const prop of room.props) {
         if (prop.kind !== 'hazard_vent') continue;
+        const idx = ventIndex++;
+        const state = getThermalGrateState(this.worldTime, idx);
+        if (state.phase !== 'burst') continue;
         const pos = getPropWorldPos(this.arena, prop);
-        const halfExtent = prop.radius + this.player.radius * 0.35;
+        const cx = Math.round(pos.x / 2) * 2;
+        const cy = Math.round(pos.y / 2) * 2;
+        const half = Math.max(20, Math.round(prop.radius / 2) * 2);
         if (
-          Math.abs(this.player.x - pos.x) <= halfExtent &&
-          Math.abs(this.player.y - pos.y) <= halfExtent
+          Math.abs(this.player.x - cx) <= half &&
+          Math.abs(this.player.y - cy) <= half
         ) {
           return true;
         }
@@ -10120,6 +10347,7 @@ export class GameEngine {
       this.score += enemy.scoreValue;
       this.awardPerkXp(PROGRESSION_XP_AWARDS.perKill);
       this.awardWeaponXp(PROGRESSION_XP_AWARDS.perKill);
+      this.awardSeasonalCoreXp(PROGRESSION_XP_AWARDS.perKill);
       sound.playKill();
       if (this.stats.killSuperRefund > 0) {
         this.addSuperCharge(this.stats.killSuperRefund);
@@ -10434,6 +10662,33 @@ export class GameEngine {
       dmgTaken *= 1.2;
     }
 
+    if (this.stabilizerOvershield > 0) {
+      const absorbed = Math.min(this.stabilizerOvershield, dmgTaken);
+      this.stabilizerOvershield = Math.max(0, this.stabilizerOvershield - absorbed);
+      if (this.stabilizerOvershield <= 0) {
+        this.stabilizerOvershieldTimer = 0;
+      }
+      dmgTaken -= absorbed;
+      this.spawnBurst(this.player.x, this.player.y, '#3FE0E0', 6, 130);
+      if (dmgTaken <= 0) {
+        this.player.invulnTimer = 0.45;
+        this.shakeIntensity = Math.max(this.shakeIntensity, 3);
+        sound.playTotemDeploy();
+        this.floatingTexts.push({
+          x: this.player.x,
+          y: this.player.y - 24,
+          vy: -36,
+          text: `ABSORBED (${Math.round(absorbed)})`,
+          life: 0.45,
+          maxLife: 0.45,
+          color: '#3FE0E0',
+          scale: 0.88,
+        });
+        this.emitHud();
+        return;
+      }
+    }
+
     this.player.hp = Math.max(0, this.player.hp - dmgTaken);
     this.player.invulnTimer = 0.72;
     this.player.flash = isFirewallBraceActive ? 0 : 0.25;
@@ -10454,6 +10709,15 @@ export class GameEngine {
       color: isFirewallBraceActive ? '#fde68a' : '#fb7185',
       scale: isFirewallBraceActive ? 0.95 : 1.15,
     });
+
+    // Orphaned Stabilizer: taking damage below 25% HP unleashes a Stasis Pulse
+    if (
+      this.player.hp > 0 &&
+      this.player.hp / Math.max(1, this.stats.maxHp) < 0.25 &&
+      this.stabilizerCharges > 0
+    ) {
+      this.triggerStasisPulse(false);
+    }
 
     // Water Shield triggers on taking a hit: restores health & adds super energy
     if (this.player.hp > 0 && (this.stats.waterShieldHeal > 0 || this.stats.waterShieldSuper > 0)) {
@@ -10561,6 +10825,21 @@ export class GameEngine {
     }
 
     if (this.player.hp <= 0) {
+      // Exotic Seasonal Core (Emergency Override): once per run, cheat lethal damage at 35% Max HP
+      if (!this.stabilizerCheatDeathUsed && this.getActiveSeasonalCoreTier() === 'exotic') {
+        this.stabilizerCheatDeathUsed = true;
+        this.player.hp = Math.max(1, Math.round(this.stats.maxHp * 0.35));
+        this.player.invulnTimer = 2.0;
+        this.triggerStasisPulse(true);
+        this.screenFlash = 0.45;
+        this.screenFlashColor = 'rgba(63, 224, 224, 0.9)';
+        this.shakeIntensity = Math.max(this.shakeIntensity, 11);
+        sound.playLootPick();
+        this.persistCurrentRunState();
+        this.emitHud();
+        return;
+      }
+
       // Revive Token consumable: once per run, revive at 50% max HP with shockwave & invuln
       if (this.reviveAvailable) {
         this.reviveAvailable = false;
@@ -10635,6 +10914,8 @@ export class GameEngine {
       this.pendingCorruptedAnomaly = null;
       this.runStartingPerkXp = 0;
       this.runWeaponXp = 0;
+      this.runSeasonalCoreXp = 0;
+      this.resetStabilizerRunState();
       this.postExfilProgress = [];
       this.beamActive = false;
       this.beamTarget = null;
@@ -10695,6 +10976,7 @@ export class GameEngine {
           });
         } else {
           this.awardShards(s.value);
+          this.shaveStabilizerCooldown(1.5);
         }
         this.shardDrops.splice(i, 1);
       } else if (s.life <= 0) {
@@ -11020,9 +11302,19 @@ export class GameEngine {
       overclockColor: this.overclockBuff ? this.overclockBuff.color : null,
       corruptedAnomaly: this.corruptedAnomaly ? { ...this.corruptedAnomaly } : null,
       pendingCorruptedAnomaly: this.pendingCorruptedAnomaly ? { ...this.pendingCorruptedAnomaly } : null,
-      overshieldHp: 0,
+      overshieldHp: Math.ceil(this.stabilizerOvershield),
+      seasonalCore: { ...this.meta.seasonalCore },
+      runSeasonalCoreXp: this.runSeasonalCoreXp,
+      stabilizerCharges: this.stabilizerCharges,
+      stabilizerMaxCharges: this.getStabilizerMaxCharges(),
+      stabilizerCooldownLeft: this.stabilizerCooldownLeft,
+      stabilizerOverclockLeft: this.stabilizerOverclockTimer,
+      stabilizerCheatDeathUsed: this.stabilizerCheatDeathUsed,
       masteredClasses: [...this.meta.masteredClasses],
       newlyMasteredClass: this.newlyMasteredClassThisRun,
+      selectedStartingPerkByClass: this.meta.selectedStartingPerkByClass
+        ? { ...this.meta.selectedStartingPerkByClass }
+        : {},
       lowGravityVisualActive: this.isLowGravityVisualActive(),
       lowGravityRoomKey: this.sectorMap
         ? `L${this.sectorMap.lairIndex}:R${this.sectorMap.currentRoomId}:${this.activeAnomaly === 'low_gravity' ? 'real' : 'dev'}`
@@ -11065,7 +11357,8 @@ export class GameEngine {
         this.meta.selectedClassId,
         this.gamepadConnected,
         this.viewArena.y,
-        Boolean(import.meta.env.DEV && this.devLegSeamDebug)
+        Boolean(import.meta.env.DEV && this.devLegSeamDebug),
+        this.arenaRenderer.getReducedMotion()
       );
       ctx.restore();
       ctx.restore();
@@ -11121,6 +11414,12 @@ export class GameEngine {
         this.arenaRenderer.getActiveDressingPalette(),
         this.arenaRenderer.getReducedMotion()
       );
+      // Ground-level hazards & floor decals strictly BEFORE doors, props, and obstacles
+      // so interactables (crates, terminals, beacons) and cover are never obscured.
+      this.renderBossGroundHazards(ctx);
+      this.arenaRenderer.renderStormSpikePatches(ctx, this.stormSpikePatches, this.worldTime);
+      this.arenaRenderer.renderCoolantLeakPuddles(ctx, this.coolantPuddles, this.worldTime);
+      this.arenaRenderer.renderPowerSurgeZones(ctx, this.powerSurgeZones, this.worldTime, 'ground');
       this.renderSectorDoors(ctx);
       this.renderSectorProps(ctx);
       this.arenaRenderer.renderObstacles(ctx, this.arena, curRoom.obstacles);
@@ -11171,6 +11470,23 @@ export class GameEngine {
     ctx.rect(this.arena.x - 10, this.arena.y - 36, this.arena.w + 20, this.arena.h + 56);
     ctx.clip();
 
+    // Non-sector fallback keeps ground hazards drawn before entities
+    if (!this.sectorMap) {
+      this.renderBossGroundHazards(ctx);
+      this.arenaRenderer.renderStormSpikePatches(ctx, this.stormSpikePatches, this.worldTime);
+    }
+
+    // Crisp 1px bright rim for ground hazards above Purge static vignette & obstacles,
+    // strictly skipping any pixel overlapping a prop or obstacle.
+    if (this.sectorMap && (this.sectorMap.purgeActive || this.sectorMap.purgeTimeLeft <= 30)) {
+      this.renderGroundHazardClearRims(ctx);
+    }
+
+    // Hidden-anomaly door plates drawn strictly above obstacles and below player/enemies/HUD
+    if (this.sectorMap) {
+      this.renderPendingAnomalyDoorBadges(ctx);
+    }
+
     // Shockwaves (crisp pixel-stepped expanding rings under entities)
     for (const sw of this.shockwaves) {
       const alpha = Math.max(0, sw.life / sw.maxLife);
@@ -11182,7 +11498,7 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Floor hazards (ice patches, lightning strike reticles, electric trail & arc nodes)
+    // Tall / airborne boss hazards (purge perimeter ring, arc strikes, orbiting arc nodes)
     this.renderBossHazards(ctx);
 
     // Boss floor warning lane (drawn underneath entities)
@@ -11190,9 +11506,6 @@ export class GameEngine {
 
     // Tether Surge extraction ring (drawn underneath actors)
     this.renderTetherRing(ctx);
-
-    // Seeking Totem static fields (Storm Spike AOE slow + tick damage)
-    this.arenaRenderer.renderStormSpikePatches(ctx, this.stormSpikePatches, this.worldTime);
 
     // Totem sanctuary rings & obelisks / Firewall barricades & lockdown dome
     this.renderTotems(ctx);
@@ -11203,10 +11516,9 @@ export class GameEngine {
     // Salvage Beacon node
     this.renderSalvageBeacon(ctx);
 
-    // Active sector anomaly FX (drawn over static vignette so gameplay hazards stay crisp)
+    // Tall / airborne sector anomaly FX (discharge flashes/bolts & arc whirl stay above props)
     if (this.sectorMap) {
-      this.arenaRenderer.renderCoolantLeakPuddles(ctx, this.coolantPuddles, this.worldTime);
-      this.arenaRenderer.renderPowerSurgeZones(ctx, this.powerSurgeZones, this.worldTime);
+      this.arenaRenderer.renderPowerSurgeZones(ctx, this.powerSurgeZones, this.worldTime, 'flash');
       this.arenaRenderer.renderArcAnomaly(
         ctx,
         this.arcAnomaly ? { ...this.arcAnomaly, hitFlash: this.arcAnomalyHitFlash } : null,
@@ -11422,18 +11734,6 @@ export class GameEngine {
 
     ctx.restore(); // end arena clip
     ctx.restore(); // end world camera transform
-
-    // Subtle touch anchor ring on initial thumb drag
-    if (this.dragCueAlpha > 0.02 && this.phase === 'playing') {
-      ctx.save();
-      ctx.globalAlpha = this.dragCueAlpha;
-      ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(this.dragOrigin.x, this.dragOrigin.y, 26, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
 
     // Sector 1 Purge Active border tint, room transition wipe, and 2x2 minimap
     if (this.sectorMap && this.phase === 'playing') {
@@ -12133,6 +12433,107 @@ export class GameEngine {
     ctx.restore();
   }
 
+  private renderBossGroundHazards(ctx: CanvasRenderingContext2D): void {
+    const artPx = this.arenaRenderer.getPixelSize();
+    const reducedMotion = this.arenaRenderer.getReducedMotion();
+
+    // 1. Frost Arbiter ice patches (pixel-art frost sheet + 60-deg cracks + 4 dither fade steps)
+    renderPixelIcePatches(ctx, this.icePatches, this.worldTime, artPx, reducedMotion);
+
+    // 2. Tempest Conductor electric charge trail nodes (pixel-stepped dithered discs)
+    renderPixelElectricTrails(ctx, this.electricTrails, artPx);
+  }
+
+  private renderGroundHazardClearRims(ctx: CanvasRenderingContext2D): void {
+    const map = this.sectorMap;
+    if (!map) return;
+    const room = map.rooms[map.currentRoomId];
+    const artPx = Math.max(1, Math.floor(this.arenaRenderer.getPixelSize()));
+    const pad = artPx;
+
+    // Precompute prop & obstacle footprints so rim pixels never paint over them
+    const propCircles: Array<{ x: number; y: number; r: number }> = [];
+    for (const p of room.props) {
+      if (
+        p.completed &&
+        p.kind !== 'hazard_vent' &&
+        p.kind !== 'drop_pad' &&
+        p.kind !== 'data_crate'
+      ) {
+        continue;
+      }
+      const pos = getPropWorldPos(this.arena, p);
+      propCircles.push({ x: pos.x, y: pos.y, r: p.radius + pad });
+    }
+    const obsRects: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+    const obsCircles: Array<{ x: number; y: number; r: number }> = [];
+    for (const o of room.obstacles) {
+      const pos = getObstacleWorldPos(this.arena, o);
+      if (o.kind === 'barrel') {
+        obsCircles.push({ x: pos.x, y: pos.y, r: (o.radius ?? 20) + pad });
+      } else {
+        const hw = (o.w ?? (o.kind === 'box' ? 44 : 100)) * 0.5 + pad;
+        const hh = (o.h ?? (o.kind === 'box' ? 44 : 24)) * 0.5 + pad;
+        obsRects.push({ x0: pos.x - hw, y0: pos.y - hh, x1: pos.x + hw, y1: pos.y + hh });
+      }
+    }
+
+    const isBlocked = (px: number, py: number): boolean => {
+      for (const c of propCircles) {
+        const dx = px - c.x;
+        const dy = py - c.y;
+        if (dx * dx + dy * dy <= c.r * c.r) return true;
+      }
+      for (const c of obsCircles) {
+        const dx = px - c.x;
+        const dy = py - c.y;
+        if (dx * dx + dy * dy <= c.r * c.r) return true;
+      }
+      for (const rc of obsRects) {
+        if (px >= rc.x0 && px <= rc.x1 && py >= rc.y0 && py <= rc.y1) return true;
+      }
+      return false;
+    };
+
+    const drawClearRim = (x: number, y: number, r: number, color: string): void => {
+      if (r <= 4) return;
+      const cx = Math.round(x / artPx) * artPx;
+      const cy = Math.round(y / artPx) * artPx;
+      const steps = Math.max(16, Math.round((Math.PI * 2 * r) / (artPx * 2.5)));
+      ctx.fillStyle = color;
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        const rx = Math.round((cx + Math.cos(a) * r) / artPx) * artPx;
+        const ry = Math.round((cy + Math.sin(a) * r) / artPx) * artPx;
+        if (!isBlocked(rx + artPx * 0.5, ry + artPx * 0.5)) {
+          ctx.fillRect(rx, ry, artPx, artPx);
+        }
+      }
+    };
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = 0.72;
+    for (const pd of this.coolantPuddles) {
+      drawClearRim(pd.x, pd.y, pd.radius, '#67E8F9');
+    }
+    for (const z of this.powerSurgeZones) {
+      if (!z.fired) {
+        drawClearRim(z.x, z.y, z.radius, '#FBBF24');
+      }
+    }
+    for (const sp of this.stormSpikePatches) {
+      drawClearRim(sp.x, sp.y, sp.radius, '#38BDF8');
+    }
+    for (const ip of this.icePatches) {
+      drawClearRim(ip.x, ip.y, ip.radius, '#67E8F9');
+    }
+    for (const tr of this.electricTrails) {
+      drawClearRim(tr.x, tr.y, tr.radius, '#FBBF24');
+    }
+    ctx.restore();
+  }
+
   private renderBossHazards(ctx: CanvasRenderingContext2D): void {
     const artPx = this.arenaRenderer.getPixelSize();
     const reducedMotion = this.arenaRenderer.getReducedMotion();
@@ -12140,16 +12541,10 @@ export class GameEngine {
     // 0. Boss Purge Overclock outer-ring perimeter static hazard
     this.renderBossPurgeHazard(ctx);
 
-    // 1. Frost Arbiter ice patches (pixel-art frost sheet + 60-deg cracks + 4 dither fade steps)
-    renderPixelIcePatches(ctx, this.icePatches, this.worldTime, artPx, reducedMotion);
-
-    // 2. Tempest Conductor floor-marked lightning strikes (stepped Bresenham circle + growing dither fill)
+    // 1. Tempest Conductor floor-marked lightning strikes (kept above props per visual spec)
     renderPixelArcStrikes(ctx, this.arcStrikes, this.worldTime, artPx, reducedMotion);
 
-    // 3. Tempest Conductor electric charge trail nodes (pixel-stepped dithered discs)
-    renderPixelElectricTrails(ctx, this.electricTrails, artPx);
-
-    // 4. Tempest Conductor orbiting arc nodes + damaging pixel tether line
+    // 2. Tempest Conductor orbiting arc nodes + damaging pixel tether line
     const boss = this.boss;
     if (boss && boss.hp > 0 && boss.arcNodes) {
       const nodes = boss.arcNodes;
@@ -12948,9 +13343,9 @@ export class GameEngine {
         ctx.drawImage(ghostSprite, drawX, drawY, drawW, drawH);
       } else {
         ctx.fillStyle = '#22d3ee';
-        ctx.beginPath();
-        ctx.arc(0, 0, p.radius * 0.9, 0, Math.PI * 2);
-        ctx.fill();
+        const r = Math.max(4, Math.round((p.radius * 0.9) / 2) * 2);
+        ctx.fillRect(-r + 2, -r, (r - 2) * 2, r * 2);
+        ctx.fillRect(-r, -r + 2, r * 2, (r - 2) * 2);
       }
       ctx.restore();
     }
@@ -12963,69 +13358,66 @@ export class GameEngine {
     ctx.translate(p.x, p.y);
     this.renderPlayerOverclockAura(ctx);
 
-    // Subtle phase aura while actively dashing so invulnerability reads clearly
+    // Subtle pixel phase aura while actively dashing so invulnerability reads clearly
     if (this.dashTimer > 0 && this.phase === 'playing') {
+      const dashR = Math.round((p.radius + 7) / 2) * 2;
       ctx.save();
+      ctx.imageSmoothingEnabled = false;
       ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = 'rgba(103, 232, 249, 0.85)';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(0, 0, p.radius + 7, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.fillStyle = 'rgba(103, 232, 249, 0.85)';
+      drawPixelArc(ctx, 0, 0, dashR, 0, Math.PI * 2, 2, 1);
       ctx.restore();
     }
 
-    // Pulsing Super-Ready aura ring in the super's cool cyan color (visible until used)
+    // Pulsing pixel Super-Ready aura ring in the super's cool cyan color (visible until used)
     const superReady = this.superCharge >= SUPER_CHARGE_NEEDED;
     if (superReady && this.phase === 'playing') {
-      const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 7.5);
-      const auraR = p.radius + 23 + pulse * 4;
+      const pulseStep = Math.floor(this.worldTime * 4) % 2;
+      const auraR = Math.round((p.radius + 23 + pulseStep * 2) / 2) * 2;
+      const rot = this.worldTime * 0.9;
       ctx.save();
-      const grad = ctx.createRadialGradient(0, 0, p.radius + 6, 0, 0, auraR + 10);
-      grad.addColorStop(0, 'rgba(34, 211, 238, 0)');
-      grad.addColorStop(0.7, `rgba(34, 211, 238, ${(0.12 + pulse * 0.14).toFixed(3)})`);
-      grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(0, 0, auraR + 10, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.imageSmoothingEnabled = false;
+      ctx.shadowBlur = 0;
 
-      ctx.strokeStyle = `rgba(94, 234, 212, ${(0.55 + pulse * 0.35).toFixed(3)})`;
-      ctx.lineWidth = 2.0 + pulse * 1.1;
-      ctx.shadowColor = '#22d3ee';
-      ctx.shadowBlur = 12 + pulse * 8;
-      ctx.beginPath();
-      ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-      ctx.stroke();
+      // Outer stepped cyan halo dots
+      ctx.fillStyle = `rgba(34, 211, 238, ${pulseStep === 0 ? 0.34 : 0.48})`;
+      drawPixelArcDots(ctx, 0, 0, auraR + 4, rot, rot + Math.PI * 2, 10, 2);
+
+      // Crisp solid cyan-mint main ring
+      ctx.fillStyle = `rgba(94, 234, 212, ${pulseStep === 0 ? 0.68 : 0.92})`;
+      drawPixelArc(ctx, 0, 0, auraR, 0, Math.PI * 2, 2, pulseStep === 1 ? 2 : 1);
+
+      // Inner counter-rotating cyan dots
+      ctx.fillStyle = 'rgba(165, 243, 252, 0.55)';
+      drawPixelArcDots(ctx, 0, 0, auraR - 4, -rot, -rot + Math.PI * 2, 12, 2);
       ctx.restore();
     }
 
-    // Brief bright flash on the player the moment Super becomes ready
+    // Brief bright pixel flash ring on the player the moment Super becomes ready
     if (this.superReadyFlash > 0.01) {
       ctx.save();
+      ctx.imageSmoothingEnabled = false;
       const f = this.superReadyFlash;
+      const flashR = Math.round((p.radius + 10 + (1 - f) * 18) / 2) * 2;
       ctx.globalCompositeOperation = 'lighter';
-      ctx.fillStyle = `rgba(224, 242, 254, ${(f * 0.55).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(0, 0, p.radius + 10 + (1 - f) * 18, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = `rgba(224, 242, 254, ${(f * 0.65).toFixed(3)})`;
+      drawPixelArc(ctx, 0, 0, flashR, 0, Math.PI * 2, 2, 2);
+      ctx.fillStyle = `rgba(103, 232, 249, ${(f * 0.45).toFixed(3)})`;
+      drawPixelArcDots(ctx, 0, 0, Math.max(8, flashR - 6), 0, Math.PI * 2, 8, 2);
       ctx.restore();
     }
 
     const ft = getFactionTheme(this.factionId);
     const cp = getClassElementalPalette(this.classId);
 
-    // Subtle rotating rune aura tinted to faction playerRing (trim accent)
+    // Subtle rotating pixel rune aura tinted to faction playerRing (trim accent, axis-aligned)
     ctx.save();
-    ctx.rotate(-this.worldTime * 1.1);
-    ctx.globalAlpha = superReady ? 0.62 : 0.28;
-    ctx.strokeStyle = superReady ? cp.core : ft.playerRing;
-    ctx.lineWidth = superReady ? 1.5 : 1;
-    ctx.setLineDash([6, 8]);
-    ctx.beginPath();
-    ctx.arc(0, 0, p.radius + 9 + Math.sin(this.worldTime * 5) * 1.2, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.imageSmoothingEnabled = false;
+    const runeR = Math.round((p.radius + 9 + Math.round(Math.sin(this.worldTime * 5))) / 2) * 2;
+    const runeRot = -this.worldTime * 1.1;
+    ctx.globalAlpha = superReady ? 0.68 : 0.34;
+    ctx.fillStyle = superReady ? cp.core : ft.playerRing;
+    drawPixelArcDots(ctx, 0, 0, runeR, runeRot, runeRot + Math.PI * 2, 10, 2);
     ctx.restore();
 
     // Small class ability cooldown ring around the player driven by class elemental palette
@@ -13087,47 +13479,44 @@ export class GameEngine {
             : this.classId === 'compiler'
             ? '16, 185, 129'
             : '167, 139, 250';
-        // Subtle dark track
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(0, 0, ringR, 0, Math.PI * 2);
-        ctx.stroke();
+        const snappedR = Math.round(ringR / 2) * 2;
+        ctx.imageSmoothingEnabled = false;
+        ctx.shadowBlur = 0;
 
-        // Recharge / ready arc
+        // Subtle dark pixel dot track
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+        drawPixelArcDots(ctx, 0, 0, snappedR, 0, Math.PI * 2, 6, 2);
+
+        // Recharge / ready pixel ring
         if (hasCharge) {
-          ctx.strokeStyle = `rgba(${abilityRingRgb}, ${0.44 + idleProgress * 0.36})`;
-          ctx.lineWidth = 1.6 + idleProgress * 1.0;
-          ctx.beginPath();
-          ctx.arc(0, 0, ringR, 0, Math.PI * 2);
-          ctx.stroke();
+          ctx.fillStyle = `rgba(${abilityRingRgb}, ${(0.48 + idleProgress * 0.36).toFixed(3)})`;
+          drawPixelArcDots(ctx, 0, 0, snappedR, 0, Math.PI * 2, idleProgress > 0.35 ? 6 : 8, 2);
         } else {
-          ctx.strokeStyle = `rgba(${abilityRingRgb}, 0.38)`;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.arc(
+          ctx.fillStyle = `rgba(${abilityRingRgb}, 0.68)`;
+          drawPixelArc(
+            ctx,
             0,
             0,
-            ringR,
+            snappedR,
             -Math.PI / 2,
-            -Math.PI / 2 + Math.PI * 2 * rechargeProgress
+            -Math.PI / 2 + Math.PI * 2 * rechargeProgress,
+            2,
+            1
           );
-          ctx.stroke();
         }
 
-        // Small charge pips on top edge when holding multiple max totem charges
+        // Small outlined pixel charge pips on top edge when holding multiple max totem charges
         if (this.stats.totemCharges > 1) {
-          ctx.shadowBlur = 0;
           const gap = 0.3;
           const startA = -Math.PI / 2 - ((this.stats.totemCharges - 1) * gap) / 2;
           for (let c = 0; c < this.stats.totemCharges; c++) {
             const ang = startA + c * gap;
-            const px = Math.cos(ang) * (ringR + 5);
-            const py = Math.sin(ang) * (ringR + 5);
-            ctx.fillStyle = c < this.totemAvailableCharges ? abilityRingHex : 'rgba(100, 116, 139, 0.6)';
-            ctx.beginPath();
-            ctx.arc(px, py, 2.2, 0, Math.PI * 2);
-            ctx.fill();
+            const px = Math.round((Math.cos(ang) * (snappedR + 6)) / 2) * 2;
+            const py = Math.round((Math.sin(ang) * (snappedR + 6)) / 2) * 2;
+            ctx.fillStyle = '#0B1020';
+            ctx.fillRect(px - 4, py - 4, 8, 8);
+            ctx.fillStyle = c < this.totemAvailableCharges ? abilityRingHex : '#2D3648';
+            ctx.fillRect(px - 2, py - 2, 4, 4);
           }
         }
       }
@@ -13167,30 +13556,16 @@ export class GameEngine {
         : conduitHoverShadow
           ? 'rgba(2, 6, 18, 0.36)'
           : 'rgba(2, 6, 18, 0.56)';
-      ctx.beginPath();
-      ctx.ellipse(
-        0,
-        15 + playerShadowDrop,
-        (conduitHoverShadow ? 11 : 14) * pShadowScale,
-        (conduitHoverShadow ? 4.2 : 5.2) * pShadowScale,
-        0,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
+      const sw = Math.max(6, Math.round(((conduitHoverShadow ? 11 : 14) * pShadowScale) / 2) * 2);
+      const sy = 12 + playerShadowDrop;
+      ctx.fillRect(-sw, sy, sw * 2, pDetached ? 3 : 4);
+      ctx.fillRect(-sw + 4, sy + (pDetached ? 3 : 4), Math.max(4, (sw - 4) * 2), 2);
     } else {
       ctx.fillStyle = pDetached ? 'rgba(11, 16, 32, 0.28)' : 'rgba(2, 6, 18, 0.56)';
-      ctx.beginPath();
-      ctx.ellipse(
-        0,
-        15 + playerShadowDrop,
-        (14 - bobLift * 0.45) * pShadowScale,
-        (5.2 - bobLift * 0.2) * pShadowScale,
-        0,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
+      const sw = Math.max(6, Math.round(((14 - bobLift * 0.45) * pShadowScale) / 2) * 2);
+      const sy = 12 + playerShadowDrop;
+      ctx.fillRect(-sw, sy, sw * 2, pDetached ? 3 : 4);
+      ctx.fillRect(-sw + 4, sy + (pDetached ? 3 : 4), Math.max(4, (sw - 4) * 2), 2);
     }
     ctx.restore();
 
@@ -13211,11 +13586,19 @@ export class GameEngine {
         ctx.fillStyle = this.heroCastKind === 'super' ? '#fde68a' : '#fb923c';
         drawPixelArcDots(ctx, 0, -4, sigilR, 0, Math.PI * 2, 8, 2);
       } else {
-        ctx.strokeStyle = sigilColor;
-        ctx.lineWidth = this.heroCastKind === 'super' ? 2.4 : 1.8;
-        ctx.beginPath();
-        ctx.arc(0, -4, sigilR, 0, Math.PI * 2);
-        ctx.stroke();
+        const snappedSigilR = Math.round(sigilR / 2) * 2;
+        ctx.imageSmoothingEnabled = false;
+        ctx.fillStyle = sigilColor;
+        drawPixelArc(
+          ctx,
+          0,
+          -4,
+          snappedSigilR,
+          0,
+          Math.PI * 2,
+          2,
+          this.heroCastKind === 'super' ? 2 : 1
+        );
       }
       ctx.restore();
     }
@@ -13858,10 +14241,10 @@ export class GameEngine {
       this.arenaRenderer.getReducedMotion()
     );
     const compShadowScale = compShadowDrop > 0 ? 0.76 : 1;
+    const compSw = Math.max(6, Math.round((14 * compShadowScale) / 2) * 2);
     ctx.fillStyle = compShadowDrop > 0 ? 'rgba(11, 16, 32, 0.28)' : 'rgba(2, 6, 18, 0.56)';
-    ctx.beginPath();
-    ctx.ellipse(0, 15 + compShadowDrop, 13 * compShadowScale, 5 * compShadowScale, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillRect(-compSw, 12 + compShadowDrop, compSw * 2, compShadowDrop > 0 ? 3 : 4);
+    ctx.fillRect(-compSw + 4, 12 + compShadowDrop + (compShadowDrop > 0 ? 3 : 4), Math.max(4, (compSw - 4) * 2), 2);
 
     const isDroneOverclocked = !this.compilerSuperActive && this.compilerDroneOverclockTimer > 0;
     const dronePulse = isDroneOverclocked ? 0.5 + 0.5 * Math.sin(this.worldTime * 18) : 0;
@@ -16615,95 +16998,18 @@ export class GameEngine {
     const cy = this.arena.y + this.arena.h * 0.5;
     const insideRing =
       Math.hypot(this.player.x - cx, this.player.y - cy) <= TETHER_RING_RADIUS;
-    const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 7);
-    const primaryColor = insideRing ? '#34d399' : '#38bdf8';
-
-    ctx.save();
-
-    // Soft sanctuary radial glow
-    const grad = ctx.createRadialGradient(
-      cx,
-      cy,
-      TETHER_RING_RADIUS * 0.12,
-      cx,
-      cy,
-      TETHER_RING_RADIUS
+    this.arenaRenderer.renderTetherCradle(
+      ctx,
+      { x: cx, y: cy },
+      TETHER_RING_RADIUS,
+      this.tetherProgress,
+      this.worldTime,
+      Boolean(this.sectorMap?.purgeActive),
+      {
+        showSafeZoneOutline: true,
+        playerInside: insideRing,
+      }
     );
-    grad.addColorStop(0, insideRing ? 'rgba(52, 211, 153, 0.20)' : 'rgba(56, 189, 248, 0.12)');
-    grad.addColorStop(0.78, insideRing ? 'rgba(52, 211, 153, 0.08)' : 'rgba(56, 189, 248, 0.05)');
-    grad.addColorStop(1, 'rgba(16, 185, 129, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, TETHER_RING_RADIUS, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Base dashed outer ring + subtle track for progress arc
-    ctx.strokeStyle = insideRing ? 'rgba(52, 211, 153, 0.35)' : 'rgba(251, 191, 36, 0.42)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([8, 6]);
-    ctx.beginPath();
-    ctx.arc(cx, cy, TETHER_RING_RADIUS, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // 25% / 50% / 75% shockwave milestone ticks along the ring
-    for (let i = 0; i < TETHER_MILESTONES.length; i++) {
-      const a = -Math.PI / 2 + Math.PI * 2 * TETHER_MILESTONES[i];
-      const triggered = this.tetherMilestonesTriggered[i];
-      const innerR = TETHER_RING_RADIUS - (triggered ? 5 : 4);
-      const outerR = TETHER_RING_RADIUS + (triggered ? 5 : 4);
-      ctx.strokeStyle = triggered ? '#34d399' : 'rgba(236, 230, 212, 0.55)';
-      ctx.lineWidth = triggered ? 2.5 : 1.75;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * innerR, cy + Math.sin(a) * innerR);
-      ctx.lineTo(cx + Math.cos(a) * outerR, cy + Math.sin(a) * outerR);
-      ctx.stroke();
-    }
-
-    // Inner reticle pulse
-    ctx.strokeStyle = primaryColor;
-    ctx.globalAlpha = 0.24 + pulse * 0.18;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(cx, cy, TETHER_RING_RADIUS * (0.38 + pulse * 0.06), 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Tether line connecting center node to Shaman
-    ctx.globalAlpha = insideRing ? 0.55 : 0.3;
-    ctx.strokeStyle = insideRing ? '#34d399' : '#fbbf24';
-    ctx.lineWidth = insideRing ? 2 : 1.25;
-    ctx.setLineDash(insideRing ? [] : [5, 5]);
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(this.player.x, this.player.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Crisp circular progress ring
-    if (this.tetherProgress > 0.002) {
-      const startAngle = -Math.PI / 2;
-      const endAngle = startAngle + Math.PI * 2 * Math.min(1, this.tetherProgress);
-
-      ctx.globalAlpha = 0.96;
-      ctx.strokeStyle = insideRing ? '#34d399' : '#fbbf24';
-      ctx.lineWidth = 4.5;
-      ctx.lineCap = 'round';
-      ctx.shadowColor = insideRing ? '#34d399' : '#fbbf24';
-      ctx.shadowBlur = 12;
-      ctx.beginPath();
-      ctx.arc(cx, cy, TETHER_RING_RADIUS, startAngle, endAngle);
-      ctx.stroke();
-
-      // Bright leading spark on progress tip
-      const tipX = cx + Math.cos(endAngle) * TETHER_RING_RADIUS;
-      const tipY = cy + Math.sin(endAngle) * TETHER_RING_RADIUS;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(tipX, tipY, 3.6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.restore();
   }
 
   private renderTetherStatusOverlay(ctx: CanvasRenderingContext2D): void {
@@ -16756,37 +17062,37 @@ export class GameEngine {
     const sb = this.salvageBeacon;
     if (!sb || sb.activated) return;
 
-    const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 6);
     const prog = Math.max(0, Math.min(1, sb.activeTimer / sb.activeDuration));
 
+    const px = Math.max(1, this.arenaRenderer.getPixelSize());
+    const cx = Math.round(sb.x / px) * px;
+    const cy = Math.round(sb.y / px) * px;
+    const pulseStep = Math.floor(this.worldTime * 3) % 2;
+    const outerR = Math.round((sb.radius + pulseStep * px * 2) / px) * px;
+
     ctx.save();
-    // Outer pulsing ring
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.arc(sb.x, sb.y, sb.radius + pulse * 4, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.imageSmoothingEnabled = false;
+    ctx.shadowBlur = 0;
 
-    // Inner golden/cyan node core
-    const grad = ctx.createRadialGradient(sb.x, sb.y, 2, sb.x, sb.y, sb.radius);
-    grad.addColorStop(0, '#ffffff');
-    grad.addColorStop(0.4, '#38bdf8');
-    grad.addColorStop(1, 'rgba(251, 191, 36, 0.25)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(sb.x, sb.y, sb.radius * 0.75, 0, Math.PI * 2);
-    ctx.fill();
+    // Outer pulsing pixel ring
+    ctx.fillStyle = pulseStep === 0 ? 'rgba(56, 189, 248, 0.65)' : 'rgba(186, 230, 253, 0.9)';
+    drawPixelArcDots(ctx, cx, cy, outerR, 0, Math.PI * 2, 8, px);
 
-    // Activation progress arc if player is interacting
+    // Inner stepped pixel golden/cyan node core (zero gradients, zero vector circles)
+    const coreOuter = Math.max(px * 4, Math.round((sb.radius * 0.65) / px) * px);
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.fillRect(cx - coreOuter + px, cy - coreOuter, (coreOuter - px) * 2, coreOuter * 2);
+    ctx.fillRect(cx - coreOuter, cy - coreOuter + px, coreOuter * 2, (coreOuter - px) * 2);
+    const coreMid = Math.max(px * 3, Math.round((sb.radius * 0.4) / px) * px);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(cx - coreMid + px, cy - coreMid, (coreMid - px) * 2, coreMid * 2);
+    ctx.fillRect(cx - coreMid, cy - coreMid + px, coreMid * 2, (coreMid - px) * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(cx - px, cy - px, px * 2, px * 2);
+
+    // Activation progress pixel bar if player is interacting
     if (prog > 0.01) {
-      ctx.strokeStyle = '#34d399';
-      ctx.lineWidth = 4;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.arc(sb.x, sb.y, sb.radius + 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
-      ctx.stroke();
+      drawPixelProgressBar(ctx, sb.x, sb.y + sb.radius + 6, 2, prog, '#34d399');
     }
 
     ctx.restore();
@@ -16926,6 +17232,7 @@ export class GameEngine {
     }
 
     // Update props in current room
+    let updateVentIndex = 0;
     for (const prop of room.props) {
       prop.pulsePhase += dt;
       const pos = getPropWorldPos(this.arena, prop);
@@ -16933,18 +17240,23 @@ export class GameEngine {
       const inside = dist <= prop.radius + this.player.radius * 0.65;
 
       if (prop.kind === 'hazard_vent') {
-        const ventHalf = prop.radius + this.player.radius * 0.5;
+        const idx = updateVentIndex++;
+        const state = getThermalGrateState(this.worldTime, idx);
+        const cx = Math.round(pos.x / 2) * 2;
+        const cy = Math.round(pos.y / 2) * 2;
+        const half = Math.max(20, Math.round(prop.radius / 2) * 2);
         const inVentSquare =
-          Math.abs(this.player.x - pos.x) <= ventHalf &&
-          Math.abs(this.player.y - pos.y) <= ventHalf;
-        if (prop.damageCooldown > 0) {
-          prop.damageCooldown = Math.max(0, prop.damageCooldown - dt);
-        }
-        if (inVentSquare && prop.damageCooldown <= 0) {
-          prop.damageCooldown = 0.85;
-          const dmg = Math.max(4, Math.round(this.stats.maxHp * 0.06));
-          this.damagePlayer(dmg);
-          this.spawnBurst(this.player.x, this.player.y, '#fb7185', 6, 95);
+          Math.abs(this.player.x - cx) <= half &&
+          Math.abs(this.player.y - cy) <= half;
+        if (state.phase === 'burst') {
+          if (inVentSquare && prop.damageCooldown <= 0) {
+            prop.damageCooldown = 1.5; // at most once per 1.2s burst
+            const dmg = Math.max(4, Math.round(this.stats.maxHp * 0.06));
+            this.damagePlayer(dmg);
+            this.spawnBurst(this.player.x, this.player.y, '#fb7185', 6, 95);
+          }
+        } else {
+          prop.damageCooldown = 0;
         }
         continue;
       }
@@ -17133,6 +17445,7 @@ export class GameEngine {
     this.updateCamera(true);
 
     this.resetBossPurgeHazard();
+    this.primeStabilizerForMajorEncounter();
     const boss = this.spawnBoss(map.lairIndex * ROOMS_PER_ACT);
     this.bossPurgeBannerShown = map.purgeActive;
     sound.playBossSummon();
@@ -17236,6 +17549,7 @@ export class GameEngine {
     map.currentRoomId = nextRoomId;
     const nextRoom = map.rooms[nextRoomId];
     nextRoom.visited = true;
+    this.resetStabilizerForNewRoom(nextRoom.role === 'boss');
 
     // Recompute arena bounds before placing player at the entry doorway (Airlock is smaller than normal rooms)
     this.updateArenaBounds();
@@ -17908,6 +18222,7 @@ export class GameEngine {
     this.bossPromptExitDir = null;
     this.isBossRoom = false;
     this.isBonusRoom = false;
+    this.resetStabilizerForNewRoom(false);
     this.sectorLootUpgradeBias = this.getSectorLootUpgradeBias();
     this.boss = null;
     this.room = (nextLair - 1) * ROOMS_PER_ACT + 1;
@@ -17968,6 +18283,7 @@ export class GameEngine {
     this.lastChestReward = 0;
     this.isBonusRoom = true;
     this.isBossRoom = false;
+    this.resetStabilizerForNewRoom(false);
     this.sectorLootUpgradeBias = this.getSectorLootUpgradeBias();
     this.boss = null;
     this.wave = 1;
@@ -18027,6 +18343,8 @@ export class GameEngine {
 
     if (prop.kind === 'data_crate') {
       map.cratesLooted += 1;
+      this.awardSeasonalCoreXp(SEASONAL_CORE_XP_AWARDS.perDataCrate);
+      this.shaveStabilizerCooldown(6.0);
       const roll = this.rng.next();
 
       // 55% Perk Draft (2 choices; new = Gray, owned = +1 tier upgrade)
@@ -18235,6 +18553,7 @@ export class GameEngine {
 
     if (prop.kind === 'corrupted_terminal') {
       map.terminalHacked = true;
+      this.awardSeasonalCoreXp(SEASONAL_CORE_XP_AWARDS.perTerminal);
       const bonusRep = 15;
       this.meta.factionRep[this.factionId] =
         (this.meta.factionRep[this.factionId] ?? 0) + bonusRep;
@@ -18288,19 +18607,49 @@ export class GameEngine {
   }
 
   private renderPlayerOverclockAura(ctx: CanvasRenderingContext2D): void {
-    const buff = this.overclockBuff;
-    if (!buff || this.phase !== 'playing') return;
+    if (this.phase !== 'playing') return;
     const p = this.player;
-    const r = Math.round((p.radius + 13) / 2) * 2;
-    ctx.save();
-    ctx.fillStyle = buff.color;
-    ctx.globalAlpha = 0.5 + 0.25 * Math.sin(this.worldTime * 9);
-    drawPixelArcDots(ctx, 0, 0, r, 0, Math.PI * 2, 10, 2);
-    ctx.restore();
+    const buff = this.overclockBuff;
+    if (buff) {
+      const r = Math.round((p.radius + 13) / 2) * 2;
+      ctx.save();
+      ctx.fillStyle = buff.color;
+      ctx.globalAlpha = 0.5 + 0.25 * Math.sin(this.worldTime * 9);
+      drawPixelArcDots(ctx, 0, 0, r, 0, Math.PI * 2, 10, 2);
+      ctx.restore();
+    }
+    if (this.stabilizerOvershield > 0 || this.stabilizerOverclockTimer > 0) {
+      const hasShield = this.stabilizerOvershield > 0;
+      const r = Math.round((p.radius + (hasShield ? 9 : 12)) / 2) * 2;
+      const color = this.stabilizerOverclockTimer > 0 && !hasShield ? '#C4B5FD' : '#3FE0E0';
+      ctx.save();
+      ctx.fillStyle = color;
+      ctx.globalAlpha = hasShield ? 0.85 : 0.7;
+      drawPixelArcDots(ctx, 0, 0, r, 0, Math.PI * 2, hasShield ? 12 : 8, 2);
+      if (hasShield) {
+        const b = r + 2;
+        ctx.fillStyle = '#0B1020';
+        ctx.fillRect(-b - 1, -3, 3, 6);
+        ctx.fillRect(b - 2, -3, 3, 6);
+        ctx.fillStyle = '#3FE0E0';
+        ctx.fillRect(-b, -2, 2, 4);
+        ctx.fillRect(b - 1, -2, 2, 4);
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderPendingAnomalyDoorBadges(ctx: CanvasRenderingContext2D): void {
+    if (this.pendingAnomalyDoorBadges.length === 0) return;
+    const artPx = this.arenaRenderer.getPixelSize();
+    for (const badge of this.pendingAnomalyDoorBadges) {
+      renderPixelAnomalyDoorBadge(ctx, badge.dir, badge.rect, this.worldTime, artPx);
+    }
   }
 
   private renderSectorDoors(ctx: CanvasRenderingContext2D): void {
     const map = this.sectorMap;
+    this.pendingAnomalyDoorBadges = [];
     if (!map) return;
     const room = map.rooms[map.currentRoomId];
     const artPx = this.arenaRenderer.getPixelSize();
@@ -18398,7 +18747,7 @@ export class GameEngine {
       });
 
       if (showAnomalyPlate) {
-        renderPixelAnomalyDoorBadge(ctx, dir, rect, this.worldTime, artPx);
+        this.pendingAnomalyDoorBadges.push({ dir, rect });
       }
 
       if (import.meta.env.DEV && isDoorRectDebugOverlayEnabled()) {
@@ -18429,6 +18778,7 @@ export class GameEngine {
     if (!map) return;
     const room = map.rooms[map.currentRoomId];
 
+    let renderVentIndex = 0;
     for (const prop of room.props) {
       if (
         prop.completed &&
@@ -18445,43 +18795,19 @@ export class GameEngine {
 
       ctx.save();
 
+      let barProg = prog;
       if (prop.kind === 'drop_pad') {
-        ctx.fillStyle = `rgba(56, 189, 248, ${0.06 + pulse * 0.06})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = `rgba(56, 189, 248, ${0.4 + pulse * 0.35})`;
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.strokeStyle = `rgba(125, 211, 252, ${0.35 + pulse * 0.3})`;
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius * 0.52, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.fillStyle = '#bae6fd';
-        ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('DROP PAD', pos.x, pos.y + prop.radius + 16);
+        ctx.restore();
+        continue;
       } else if (prop.kind === 'hazard_vent') {
-        const isPurgeActive = Boolean(this.sectorMap?.purgeActive);
-        const ventHalf = prop.radius + this.player.radius * 0.5;
-        const playerInside =
-          Math.abs(this.player.x - pos.x) <= ventHalf &&
-          Math.abs(this.player.y - pos.y) <= ventHalf;
+        const idx = renderVentIndex++;
         this.arenaRenderer.renderHazardVent(
           ctx,
           pos,
           prop.radius,
           this.worldTime,
-          isPurgeActive,
-          playerInside
+          idx,
+          Boolean(this.sectorMap?.purgeActive)
         );
       } else if (prop.kind === 'data_crate') {
         renderPixelDataCrate(
@@ -18504,61 +18830,30 @@ export class GameEngine {
           this.arenaRenderer.getReducedMotion()
         );
       } else if (prop.kind === 'extraction_beacon') {
-        const ringColor = map.purgeActive ? '#f43f5e' : '#34d399';
-        ctx.fillStyle = map.purgeActive
-          ? `rgba(244, 63, 94, ${0.12 + pulse * 0.1})`
-          : `rgba(52, 211, 153, ${0.1 + pulse * 0.1})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = ringColor;
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([7, 5]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius + pulse * 3, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Beacon core spire
-        ctx.fillStyle = '#071019';
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 13, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#6ee7b7';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        ctx.fillStyle = map.purgeActive ? '#fda4af' : '#a7f3d0';
-        ctx.beginPath();
-        ctx.moveTo(pos.x, pos.y - 8);
-        ctx.lineTo(pos.x + 6, pos.y);
-        ctx.lineTo(pos.x, pos.y + 8);
-        ctx.lineTo(pos.x - 6, pos.y);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.fillStyle = '#d1fae5';
-        ctx.font = 'bold 13px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(
-          prog > 0.01 ? `EXTRACTING ${Math.round(prog * 100)}%` : `EXTRACT (${SECTOR_BEACON_HOLD_SEC}s)`,
-          pos.x,
-          pos.y + prop.radius + 18
-        );
+        const anchorVis = renderPixelTetherAnchor(ctx, {
+          propId: prop.id,
+          pos,
+          radius: prop.radius,
+          progress: prog,
+          holdDurationSec: SECTOR_BEACON_HOLD_SEC,
+          arenaTopY: this.arena.y,
+          worldTime: this.worldTime,
+          artPx: this.arenaRenderer.getPixelSize(),
+          purgeActive: Boolean(map.purgeActive),
+          reducedMotion: this.arenaRenderer.getReducedMotion(),
+        });
+        barProg = anchorVis.effectiveProgress;
       } else if (prop.kind === 'boss_pedestal' && !map.bossEngaged && !map.bossDefeated && !this.bossDefeatedThisRun) {
-        ctx.fillStyle = `rgba(239, 68, 68, ${0.1 + pulse * 0.1})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
+        const px = Math.max(1, this.arenaRenderer.getPixelSize());
+        const cx = Math.round(pos.x / px) * px;
+        const cy = Math.round(pos.y / px) * px;
+        const pulseStep = Math.floor(this.worldTime * 3) % 2;
+        const pedR = Math.round(prop.radius / px) * px;
+        ctx.fillStyle = `rgba(239, 68, 68, ${pulseStep === 0 ? 0.18 : 0.28})`;
+        drawPixelArc(ctx, cx, cy, Math.max(px * 4, pedR - px * 2), 0, Math.PI * 2, px, 2);
 
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius + pulse * 3, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.fillStyle = '#ef4444';
+        drawPixelArcDots(ctx, cx, cy, pedR + pulseStep * px * 2, 0, Math.PI * 2, 8, px);
 
         // Minimalist crimson boss skull pedestal emblem
         ctx.fillStyle = '#090910';
@@ -18575,102 +18870,64 @@ export class GameEngine {
         ctx.textAlign = 'center';
         ctx.fillText('BOSS PEDESTAL', pos.x, pos.y + prop.radius + 17);
       } else if (prop.kind === 'blue_beacon') {
-        ctx.fillStyle = `rgba(56, 189, 248, ${0.12 + pulse * 0.1})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius + pulse * 3, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = '#071320';
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 12, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#7dd3fc';
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        this.arenaRenderer.renderTetherCradle(
+          ctx,
+          pos,
+          prop.radius,
+          prog,
+          this.worldTime,
+          false,
+          { beaconType: 'blue' }
+        );
 
         ctx.fillStyle = '#bae6fd';
-        ctx.beginPath();
-        ctx.moveTo(pos.x, pos.y - 7);
-        ctx.lineTo(pos.x + 6, pos.y + 5);
-        ctx.lineTo(pos.x - 6, pos.y + 5);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.fillStyle = '#bae6fd';
-        ctx.font = 'bold 12px monospace';
+        ctx.font = 'bold 13px monospace';
         ctx.textAlign = 'center';
         ctx.fillText(
           prog > 0.01 ? `EXTRACTING ${Math.round(prog * 100)}%` : 'EXTRACT (3s)',
           pos.x,
-          pos.y + prop.radius + 17
+          pos.y + prop.radius + 18
         );
       } else if (prop.kind === 'red_beacon') {
-        ctx.fillStyle = `rgba(239, 68, 68, ${0.12 + pulse * 0.12})`;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius + pulse * 3, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = '#1b0709';
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 12, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#fca5a5';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        ctx.fillStyle = '#f87171';
-        ctx.beginPath();
-        ctx.moveTo(pos.x, pos.y + 7);
-        ctx.lineTo(pos.x + 6, pos.y - 5);
-        ctx.lineTo(pos.x - 6, pos.y - 5);
-        ctx.closePath();
-        ctx.fill();
+        this.arenaRenderer.renderTetherCradle(
+          ctx,
+          pos,
+          prop.radius,
+          prog,
+          this.worldTime,
+          false,
+          { beaconType: 'red' }
+        );
 
         const redLabel = map.lairIndex < 3 ? `LAIR ${map.lairIndex + 1} (3s)` : 'ENDLESS (3s)';
         ctx.fillStyle = '#fecaca';
-        ctx.font = 'bold 12px monospace';
+        ctx.font = 'bold 13px monospace';
         ctx.textAlign = 'center';
         ctx.fillText(
           prog > 0.01 ? `DESCENDING ${Math.round(prog * 100)}%` : redLabel,
           pos.x,
-          pos.y + prop.radius + 17
+          pos.y + prop.radius + 18
         );
       }
 
-      // Crisp progress arc when player stands in an interactable prop's ring (crates & terminals use segmented pixel bars)
+      // Crisp segmented pixel progress bar when player stands in an interactable prop's ring
       if (
-        prog > 0.01 &&
+        barProg > 0.01 &&
         prop.holdDuration > 0 &&
         prop.kind !== 'data_crate' &&
         prop.kind !== 'corrupted_terminal'
       ) {
-        ctx.strokeStyle =
+        const fillColor =
           prop.kind === 'blue_beacon'
             ? '#38bdf8'
             : prop.kind === 'red_beacon'
               ? '#ef4444'
               : '#34d399';
-        ctx.lineWidth = 4;
-        ctx.lineCap = 'butt';
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, prop.radius + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
-        ctx.stroke();
+        const barTopY =
+          prop.kind === 'extraction_beacon'
+            ? pos.y + prop.radius + 28
+            : pos.y + prop.radius + 20;
+        drawPixelProgressBar(ctx, pos.x, barTopY, this.arenaRenderer.getPixelSize(), barProg, fillColor);
       }
 
       ctx.restore();
@@ -18687,6 +18944,7 @@ export class GameEngine {
       map.purgeElapsedSec = 0;
       map.purgeSpawnTimer = 1.2;
       this.lastPurgeTierNotified = 1;
+      this.primeStabilizerForMajorEncounter();
       const inLiveBossFight = Boolean(this.boss && this.boss.hp > 0);
       unlockAllSectorDoors(map);
       if (inLiveBossFight && map.rooms[map.bossRoomId]) {
@@ -18953,3 +19211,30 @@ export class GameEngine {
     ctx.restore();
   }
 }
+
+function drawPixelProgressBar(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  topY: number,
+  artPx: number,
+  progress: number,
+  fillColor: string
+): void {
+  const segCount = 8;
+  const segW = 2;
+  const gap = 1;
+  const totalArtW = segCount * segW + (segCount - 1) * gap + 2;
+  const x0 = Math.round(centerX - (totalArtW * artPx) * 0.5);
+  const y0 = Math.round(topY);
+  const lit = Math.min(segCount, Math.max(1, Math.ceil(progress * segCount)));
+
+  ctx.fillStyle = '#0B1020';
+  ctx.fillRect(x0, y0, totalArtW * artPx, 4 * artPx);
+
+  for (let i = 0; i < segCount; i++) {
+    const sx = x0 + (1 + i * (segW + gap)) * artPx;
+    ctx.fillStyle = i < lit ? fillColor : '#1E293B';
+    ctx.fillRect(sx, y0 + artPx, segW * artPx, 2 * artPx);
+  }
+}
+

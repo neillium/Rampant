@@ -13,15 +13,19 @@ export interface UseGamepadMenuNavOptions {
   onCancel?: () => void;
 }
 
-const FOCUSABLE_SELECTOR = [
+export const FOCUSABLE_SELECTOR = [
   'button:not(:disabled):not([tabindex="-1"]):not([data-gamepad-ignore="true"])',
   '[role="button"]:not([aria-disabled="true"]):not([tabindex="-1"]):not([data-gamepad-ignore="true"])',
   '[role="tab"]:not(:disabled):not([data-gamepad-ignore="true"])',
   '[role="radio"]:not(:disabled):not([data-gamepad-ignore="true"])',
+  '[data-gamepad-scroll="true"]:not([data-gamepad-ignore="true"])',
   '[data-gamepad-clickable="true"]',
 ].join(', ');
 
 const STICK_DEADZONE = 0.45;
+const RIGHT_STICK_DEADZONE = 0.25;
+const RIGHT_STICK_SCROLL_SPEED_PX = 620;
+export const MENU_SCROLL_STEP_PX = 180;
 const INITIAL_REPEAT_DELAY_MS = 280;
 const REPEAT_INTERVAL_MS = 135;
 
@@ -35,7 +39,7 @@ function getConnectedGamepad(): Gamepad | null {
   return null;
 }
 
-function isElementVisible(el: HTMLElement): boolean {
+export function isElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   const style = window.getComputedStyle(el);
   if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') {
@@ -45,7 +49,7 @@ function isElementVisible(el: HTMLElement): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
-function getActiveNavScope(container: HTMLElement | null): HTMLElement | null {
+export function getActiveNavScope(container: HTMLElement | null): HTMLElement | null {
   if (!container) return null;
   const dialogs = container.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
   for (let i = dialogs.length - 1; i >= 0; i--) {
@@ -56,28 +60,65 @@ function getActiveNavScope(container: HTMLElement | null): HTMLElement | null {
   return container;
 }
 
-function queryFocusableItems(container: HTMLElement | null): HTMLElement[] {
+export function queryFocusableItems(container: HTMLElement | null): HTMLElement[] {
   const scope = getActiveNavScope(container);
   if (!scope) return [];
   const raw = scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const items: HTMLElement[] = [];
   for (let i = 0; i < raw.length; i++) {
     const el = raw[i];
-    if (isElementVisible(el)) {
-      items.push(el);
-    }
+    if (!isElementVisible(el)) continue;
+    if (el.hasAttribute('data-gamepad-scroll') && !isScrollableY(el)) continue;
+    items.push(el);
   }
   return items;
 }
 
-function clearGamepadFocusMarkers(): void {
+export function clearGamepadFocusMarkers(): void {
   const marked = document.querySelectorAll<HTMLElement>('[data-gamepad-focused="true"]');
   for (let i = 0; i < marked.length; i++) {
     marked[i].removeAttribute('data-gamepad-focused');
   }
 }
 
-function pickDirectionalCandidate(
+export function isScrollableY(el: HTMLElement): boolean {
+  if (!isElementVisible(el)) return false;
+  if (el.scrollHeight <= el.clientHeight + 2) return false;
+  const style = window.getComputedStyle(el);
+  return style.overflowY === 'auto' || style.overflowY === 'scroll';
+}
+
+export function canScrollInDirection(el: HTMLElement, dir: 'up' | 'down'): boolean {
+  if (!isScrollableY(el)) return false;
+  if (dir === 'up') return el.scrollTop > 2;
+  return el.scrollTop < el.scrollHeight - el.clientHeight - 2;
+}
+
+export function findScrollableContainer(scope: HTMLElement | null): HTMLElement | null {
+  if (!scope) return null;
+  const explicit = scope.querySelectorAll<HTMLElement>('[data-gamepad-scroll="true"]');
+  for (let i = 0; i < explicit.length; i++) {
+    if (isScrollableY(explicit[i])) {
+      return explicit[i];
+    }
+  }
+  const all = scope.querySelectorAll<HTMLElement>('*');
+  let best: HTMLElement | null = null;
+  let bestArea = 0;
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
+    if (!isScrollableY(el)) continue;
+    const rect = el.getBoundingClientRect();
+    const area = rect.width * rect.height;
+    if (area > bestArea) {
+      bestArea = area;
+      best = el;
+    }
+  }
+  return best;
+}
+
+export function pickDirectionalCandidate(
   items: HTMLElement[],
   current: HTMLElement | null,
   dir: NavDirection
@@ -229,6 +270,7 @@ export function useGamepadMenuNav({
     }
 
     let rafId = 0;
+    let lastFrameAt = 0;
 
     const applyFocus = (el: HTMLElement | null, scrollIntoView: boolean) => {
       clearGamepadFocusMarkers();
@@ -276,10 +318,25 @@ export function useGamepadMenuNav({
         }
       }
 
+      const dt = lastFrameAt > 0 ? Math.min(0.05, Math.max(0, (now - lastFrameAt) / 1000)) : 0;
+      lastFrameAt = now;
+
       if (gp) {
         const curr = gp.buttons.map((b) => isButtonPressed(b));
         const prev = prevButtonsRef.current;
         const justPressed = (idx: number) => Boolean(curr[idx] && !prev[idx]);
+
+        // Right Stick vertical (axes[3]): smooth scroll for the active scrollable panel
+        const ry = gp.axes[3] ?? 0;
+        if (Math.abs(ry) > RIGHT_STICK_DEADZONE && dt > 0) {
+          const scrollTarget = findScrollableContainer(scope);
+          if (scrollTarget) {
+            const norm =
+              (Math.abs(ry) - RIGHT_STICK_DEADZONE) / (1 - RIGHT_STICK_DEADZONE);
+            const delta = Math.sign(ry) * norm * RIGHT_STICK_SCROLL_SPEED_PX * dt;
+            scrollTarget.scrollTop += delta;
+          }
+        }
 
         // Directional navigation with initial delay + smooth repeat rate
         const dir = readDirection(gp);
@@ -287,9 +344,27 @@ export function useGamepadMenuNav({
           showHighlightRef.current = true;
           const isNewDir = dir !== lastDirRef.current;
           if (isNewDir || now >= nextRepeatAtRef.current) {
-            const nextEl = pickDirectionalCandidate(items, focusedElRef.current, dir);
-            if (nextEl) {
-              applyFocus(nextEl, true);
+            const current = focusedElRef.current;
+            const isVertical = dir === 'up' || dir === 'down';
+            // If focused on a scroll region that still has room in this direction, scroll it first.
+            if (
+              isVertical &&
+              current &&
+              current.hasAttribute('data-gamepad-scroll') &&
+              canScrollInDirection(current, dir)
+            ) {
+              current.scrollTop += dir === 'down' ? MENU_SCROLL_STEP_PX : -MENU_SCROLL_STEP_PX;
+            } else {
+              const nextEl = pickDirectionalCandidate(items, current, dir);
+              if (nextEl) {
+                applyFocus(nextEl, !nextEl.hasAttribute('data-gamepad-scroll'));
+              } else if (isVertical) {
+                const scrollTarget = findScrollableContainer(scope);
+                if (scrollTarget && canScrollInDirection(scrollTarget, dir)) {
+                  scrollTarget.scrollTop +=
+                    dir === 'down' ? MENU_SCROLL_STEP_PX : -MENU_SCROLL_STEP_PX;
+                }
+              }
             }
             lastDirRef.current = dir;
             nextRepeatAtRef.current =
@@ -300,7 +375,7 @@ export function useGamepadMenuNav({
           nextRepeatAtRef.current = 0;
         }
 
-        // Triggers LT (6) / RT (7): Switch between Weapon and Perk & Gear loadout tabs
+        // Triggers LT (6) / RT (7): Cycle loadout tabs (e.g. Weapon -> Perk -> Supply)
         const ltPressed = justPressed(6);
         const rtPressed = justPressed(7);
         if (ltPressed || rtPressed) {
@@ -311,9 +386,13 @@ export function useGamepadMenuNav({
           ).filter(isElementVisible);
           if (loadoutTabs.length > 1) {
             showHighlightRef.current = true;
-            const targetTab = ltPressed
-              ? loadoutTabs[0]
-              : loadoutTabs[loadoutTabs.length - 1];
+            const currentTabIdx = loadoutTabs.findIndex(
+              (el) => el.getAttribute('aria-selected') === 'true'
+            );
+            const baseIdx = currentTabIdx >= 0 ? currentTabIdx : 0;
+            const step = rtPressed ? 1 : -1;
+            const targetTab =
+              loadoutTabs[(baseIdx + step + loadoutTabs.length) % loadoutTabs.length];
             if (targetTab) {
               targetTab.click();
               applyFocus(targetTab, false);
@@ -380,7 +459,7 @@ export function useGamepadMenuNav({
             focusedElRef.current && items.includes(focusedElRef.current)
               ? focusedElRef.current
               : items[0] ?? null;
-          if (target) {
+          if (target && !target.hasAttribute('data-gamepad-scroll')) {
             applyFocus(target, false);
             target.click();
           }

@@ -6,6 +6,7 @@ import {
 } from '../game/perkLevels';
 import { getActiveSynergies, type SynergyDef } from '../game/synergies';
 import { HudSnapshot } from '../game/types';
+import { InputGlyph, type GamepadButtonId } from './InputGlyph';
 import { PixelIcon } from './PixelIcon';
 import {
   AnchorBadgeGlyph,
@@ -86,18 +87,26 @@ function SynergyTooltip({ synergies }: { synergies: SynergyDef[] }) {
   );
 }
 
-function Keycap({ label, inverted = false }: { label: string; inverted?: boolean }) {
+function Keycap({
+  keyboard,
+  gamepad,
+  gamepadConnected,
+  inverted = false,
+}: {
+  keyboard: string;
+  gamepad: GamepadButtonId;
+  gamepadConnected?: boolean;
+  inverted?: boolean;
+}) {
   return (
-    <span
-      aria-hidden="true"
-      className="pointer-events-none absolute top-[3px] left-[3px] z-20 rounded-none border border-[#0B1020] px-[3px] py-[1px] font-mono text-[9px] font-bold leading-none shadow-[1px_1px_0_#050811]"
-      style={{
-        backgroundColor: inverted ? '#ECE6D4' : '#0B1020',
-        color: inverted ? '#0B1020' : '#ECE6D4',
-      }}
-    >
-      {label}
-    </span>
+    <InputGlyph
+      keyboard={keyboard}
+      gamepad={gamepad}
+      gamepadConnected={gamepadConnected}
+      size="xs"
+      inverted={inverted}
+      className="pointer-events-none absolute top-[3px] left-[3px] z-20"
+    />
   );
 }
 
@@ -473,7 +482,13 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
   const superFillPx = quantizeFillPx(superPct, superReady, SUPER_INNER_CHARGING);
   const dashFillPx = quantizeFillPx(dashProgressPct, dashReady);
 
-  const hpTitle = `HP ${Math.ceil(hud.hp)}/${hud.maxHp}`;
+  const overshieldHp = Math.max(0, Math.ceil(hud.overshieldHp ?? 0));
+  const overshieldPct =
+    hud.maxHp > 0 ? Math.min(100, Math.round((overshieldHp / hud.maxHp) * 100)) : 0;
+  const hpTitle =
+    overshieldHp > 0
+      ? `HP ${Math.ceil(hud.hp)}/${hud.maxHp} (+${overshieldHp} Overshield)`
+      : `HP ${Math.ceil(hud.hp)}/${hud.maxHp}`;
   const slotCount =
     (showWeaponSlot ? 1 : 0) + (showAbilitySlot ? 1 : 0) + (showSuperSlot ? 1 : 0) + 1;
 
@@ -525,12 +540,16 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
             className="hud-bar-flat pointer-events-auto relative mb-[8px] h-[12px] w-full overflow-hidden"
             role="progressbar"
             title={hpTitle}
-            aria-label={`Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}`}
+            aria-label={
+              overshieldHp > 0
+                ? `Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}, plus ${overshieldHp} overshield`
+                : `Player health: ${Math.ceil(hud.hp)} of ${hud.maxHp}`
+            }
             aria-valuemin={0}
             aria-valuemax={hud.maxHp}
             aria-valuenow={Math.ceil(hud.hp)}
             style={{
-              borderColor: isCriticalHp ? '#F59E0B' : '#0B1020',
+              borderColor: overshieldHp > 0 ? '#3FE0E0' : isCriticalHp ? '#F59E0B' : '#0B1020',
             }}
           >
             <div
@@ -540,6 +559,18 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
                 backgroundColor: isAmberHp ? '#F59E0B' : '#34D399',
               }}
             />
+            {overshieldHp > 0 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0"
+                style={{
+                  width: `${Math.max(4, Math.round(overshieldPct / 2) * 2)}%`,
+                  backgroundColor: '#3FE0E0',
+                  borderRight: '2px solid #FFFFFF',
+                  opacity: 0.85,
+                }}
+              />
+            )}
             {/* Crisp 2px pixel segment notches at 25%, 50%, 75% */}
             <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/4 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
             <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-[#0B1020]" />
@@ -672,7 +703,11 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
                         : 'rgba(100, 116, 139, 0.18)',
                     }}
                   />
-                  <Keycap label={hud.gamepadConnected ? 'B' : 'E'} />
+                  <Keycap
+                    keyboard="E"
+                    gamepad="B"
+                    gamepadConnected={hud.gamepadConnected}
+                  />
                   <SlotIcon
                     kind={abilityIconKind}
                     color={abilityGlyphColor}
@@ -756,7 +791,12 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
                       }}
                     />
                   )}
-                  <Keycap label={superKeyLabel} inverted={superReady} />
+                  <Keycap
+                    keyboard="Q"
+                    gamepad="Y"
+                    gamepadConnected={hud.gamepadConnected}
+                    inverted={superReady}
+                  />
                   <SlotIcon
                     kind={superIconKind}
                     color={superGlyphColor}
@@ -825,7 +865,11 @@ export function ActionDeck({ hud, onDash, onSuper, onAbility, onHeightChange }: 
                       : 'rgba(100, 116, 139, 0.18)',
                   }}
                 />
-                <Keycap label={hud.gamepadConnected ? 'A' : 'SPC'} />
+                <Keycap
+                  keyboard="SPC"
+                  gamepad="A"
+                  gamepadConnected={hud.gamepadConnected}
+                />
                 <SlotIcon
                   kind={dashIconKind}
                   color={dashGlyphColor}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import compilerPixelSpriteUrl from '../assets/images/compiler_px_front_rifle.png';
 import conduitPixelSpriteUrl from '../assets/images/conduit_px_front_rifle.png';
 import type { ClassId } from '../game/classes';
@@ -7,7 +7,8 @@ import type { FactionId } from '../game/factions';
 import { getFirewallPortraitUrl } from '../game/firewallSprites';
 import { getGlitchPortraitUrl } from '../game/glitchSprites';
 import type { LoadoutSelection } from '../game/loadout';
-import type { UpgradeId } from '../game/meta';
+import { getUnlockedStartingPerks } from '../game/loot';
+import { createDefaultSeasonalCore, type UpgradeId } from '../game/meta';
 import {
   ControlMode,
   EquippedWeapon,
@@ -18,22 +19,25 @@ import {
   ROUNDS_PER_ACT,
   SavedRunSummary,
 } from '../game/types';
+import { ArchiveTerminalScreen } from './ArchiveTerminalScreen';
 import { CollectionScreen } from './CollectionScreen';
 import { DeployModeModal } from './DeployModeModal';
 import { FactionsScreen } from './FactionsScreen';
+import { InputGlyph } from './InputGlyph';
 import { PixelIcon } from './PixelIcon';
 import { SettingsScreen } from './SettingsScreen';
 import { TitleHubScene } from './TitleHubScene';
 import { UpgradeScreen } from './UpgradeScreen';
-import { WeaponCacheDeployState, WeaponCacheScreen } from './WeaponCacheScreen';
+import { CacheTab, WeaponCacheDeployState, WeaponCacheScreen } from './WeaponCacheScreen';
 
-export type TerminalTab = 'loadout' | 'perks' | 'upgrades' | 'factions' | 'settings';
+export type TerminalTab = 'loadout' | 'perks' | 'upgrades' | 'factions' | 'archive' | 'settings';
 
 const TERMINAL_TABS: ReadonlyArray<{ id: TerminalTab; label: string }> = [
   { id: 'loadout', label: 'Loadout' },
   { id: 'perks', label: 'Perks' },
   { id: 'upgrades', label: 'Upgrades' },
   { id: 'factions', label: 'Factions' },
+  { id: 'archive', label: 'Archive' },
   { id: 'settings', label: 'Settings' },
 ];
 
@@ -48,6 +52,7 @@ interface TitleOverlayProps {
   onOpenUpgrades: () => void;
   onOpenSettings: () => void;
   onSelectClass: (id: ClassId) => void;
+  onSelectStartingPerk?: (classId: ClassId, perkId: string | null) => void;
   lockedTab?: TerminalTab;
   onClose?: () => void;
   hud?: HudSnapshot;
@@ -108,6 +113,7 @@ export function TitleOverlay({
   onOpenUpgrades,
   onOpenSettings,
   onSelectClass,
+  onSelectStartingPerk,
   lockedTab,
   onClose,
   hud,
@@ -125,6 +131,24 @@ export function TitleOverlay({
   const [failedPortraits, setFailedPortraits] = useState<Partial<Record<ClassId, boolean>>>({});
   const [deployState, setDeployState] = useState<WeaponCacheDeployState | null>(null);
   const [deployModeOpen, setDeployModeOpen] = useState(false);
+  const [selectedStartingPerkId, setSelectedStartingPerkId] = useState<string | null>(
+    () => hud?.selectedStartingPerkByClass?.[classId] ?? null
+  );
+
+  useEffect(() => {
+    const saved = hud?.selectedStartingPerkByClass?.[classId] ?? null;
+    setSelectedStartingPerkId(saved);
+  }, [classId, hud?.selectedStartingPerkByClass]);
+
+  const handleSelectPerkId = (id: string | null) => {
+    setSelectedStartingPerkId(id);
+    onSelectStartingPerk?.(classId, id);
+  };
+
+  const [cacheTabRequest, setCacheTabRequest] = useState<{
+    tab: CacheTab;
+    seq: number;
+  } | null>(null);
   const hubAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const currentTab: TerminalTab = lockedTab ?? activeTab;
@@ -137,46 +161,7 @@ export function TitleOverlay({
     }
   }, [lockedTab]);
 
-  // Q / E keyboard tab cycling (and Esc when lockedTab is active)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (deployModeOpen) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-      if (lockedTab) {
-        const lower = e.key.toLowerCase();
-        if ((e.key === 'Escape' || (!e.repeat && lower === 'e')) && onClose) {
-          e.preventDefault();
-          onClose();
-        }
-        return;
-      }
-
-      const key = e.key.toLowerCase();
-      if (key === 'q' || key === 'e') {
-        e.preventDefault();
-        setActiveTab((prev) => {
-          const idx = TERMINAL_TABS.findIndex((t) => t.id === prev);
-          const safeIdx = idx >= 0 ? idx : 0;
-          const step = key === 'e' ? 1 : -1;
-          return TERMINAL_TABS[(safeIdx + step + TERMINAL_TABS.length) % TERMINAL_TABS.length].id;
-        });
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [lockedTab, onClose, deployModeOpen]);
+  // Q/E/[/] tab cycling and Esc close are handled centrally by useMenuKeyboardNav.
 
   const handleDeployStateChange = useCallback((next: WeaponCacheDeployState) => {
     setDeployState(next);
@@ -298,6 +283,24 @@ export function TitleOverlay({
   const showResumeRun = lockedTab === 'loadout' && Boolean(savedRunSummary);
   const showDeployButton = !lockedTab || lockedTab === 'loadout';
 
+  const fallbackHasUnlockedPerks = useMemo(
+    () =>
+      hud
+        ? getUnlockedStartingPerks(hud.unlockedPerkKeys, hud.perkProgress, hud.classId).length > 0
+        : false,
+    [hud]
+  );
+
+  const hasWeapon = deployState
+    ? deployState.hasWeapon
+    : (hud?.weaponChoices.length ?? 0) > 0;
+  const hasUnlockedPerks = deployState
+    ? deployState.hasUnlockedStartingPerks
+    : fallbackHasUnlockedPerks;
+  const hasStartingPerk = deployState ? deployState.hasStartingPerk : false;
+  const missingWeapon = Boolean(onPickWeapon) && !hasWeapon;
+  const missingPerk = Boolean(onPickWeapon) && hasUnlockedPerks && !hasStartingPerk;
+
   const handlePrimaryDeploy = () => {
     setDeployModeOpen(true);
   };
@@ -305,7 +308,7 @@ export function TitleOverlay({
   const handleConfirmDeployMode = (mode: GameMode) => {
     setDeployModeOpen(false);
     onSelectGameMode?.(mode);
-    if (deployState && deployState.canDeploy && onPickWeapon) {
+    if (deployState && deployState.hasWeapon && onPickWeapon) {
       const stillValid =
         !hud ||
         hud.weaponChoices.length === 0 ||
@@ -316,7 +319,8 @@ export function TitleOverlay({
       }
     }
     if (hud && hud.weaponChoices.length > 0 && onPickWeapon) {
-      onPickWeapon(hud.weaponChoices[0], null, {
+      const chosenPerk = deployState?.selectedPerk ?? null;
+      onPickWeapon(hud.weaponChoices[0], chosenPerk, {
         insurance: false,
         supplyCache: false,
         emergencyBailout: false,
@@ -327,13 +331,10 @@ export function TitleOverlay({
     onStart();
   };
 
-  const canLaunch =
-    Boolean(onPickWeapon) &&
-    ((deployState?.canDeploy ?? false) || (hud?.weaponChoices.length ?? 0) > 0);
   const showLoadoutCost = deployState?.loadoutCost ?? 0;
 
   return (
-    <div className="safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden bg-[#070a12] px-3 py-3 font-mono text-[#ECE6D4] sm:px-6 sm:py-4">
+    <div className="safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden bg-[var(--ui-bg)] px-3 py-3 font-mono text-[var(--ui-text)] sm:px-6 sm:py-4">
       {/* Live Hub background scene */}
       <TitleHubScene
         factionId={factionId}
@@ -349,22 +350,23 @@ export function TitleOverlay({
       {/* Subtle scrim so the centered desktop terminal reads cleanly over the live Hub */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-[1] bg-[#050811]/62 backdrop-blur-[1.5px]"
+        className="pointer-events-none absolute inset-0 z-[1]"
+        style={{ backgroundColor: 'color-mix(in srgb, var(--ui-bg) 62%, transparent)' }}
       />
 
       {/* Uniform centered desktop terminal frame */}
       <section
         aria-label="Crucible Terminal"
-        className="px-panel relative z-10 flex h-[min(92dvh,800px)] w-full max-w-[1120px] flex-col overflow-hidden rounded-none border-2 border-neutral-700 bg-[#0b101a]/92 shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
+        className="ui-panel relative z-10 flex h-[min(92dvh,800px)] w-full max-w-[1120px] flex-col overflow-hidden"
       >
         {/* Top Terminal Bar */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b-2 border-neutral-800 bg-[#070b14]/95 px-4 py-2.5">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b-2 border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-4 py-2.5">
           {/* Left: Compact Brand Title */}
           <div className="flex min-w-0 items-center gap-3">
             <h1 className="ms-header animate-title-glitch shrink-0 text-[18px] tracking-widest uppercase text-[#ECE6D4] sm:text-[20px]">
               Rampant
             </h1>
-            <span className="hidden truncate font-mono text-[12.5px] uppercase tracking-[0.12em] text-neutral-400 md:inline">
+            <span className="hidden truncate font-mono text-[12.5px] uppercase tracking-[0.12em] text-[var(--ui-text-dim)] md:inline">
               {lockedTab ? activeTabMeta.label : 'The Crucible'}
             </span>
           </div>
@@ -375,17 +377,20 @@ export function TitleOverlay({
               aria-label="Terminal sections"
               className="order-3 flex w-full items-center justify-center gap-1 sm:order-2 sm:w-auto"
             >
-              <span
-                aria-hidden="true"
-                className="px-tag mr-1 hidden rounded-none border border-neutral-700 bg-[#090d16] px-1.5 py-0.5 font-mono text-[11.5px] font-bold text-neutral-400 lg:inline-block"
-              >
-                {gamepadConnected ? 'LB' : 'Q'}
-              </span>
+              <InputGlyph
+                keyboard="Q"
+                gamepad="LB"
+                gamepadConnected={gamepadConnected}
+                size="md"
+                className={`mr-1 hidden lg:inline-flex ${
+                  gamepadConnected ? '' : 'text-[var(--ui-text-dim)]'
+                }`}
+              />
 
               <div
                 role="tablist"
                 aria-label="Main terminal tabs"
-                className="grid flex-1 grid-cols-5 gap-1 border border-neutral-800 bg-[#050811] p-0.5 sm:flex sm:flex-none"
+                className="ui-panel-inner grid flex-1 grid-cols-6 gap-1 p-0.5 sm:flex sm:flex-none"
               >
                 {TERMINAL_TABS.map((tab) => {
                   const isActive = currentTab === tab.id;
@@ -399,15 +404,8 @@ export function TitleOverlay({
                       aria-selected={isActive}
                       aria-controls={`terminal-panel-${tab.id}`}
                       onClick={() => setActiveTab(tab.id)}
-                      style={
-                        isActive
-                          ? { borderColor: 'var(--fx-primary)', color: '#ECE6D4' }
-                          : undefined
-                      }
-                      className={`ms-header px-btn flex h-8 items-center justify-center whitespace-nowrap rounded-none border px-2.5 text-[12px] font-bold uppercase tracking-wider transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] sm:px-3.5 sm:text-[12.5px] ${
-                        isActive
-                          ? 'bg-[#11192a]'
-                          : 'border-transparent bg-transparent text-neutral-400 hover:border-neutral-700 hover:text-[#ECE6D4]'
+                      className={`ms-header ui-tab flex h-8 items-center justify-center whitespace-nowrap px-1.5 text-[10.5px] font-bold uppercase tracking-wider sm:px-3.5 sm:text-[12.5px] ${
+                        isActive ? 'ui-tab-active' : ''
                       }`}
                     >
                       {tab.label}
@@ -416,16 +414,19 @@ export function TitleOverlay({
                 })}
               </div>
 
-              <span
-                aria-hidden="true"
-                className="px-tag ml-1 hidden rounded-none border border-neutral-700 bg-[#090d16] px-1.5 py-0.5 font-mono text-[11.5px] font-bold text-neutral-400 lg:inline-block"
-              >
-                {gamepadConnected ? 'RB' : 'E'}
-              </span>
+              <InputGlyph
+                keyboard="E"
+                gamepad="RB"
+                gamepadConnected={gamepadConnected}
+                size="md"
+                className={`ml-1 hidden lg:inline-flex ${
+                  gamepadConnected ? '' : 'text-[var(--ui-text-dim)]'
+                }`}
+              />
             </nav>
           ) : (
             <div className="order-2 flex items-center gap-2">
-              <span className="ms-header text-sm uppercase tracking-wider text-[#ECE6D4]">
+              <span className="ms-header text-sm uppercase tracking-wider text-[var(--ui-text)]">
                 {activeTabMeta.label}
               </span>
             </div>
@@ -434,10 +435,10 @@ export function TitleOverlay({
           {/* Right: Shards + optional Close when lockedTab is set */}
           <div className="order-2 flex shrink-0 items-center gap-3 sm:order-3">
             <div
-              className="flex items-center gap-1.5 font-mono text-[12.5px] font-bold tabular-nums text-[#ECE6D4]"
+              className="flex items-center gap-1.5 font-mono text-[12.5px] font-bold tabular-nums text-[var(--ui-text)]"
               aria-label={`Banked Shards: ${bankedShards}`}
             >
-              <PixelIcon name="gem" className="h-3.5 w-3.5" style={{ color: 'var(--fx-primary)' }} />
+              <PixelIcon name="gem" className="h-3.5 w-3.5" style={{ color: 'var(--ui-accent)' }} />
               <span>{bankedShards}</span>
             </div>
 
@@ -446,12 +447,15 @@ export function TitleOverlay({
                 type="button"
                 onClick={onClose}
                 aria-label="Close terminal"
-                className="ms-header px-btn flex h-8 items-center gap-1.5 rounded-none border border-neutral-600 bg-[#090d16] px-2.5 text-[12px] font-bold uppercase text-neutral-200 transition hover:border-neutral-400 hover:text-[#ECE6D4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+                className="ms-header ui-btn-secondary flex h-8 items-center gap-1.5 px-2.5 text-[12px] font-bold uppercase"
               >
                 <span>Close</span>
-                <span className="font-mono text-[11px] text-neutral-400">
-                  {gamepadConnected ? 'B' : 'ESC'}
-                </span>
+                <InputGlyph
+                  keyboard="ESC"
+                  gamepad="B"
+                  gamepadConnected={gamepadConnected}
+                  className={gamepadConnected ? '' : 'text-[var(--ui-text-dim)]'}
+                />
               </button>
             )}
           </div>
@@ -468,12 +472,12 @@ export function TitleOverlay({
             <div className="flex h-full min-h-0 flex-col gap-3">
               {/* Saved Run Resume Strip (Tether Portal only) */}
               {showResumeRun && savedRunSummary && (
-                <div className="px-panel-inner flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-none border border-amber-500/60 bg-[#121622]/90 px-3.5 py-2.5">
+                <div className="ui-panel-inner flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-[var(--ui-warn)] bg-[var(--ui-warn-bg)] px-3.5 py-2.5">
                   <div className="min-w-0">
-                    <div className="font-mono text-[13px] font-bold uppercase tracking-wider text-amber-300">
+                    <div className="font-mono text-[13px] font-bold uppercase tracking-wider text-[var(--ui-warn)]">
                       Active Run Suspended
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-[14px] text-neutral-200">
+                    <div className="mt-0.5 truncate font-mono text-[14px] text-[var(--ui-text)]">
                       {stageLabel} · {savedRunSummary.shards} Shards · {savedRunSummary.perkCount}{' '}
                       {savedRunSummary.perkCount === 1 ? 'perk' : 'perks'}
                       {savedRunSummary.contractTitle ? ` · ${savedRunSummary.contractTitle}` : ''}
@@ -483,7 +487,7 @@ export function TitleOverlay({
                     <button
                       type="button"
                       onClick={onResume}
-                      className="ms-header ms-btn-hub-primary flex h-9 items-center gap-1.5 rounded-none px-4 text-[13px] font-bold uppercase tracking-wider text-[#06090f] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+                      className="ms-header ui-btn flex h-9 items-center gap-1.5 px-4 text-[13px] font-bold uppercase tracking-wider"
                     >
                       <PixelIcon name="rotate-cw" className="h-3.5 w-3.5" />
                       Resume
@@ -491,7 +495,7 @@ export function TitleOverlay({
                     <button
                       type="button"
                       onClick={onAbandon}
-                      className="ms-header px-btn flex h-9 items-center gap-1.5 rounded-none border border-neutral-600 bg-[#090d16] px-3 text-[12.5px] font-bold uppercase tracking-wider text-neutral-300 transition hover:border-red-400 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+                      className="ms-header ui-btn-danger flex h-9 items-center gap-1.5 px-3 text-[12.5px] font-bold uppercase tracking-wider"
                     >
                       <PixelIcon name="trash" className="h-3.5 w-3.5" />
                       Abandon
@@ -505,11 +509,11 @@ export function TitleOverlay({
                 {/* Class column */}
                 <aside
                   aria-label="Class selector"
-                  className="flex shrink-0 flex-col gap-2 md:w-[300px] md:border-r-2 md:border-neutral-800/90 md:pr-4"
+                  className="flex shrink-0 flex-col gap-2 md:w-[300px] md:border-r-2 md:border-[var(--ui-outline)] md:pr-4"
                 >
-                  <div className="flex items-center justify-between font-mono text-[13px] uppercase tracking-[0.12em] text-neutral-400">
+                  <div className="flex items-center justify-between font-mono text-[13px] uppercase tracking-[0.12em] text-[var(--ui-text-dim)]">
                     <span>Operative Class</span>
-                    <span style={{ color: 'var(--fx-primary)' }}>
+                    <span style={{ color: 'var(--ui-accent)' }}>
                       {CLASS_CARD_DEFS.find((c) => c.id === classId)?.subtitle}
                     </span>
                   </div>
@@ -527,19 +531,14 @@ export function TitleOverlay({
                           disabled={cls.locked}
                           aria-pressed={isSelected}
                           onClick={() => onSelectClass(cls.id)}
-                          style={isSelected ? { borderColor: 'var(--fx-primary)' } : undefined}
-                          className={`px-card flex items-start gap-2.5 rounded-none border-2 p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)] ${
-                            cls.locked
-                              ? 'cursor-not-allowed border-neutral-900 bg-[#06090f] opacity-50'
-                              : isSelected
-                              ? 'bg-[#101829] text-[#ECE6D4]'
-                              : 'border-neutral-800 bg-[#080c15] text-neutral-400 hover:border-neutral-600 hover:text-[#ECE6D4]'
+                          className={`ui-card flex items-start gap-2.5 p-2.5 text-left ${
+                            isSelected ? 'ui-card-selected' : ''
                           }`}
                         >
                           <div
-                            className="px-slot flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-none border bg-[#060910]"
+                            className="ui-panel-inner flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden border bg-[var(--ui-bg)]"
                             style={{
-                              borderColor: isSelected ? 'var(--fx-primary)' : 'rgb(64,64,64)',
+                              borderColor: isSelected ? 'var(--ui-accent)' : 'var(--ui-panel-edge)',
                             }}
                           >
                             {portraitFailed ? (
@@ -552,7 +551,7 @@ export function TitleOverlay({
                                     : 'zap'
                                 }
                                 className="h-4.5 w-4.5"
-                                style={{ color: isSelected ? 'var(--fx-primary)' : undefined }}
+                                style={{ color: isSelected ? 'var(--ui-accent)' : undefined }}
                               />
                             ) : (
                               <img
@@ -569,18 +568,18 @@ export function TitleOverlay({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="truncate font-mono text-[13.5px] font-bold text-[#ECE6D4]">
+                              <span className="truncate font-mono text-[13.5px] font-bold text-[var(--ui-text)]">
                                 {cls.name}
                               </span>
                               <div className="flex shrink-0 items-center gap-1">
                                 {isMastered && (
                                   <span
                                     title={`Mastered: ${mastery.bonusLabel} (All Classes)`}
-                                    className="px-tag rounded-none border px-1 py-0.25 font-mono text-[9.5px] font-bold uppercase tracking-wider"
+                                    className="ui-tag px-1 py-0.25 font-mono text-[9.5px] font-bold uppercase tracking-wider"
                                     style={{
                                       borderColor: mastery.color,
                                       color: mastery.color,
-                                      backgroundColor: 'rgba(6, 9, 16, 0.9)',
+                                      backgroundColor: 'var(--ui-bg)',
                                     }}
                                   >
                                     ★
@@ -590,18 +589,18 @@ export function TitleOverlay({
                                   <PixelIcon
                                     name="check"
                                     className="h-3.5 w-3.5 shrink-0"
-                                    style={{ color: 'var(--fx-primary)' }}
+                                    style={{ color: 'var(--ui-accent)' }}
                                   />
                                 )}
                               </div>
                             </div>
                             <div
                               className="font-mono text-[12px]"
-                              style={{ color: isSelected ? 'var(--fx-primary)' : '#a3a3a3' }}
+                              style={{ color: isSelected ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
                             >
                               {cls.subtitle}
                             </div>
-                            <p className="mt-1 hidden font-mono text-[12px] leading-snug text-neutral-400 md:line-clamp-2">
+                            <p className="mt-1 hidden font-mono text-[12px] leading-snug text-[var(--ui-text-dim)] md:line-clamp-2">
                               {cls.description}
                             </p>
                           </div>
@@ -611,10 +610,10 @@ export function TitleOverlay({
                   </div>
 
                   {/* Roster Mastery Account-Wide Bonuses */}
-                  <div className="px-panel-inner shrink-0 rounded-none border border-neutral-800 bg-[#070a12] px-2.5 py-2">
+                  <div className="ui-panel-inner shrink-0 px-2.5 py-2">
                     <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] font-bold uppercase tracking-wider">
-                      <span className="text-neutral-300">Roster Mastery</span>
-                      <span className="tabular-nums text-amber-300">
+                      <span className="text-[var(--ui-text-dim)]">Roster Mastery</span>
+                      <span className="tabular-nums text-[var(--ui-warn)]">
                         {CLASS_MASTERY_ORDER.filter((cid) => hud?.masteredClasses?.includes(cid)).length}/
                         {CLASS_MASTERY_ORDER.length}
                       </span>
@@ -633,9 +632,9 @@ export function TitleOverlay({
                             }
                             className="flex items-center justify-between gap-2 rounded-none border px-2 py-1 font-mono text-[11px]"
                             style={{
-                              borderColor: active ? def.color : 'rgba(64,64,64,0.45)',
-                              backgroundColor: active ? 'rgba(15, 23, 42, 0.85)' : '#06090f',
-                              color: active ? '#ECE6D4' : '#737373',
+                              borderColor: active ? def.color : 'var(--ui-locked-border)',
+                              backgroundColor: active ? 'var(--ui-panel-soft)' : 'var(--ui-locked-bg)',
+                              color: active ? 'var(--ui-text)' : 'var(--ui-locked-text)',
                             }}
                           >
                             <span className="truncate font-bold">
@@ -644,7 +643,7 @@ export function TitleOverlay({
                             </span>
                             <span
                               className="shrink-0 font-bold tabular-nums"
-                              style={{ color: active ? def.color : '#525252' }}
+                              style={{ color: active ? def.color : 'var(--ui-locked)' }}
                             >
                               {def.shortBonus}
                             </span>
@@ -677,9 +676,15 @@ export function TitleOverlay({
                       onReroll={onRerollWeapons}
                       onBack={() => {}}
                       gamepadConnected={hud.gamepadConnected}
+                      showTabKeycaps={Boolean(lockedTab)}
+                      requestedTab={cacheTabRequest}
+                      selectedPerkId={selectedStartingPerkId}
+                      onSelectPerkId={handleSelectPerkId}
+                      selectedStartingPerkByClass={hud.selectedStartingPerkByClass}
+                      onSelectStartingPerk={onSelectStartingPerk}
                     />
                   ) : (
-                    <div className="flex h-full items-center justify-center border border-neutral-800 bg-[#070a12] p-6 text-center font-mono text-[14px] text-neutral-400">
+                    <div className="ui-panel-inner flex h-full items-center justify-center p-6 text-center font-mono text-[14px] text-[var(--ui-text-dim)]">
                       Press Deploy to open the Weapon Cache and launch your run.
                     </div>
                   )}
@@ -695,13 +700,15 @@ export function TitleOverlay({
                 unlockedPerkKeys={hud.unlockedPerkKeys}
                 perkProgress={hud.perkProgress}
                 onBack={() => setActiveTab('loadout')}
+                showTabKeycaps={Boolean(lockedTab)}
+                gamepadConnected={gamepadConnected}
               />
             ) : (
               <div className="flex h-full items-center justify-center">
                 <button
                   type="button"
                   onClick={onOpenUpgrades}
-                  className="ms-header px-btn border-2 border-neutral-600 px-4 py-2 text-xs uppercase"
+                  className="ms-header ui-btn-secondary px-4 py-2 text-xs uppercase"
                 >
                   Open Perks
                 </button>
@@ -724,7 +731,7 @@ export function TitleOverlay({
                 <button
                   type="button"
                   onClick={onOpenUpgrades}
-                  className="ms-header px-btn border-2 border-neutral-600 px-4 py-2 text-xs uppercase"
+                  className="ms-header ui-btn-secondary px-4 py-2 text-xs uppercase"
                 >
                   Open Upgrades
                 </button>
@@ -745,12 +752,20 @@ export function TitleOverlay({
                 <button
                   type="button"
                   onClick={onOpenUpgrades}
-                  className="ms-header px-btn border-2 border-neutral-600 px-4 py-2 text-xs uppercase"
+                  className="ms-header ui-btn-secondary px-4 py-2 text-xs uppercase"
                 >
                   Open Factions
                 </button>
               </div>
             ))}
+
+          {currentTab === 'archive' && (
+            <ArchiveTerminalScreen
+              embedded
+              seasonalCore={hud?.seasonalCore ?? createDefaultSeasonalCore()}
+              onBack={() => setActiveTab('loadout')}
+            />
+          )}
 
           {currentTab === 'settings' &&
             (hud && onSelectControlMode && onToggleMute && onResetAll ? (
@@ -769,7 +784,7 @@ export function TitleOverlay({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="ms-header px-btn border-2 border-neutral-600 px-4 py-2 text-xs uppercase"
+                  className="ms-header ui-btn-secondary px-4 py-2 text-xs uppercase"
                 >
                   Open Settings
                 </button>
@@ -778,19 +793,19 @@ export function TitleOverlay({
         </div>
 
         {/* Anchored Terminal Footer: Lore Log + Primary DEPLOY Action */}
-        <footer className="flex shrink-0 items-center justify-between gap-4 border-t-2 border-neutral-800 bg-[#070b14]/95 px-4 py-2.5">
+        <footer className="flex shrink-0 items-center justify-between gap-4 border-t-2 border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-4 py-2.5">
           <p
             aria-live="off"
-            className="min-w-0 flex-1 truncate font-mono text-[13px] text-neutral-400"
+            className="min-w-0 flex-1 truncate font-mono text-[13px] text-[var(--ui-text-dim)]"
           >
-            <span className="mr-1.5" style={{ color: 'var(--fx-primary)' }} aria-hidden="true">
+            <span className="mr-1.5" style={{ color: 'var(--ui-accent)' }} aria-hidden="true">
               &gt;
             </span>
             <span>{visibleLog}</span>
             {!logState.reduced && (
               <span
                 className="ms-terminal-cursor ml-0.5 inline-block h-[10px] w-[5px] align-[-1px]"
-                style={{ backgroundColor: 'var(--fx-primary)' }}
+                style={{ backgroundColor: 'var(--ui-accent)' }}
                 aria-hidden="true"
               />
             )}
@@ -802,7 +817,7 @@ export function TitleOverlay({
                 <button
                   type="button"
                   onClick={onResume}
-                  className="ms-header ms-btn-hub-primary flex h-10 min-w-[164px] items-center justify-center gap-2 rounded-none px-5 text-[13px] font-bold uppercase tracking-wider text-[#06090f] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4]"
+                  className="ms-header ui-btn flex h-10 min-w-[164px] items-center justify-center gap-2 px-5 text-[13px] font-bold uppercase tracking-wider"
                 >
                   <PixelIcon name="rotate-cw" className="h-4 w-4" />
                   <span>Resume Run</span>
@@ -811,17 +826,12 @@ export function TitleOverlay({
                 <button
                   type="button"
                   onClick={handlePrimaryDeploy}
-                  disabled={Boolean(onPickWeapon) && !canLaunch}
-                  className={`ms-header ms-btn-hub-primary flex h-10 min-w-[164px] items-center justify-center gap-2 rounded-none px-5 text-[13px] font-bold uppercase tracking-wider text-[#06090f] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ECE6D4] ${
-                    Boolean(onPickWeapon) && !canLaunch
-                      ? 'cursor-not-allowed opacity-50'
-                      : 'hover:brightness-110'
-                  }`}
+                  className="ms-header ui-btn flex h-10 min-w-[164px] items-center justify-center gap-2 px-5 text-[13px] font-bold uppercase tracking-wider"
                 >
                   <PixelIcon name="play" className="h-4 w-4" />
                   <span>Deploy</span>
                   {showLoadoutCost > 0 && (
-                    <span className="ml-0.5 inline-flex items-center gap-1 rounded-none bg-black/20 px-1.5 py-0.5 font-mono text-[12.5px] font-bold tabular-nums">
+                    <span className="ui-tag ml-0.5 inline-flex items-center gap-1 bg-[var(--ui-bg)] px-1.5 py-0.5 font-mono text-[12.5px] font-bold tabular-nums text-[var(--ui-text)]">
                       <PixelIcon name="gem" className="h-3 w-3" />
                       {showLoadoutCost}
                     </span>
@@ -834,7 +844,23 @@ export function TitleOverlay({
       </section>
       <DeployModeModal
         open={deployModeOpen}
+        gameMode={hud?.gameMode ?? 'boss_lair'}
         loadoutCost={showLoadoutCost}
+        activeConsumablesCount={deployState?.activeConsumablesCount ?? 0}
+        weaponName={deployState?.weaponName ?? null}
+        selectedPerk={deployState?.selectedPerk ?? null}
+        hasUnlockedPerks={hasUnlockedPerks}
+        missingWeapon={missingWeapon}
+        missingPerk={missingPerk}
+        gamepadConnected={gamepadConnected}
+        onGoToSelection={(target) => {
+          setDeployModeOpen(false);
+          setActiveTab('loadout');
+          setCacheTabRequest((prev) => ({
+            tab: target,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+        }}
         onConfirm={handleConfirmDeployMode}
         onCancel={() => setDeployModeOpen(false)}
       />
