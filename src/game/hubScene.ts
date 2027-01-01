@@ -45,21 +45,45 @@ import {
   type HubSceneryProp,
 } from './hubEnvironment';
 import {
+  drawChorusAtmosphere,
+  drawChorusProp,
+  ensureChorusEnvironment,
+  renderChorusEnvironmentBase,
+  type ChorusEnvironmentData,
+  type ChorusProp,
+} from './chorusRoom';
+import {
+  drawHarvestAtmosphere,
+  drawHarvestProp,
+  ensureHarvestEnvironment,
+  renderHarvestEnvironmentBase,
+  type HarvestEnvironmentData,
+  type HarvestProp,
+} from './harvestRoom';
+import {
+  buildChorusRoomLayout,
+  buildHarvestRoomLayout,
   buildHubLayout,
   buildHubLayoutForRoom,
   buildMendersRoomLayout,
   findClosestHubInteractable,
   getActiveHubRoomArena,
+  getChorusRoomArena,
+  getHarvestRoomArena,
   getMendersRoomArena,
+  isHubInteractableAllowed,
   type HubInteractableInstance,
   type HubRect,
   type HubRoomId,
   type HubTargetTab,
 } from './hubObjects';
+import type { OnboardingStep } from './meta';
 import {
   drawArchiveTerminal,
+  drawChorusSpireItem,
   drawCollections,
   drawDoor,
+  drawHarvestBenchItem,
   drawHubActivePrompt,
   drawHubInspectQuote,
   drawHubMinimap,
@@ -71,6 +95,14 @@ import {
   drawTetherPortal,
   drawUpgradesTerminal,
 } from './hubRenderer';
+import {
+  buildHubTunerInteractable,
+  drawHubTuner,
+  drawHubTunerMarker,
+  getHubTunerPlacement,
+  preloadTunerSprites,
+  type HubTunerPlacement,
+} from './hubTuner';
 import {
   drawMendersAtmosphere,
   drawMendersDecorProp,
@@ -148,6 +180,7 @@ export interface HubState {
   activeInteractable: HubInteractableInstance | null;
   portalWasInRange: boolean;
   portalChargeTimer: number;
+  portalProgress: number;
   ambientParticles: HubAmbientParticle[];
   ambientSpawnTimer: number;
   fadePhase: 'none' | 'out' | 'in';
@@ -156,6 +189,8 @@ export interface HubState {
   transitionTargetRoom: HubRoomId | null;
   inspectQuote: string | null;
   inspectQuoteTimer: number;
+  onboardingStep: OnboardingStep;
+  tunerDialogueActive: boolean;
 }
 
 export function createHubState(): HubState {
@@ -176,6 +211,7 @@ export function createHubState(): HubState {
     activeInteractable: null,
     portalWasInRange: false,
     portalChargeTimer: 0,
+    portalProgress: 0,
     ambientParticles: [],
     ambientSpawnTimer: 0.08,
     fadePhase: 'none',
@@ -184,7 +220,26 @@ export function createHubState(): HubState {
     transitionTargetRoom: null,
     inspectQuote: null,
     inspectQuoteTimer: 0,
+    onboardingStep: 'done',
+    tunerDialogueActive: false,
   };
+}
+
+function findActiveHubInteractableForState(
+  state: HubState,
+  roomArena: ArenaRect
+): HubInteractableInstance | null {
+  if (state.onboardingStep === 'hub_intro') {
+    if (state.roomId !== 'hub' || state.tunerDialogueActive) return null;
+    const tuner = getHubTunerPlacement(roomArena, state.items);
+    if (!tuner) return null;
+    const tunerItem = buildHubTunerInteractable(tuner);
+    return findClosestHubInteractable([tunerItem], state.playerX, state.playerY);
+  }
+  const allowed = state.items.filter((item) =>
+    isHubInteractableAllowed(item, state.onboardingStep)
+  );
+  return findClosestHubInteractable(allowed, state.playerX, state.playerY);
 }
 
 export function syncHubArena(state: HubState, arena: ArenaRect): void {
@@ -195,7 +250,7 @@ export function syncHubArena(state: HubState, arena: ArenaRect): void {
     return;
   }
   clampHubPlayer(state, roomArena);
-  state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+  state.activeInteractable = findActiveHubInteractableForState(state, roomArena);
   state.portalWasInRange = state.roomId === 'hub' && state.activeInteractable?.id === 'tether_portal';
 }
 
@@ -215,9 +270,10 @@ export function resetHubPlayerPosition(state: HubState, arena: ArenaRect): void 
   state.facingDir = 1;
   state.initialized = true;
   clampHubPlayer(state, arena);
-  state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+  state.activeInteractable = findActiveHubInteractableForState(state, arena);
   state.portalWasInRange = state.activeInteractable?.id === 'tether_portal';
   state.portalChargeTimer = 0;
+  state.portalProgress = 0;
   state.ambientParticles.length = 0;
   state.ambientSpawnTimer = 0.08;
   state.fadePhase = 'none';
@@ -234,11 +290,23 @@ export function resetHubPlayerPosition(state: HubState, arena: ArenaRect): void 
  */
 export function interactHubObject(
   state: HubState,
-  onOpenTab: (tab: HubTargetTab) => void
+  onOpenTab: (tab: HubTargetTab) => void,
+  onTalkTuner?: () => void
 ): boolean {
   if (state.fadePhase === 'out') return false;
   const item = state.activeInteractable;
   if (!item) return false;
+  if (!isHubInteractableAllowed(item, state.onboardingStep)) return false;
+
+  if (item.action === 'talk_tuner') {
+    if (onTalkTuner) {
+      state.inspectQuote = null;
+      state.inspectQuoteTimer = 0;
+      onTalkTuner();
+      return true;
+    }
+    return false;
+  }
 
   if (item.action === 'enter_room' && item.targetRoom && item.targetRoom !== state.roomId) {
     state.inspectQuote = null;
@@ -314,6 +382,7 @@ function clampHubPlayer(state: HubState, arena: ArenaRect): void {
   state.playerY = Math.max(arena.y + margin, Math.min(arena.y + arena.h - margin, state.playerY));
 
   for (const item of state.items) {
+    if (item.kind === 'tether_portal') continue;
     const pushed = resolveCircleRectPush(state.playerX, state.playerY, HUB_PLAYER_RADIUS, item.rect);
     state.playerX = pushed.x;
     state.playerY = pushed.y;
@@ -323,6 +392,20 @@ function clampHubPlayer(state: HubState, arena: ArenaRect): void {
     const pushed = resolveCircleRectPush(state.playerX, state.playerY, HUB_PLAYER_RADIUS, col);
     state.playerX = pushed.x;
     state.playerY = pushed.y;
+  }
+
+  if (state.roomId === 'hub') {
+    const tuner = getHubTunerPlacement(arena, state.items);
+    if (tuner) {
+      const pushed = resolveCircleRectPush(
+        state.playerX,
+        state.playerY,
+        HUB_PLAYER_RADIUS,
+        tuner.collider
+      );
+      state.playerX = pushed.x;
+      state.playerY = pushed.y;
+    }
   }
 
   state.playerX = Math.max(arena.x + margin, Math.min(arena.x + arena.w - margin, state.playerX));
@@ -346,6 +429,7 @@ export function updateHubScene(
     state.fadeTimer += dt;
     state.fadeAlpha = Math.min(1, Math.ceil((state.fadeTimer / HUB_FADE_OUT_DUR) * 4) / 4);
     if (state.fadeTimer >= HUB_FADE_OUT_DUR && state.transitionTargetRoom) {
+      const prevRoom = state.roomId;
       const nextRoom = state.transitionTargetRoom;
       state.roomId = nextRoom;
       state.transitionTargetRoom = null;
@@ -353,6 +437,7 @@ export function updateHubScene(
       state.inspectQuote = null;
       state.inspectQuoteTimer = 0;
       state.portalChargeTimer = 0;
+      state.portalProgress = 0;
       state.portalWasInRange = false;
       state.sceneryColliders = [];
 
@@ -366,6 +451,38 @@ export function updateHubScene(
         state.playerY = exitDoor ? exitDoor.cy : Math.round(nextArena.y + nextArena.h / 2);
         state.view = 'side';
         state.facingDir = -1;
+      } else if (nextRoom === 'harvest') {
+        const exitDoor = state.items.find((i) => i.id === 'door_harvest_exit');
+        state.playerX = exitDoor ? exitDoor.cx : Math.round(nextArena.x + nextArena.w / 2);
+        state.playerY = exitDoor
+          ? exitDoor.rect.y + exitDoor.rect.h + HUB_PLAYER_RADIUS + 12
+          : Math.round(nextArena.y + 46);
+        state.view = 'front';
+        state.facingDir = 1;
+      } else if (nextRoom === 'chorus') {
+        const exitDoor = state.items.find((i) => i.id === 'door_chorus_exit');
+        state.playerX = exitDoor
+          ? exitDoor.rect.x + exitDoor.rect.w + HUB_PLAYER_RADIUS + 14
+          : Math.round(nextArena.x + 48);
+        state.playerY = exitDoor ? exitDoor.cy : Math.round(nextArena.y + nextArena.h / 2);
+        state.view = 'side';
+        state.facingDir = 1;
+      } else if (prevRoom === 'harvest') {
+        const harvestDoor = state.items.find((i) => i.id === 'door_harvest');
+        state.playerX = harvestDoor ? harvestDoor.cx : Math.round(nextArena.x + nextArena.w / 2);
+        state.playerY = harvestDoor
+          ? harvestDoor.rect.y - HUB_PLAYER_RADIUS - 14
+          : Math.round(nextArena.y + nextArena.h - 48);
+        state.view = 'back';
+        state.facingDir = 1;
+      } else if (prevRoom === 'chorus') {
+        const chorusDoor = state.items.find((i) => i.id === 'door_chorus');
+        state.playerX = chorusDoor
+          ? chorusDoor.rect.x - HUB_PLAYER_RADIUS - 14
+          : Math.round(nextArena.x + nextArena.w - 48);
+        state.playerY = chorusDoor ? chorusDoor.cy : Math.round(nextArena.y + nextArena.h / 2);
+        state.view = 'side';
+        state.facingDir = -1;
       } else {
         const mendersDoor = state.items.find((i) => i.id === 'door_menders');
         state.playerX = mendersDoor
@@ -376,11 +493,7 @@ export function updateHubScene(
         state.facingDir = 1;
       }
       clampHubPlayer(state, nextArena);
-      state.activeInteractable = findClosestHubInteractable(
-        state.items,
-        state.playerX,
-        state.playerY
-      );
+      state.activeInteractable = findActiveHubInteractableForState(state, nextArena);
       state.fadePhase = 'in';
       state.fadeTimer = 0;
       state.fadeAlpha = 1;
@@ -409,7 +522,7 @@ export function updateHubScene(
   if (frozen) {
     state.vx = 0;
     state.vy = 0;
-    state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+    state.activeInteractable = findActiveHubInteractableForState(state, roomArena);
     state.inspectQuote = null;
     state.inspectQuoteTimer = 0;
     return;
@@ -437,7 +550,7 @@ export function updateHubScene(
   }
 
   clampHubPlayer(state, roomArena);
-  state.activeInteractable = findClosestHubInteractable(state.items, state.playerX, state.playerY);
+  state.activeInteractable = findActiveHubInteractableForState(state, roomArena);
 
   if (state.inspectQuoteTimer > 0) {
     state.inspectQuoteTimer = Math.max(0, state.inspectQuoteTimer - dt);
@@ -448,9 +561,14 @@ export function updateHubScene(
   }
 
   if (state.roomId === 'hub') {
-    const inPortalRange = state.activeInteractable?.id === 'tether_portal';
-    if (inPortalRange && !state.portalWasInRange) {
-      state.portalChargeTimer = 0.24; // 3 stepped frames at 0.08s each
+    const portalAllowed = state.onboardingStep !== 'hub_intro' && state.onboardingStep !== 'faction_tour';
+    const inPortalRange = portalAllowed && state.activeInteractable?.id === 'tether_portal';
+    if (inPortalRange) {
+      // Code and beam grow progressively clockwise like extraction
+      state.portalProgress = Math.min(1, state.portalProgress + dt / 1.4);
+    } else {
+      // Decays smoothly back to 0 when stepping away
+      state.portalProgress = Math.max(0, state.portalProgress - dt * 1.8);
     }
     state.portalWasInRange = inPortalRange;
     updateHubAmbientParticles(state, dt, arena);
@@ -1003,10 +1121,21 @@ function drawHubPlayerSprite(
 
 interface HubSortEntry {
   sortY: number;
-  kind: 'prop' | 'menders_prop' | 'menders_decor' | 'interactable' | 'player';
+  kind:
+    | 'prop'
+    | 'menders_prop'
+    | 'menders_decor'
+    | 'harvest_prop'
+    | 'chorus_prop'
+    | 'interactable'
+    | 'tuner'
+    | 'player';
   prop?: HubSceneryProp;
   mendersProp?: MendersProp;
   mendersDecorProp?: MendersDecorProp;
+  harvestProp?: HarvestProp;
+  chorusProp?: ChorusProp;
+  tuner?: HubTunerPlacement;
   item?: HubInteractableInstance;
 }
 
@@ -1028,11 +1157,22 @@ export function renderHubScene(
 ): void {
   const activeId = state.activeInteractable?.id ?? null;
   const mendersArena = getMendersRoomArena(arena);
-  const roomArena = state.roomId === 'menders' ? mendersArena : arena;
+  const harvestArena = getHarvestRoomArena(arena);
+  const chorusArena = getChorusRoomArena(arena);
+  const roomArena =
+    state.roomId === 'menders'
+      ? mendersArena
+      : state.roomId === 'harvest'
+        ? harvestArena
+        : state.roomId === 'chorus'
+          ? chorusArena
+          : arena;
   ctx.imageSmoothingEnabled = false;
 
   hubSortList.length = 0;
   let mendersShrineCenter: { x: number; y: number } | null = null;
+  let harvestEnv: HarvestEnvironmentData | null = null;
+  let chorusEnv: ChorusEnvironmentData | null = null;
 
   if (state.roomId === 'menders') {
     const mEnv = ensureMendersEnvironment(viewW, viewH, arena, mendersArena, state.items);
@@ -1057,6 +1197,36 @@ export function renderHubScene(
         mendersDecorProp: mDecor,
       });
     }
+  } else if (state.roomId === 'harvest') {
+    const hEnv = ensureHarvestEnvironment(viewW, viewH, harvestArena, state.items);
+    harvestEnv = hEnv;
+    state.sceneryColliders = hEnv.colliders;
+    renderHarvestEnvironmentBase(ctx, hEnv, state.worldTime, reducedMotion);
+    ctx.imageSmoothingEnabled = false;
+
+    for (let i = 0; i < hEnv.props.length; i++) {
+      const hProp = hEnv.props[i];
+      hubSortList.push({
+        sortY: hProp.sortY,
+        kind: 'harvest_prop',
+        harvestProp: hProp,
+      });
+    }
+  } else if (state.roomId === 'chorus') {
+    const cEnv = ensureChorusEnvironment(viewW, viewH, chorusArena, state.items);
+    chorusEnv = cEnv;
+    state.sceneryColliders = cEnv.colliders;
+    renderChorusEnvironmentBase(ctx, cEnv, state.worldTime, reducedMotion);
+    ctx.imageSmoothingEnabled = false;
+
+    for (let i = 0; i < cEnv.props.length; i++) {
+      const cProp = cEnv.props[i];
+      hubSortList.push({
+        sortY: cProp.sortY,
+        kind: 'chorus_prop',
+        chorusProp: cProp,
+      });
+    }
   } else {
     // Bake once on first frame or resize; reuse cached offscreen canvases thereafter
     const env = ensureHubEnvironment(viewW, viewH, arena, state.items);
@@ -1074,7 +1244,14 @@ export function renderHubScene(
         state.portalChargeTimer > 0
           ? Math.min(2, Math.floor((0.24 - state.portalChargeTimer) / 0.08))
           : null;
-      drawMotherTetherBase(ctx, portalItemForBase, portalItemForBase.id === activeId, state.worldTime, chargeFrame);
+      drawMotherTetherBase(
+        ctx,
+        portalItemForBase,
+        portalItemForBase.id === activeId,
+        state.worldTime,
+        chargeFrame,
+        state.portalProgress
+      );
     }
 
     for (let i = 0; i < env.props.length; i++) {
@@ -1085,6 +1262,18 @@ export function renderHubScene(
         kind: 'prop',
         prop,
       });
+    }
+
+    if (state.roomId === 'hub') {
+      preloadTunerSprites();
+      const tuner = getHubTunerPlacement(arena, state.items);
+      if (tuner) {
+        hubSortList.push({
+          sortY: tuner.footY,
+          kind: 'tuner',
+          tuner,
+        });
+      }
     }
   }
 
@@ -1114,6 +1303,10 @@ export function renderHubScene(
       drawMendersProp(ctx, entry.mendersProp, state.worldTime, reducedMotion);
     } else if (entry.kind === 'menders_decor' && entry.mendersDecorProp) {
       drawMendersDecorProp(ctx, entry.mendersDecorProp, state.worldTime, reducedMotion);
+    } else if (entry.kind === 'harvest_prop' && entry.harvestProp) {
+      drawHarvestProp(ctx, entry.harvestProp, state.worldTime, reducedMotion);
+    } else if (entry.kind === 'chorus_prop' && entry.chorusProp) {
+      drawChorusProp(ctx, entry.chorusProp, state.worldTime, reducedMotion);
     } else if (entry.kind === 'interactable' && entry.item) {
       const item = entry.item;
       const isActive = item.id === activeId;
@@ -1143,6 +1336,29 @@ export function renderHubScene(
         case 'menders_bench':
           drawMendersBenchItem(ctx, item, isActive, state.worldTime, reducedMotion);
           break;
+        case 'harvest_bench':
+          drawHarvestBenchItem(ctx, item, isActive, state.worldTime, reducedMotion);
+          break;
+        case 'chorus_spire':
+          drawChorusSpireItem(ctx, item, isActive, state.worldTime, reducedMotion);
+          break;
+      }
+    } else if (entry.kind === 'tuner' && entry.tuner) {
+      drawHubTuner(
+        ctx,
+        entry.tuner,
+        state.playerX,
+        state.playerY,
+        state.worldTime,
+        reducedMotion
+      );
+      if (
+        state.roomId === 'hub' &&
+        state.onboardingStep === 'hub_intro' &&
+        !state.tunerDialogueActive &&
+        state.activeInteractable?.id !== 'tuner'
+      ) {
+        drawHubTunerMarker(ctx, entry.tuner, state.worldTime, reducedMotion);
       }
     } else if (entry.kind === 'player') {
       drawHubPlayerSprite(ctx, state, classId, devLegSeamDebug, skinId);
@@ -1156,14 +1372,25 @@ export function renderHubScene(
       state.portalChargeTimer > 0
         ? Math.min(2, Math.floor((0.24 - state.portalChargeTimer) / 0.08))
         : null;
-    drawMotherTetherPillarAndShard(ctx, portalItemForPillar, portalItemForPillar.id === activeId, state.worldTime, chargeFrame);
+    drawMotherTetherPillarAndShard(
+      ctx,
+      portalItemForPillar,
+      portalItemForPillar.id === activeId,
+      state.worldTime,
+      chargeFrame,
+      state.portalProgress
+    );
   }
 
-  // 4. Ambient particles (Hub corners OR Menders subtle light shafts & drifting dust motes)
+  // 4. Ambient particles (Hub corners, Menders shafts, Harvest hoist, or Chorus filaments)
   if (state.roomId === 'hub') {
     drawHubAmbientParticles(ctx, state.ambientParticles);
   } else if (mendersShrineCenter) {
     drawMendersAtmosphere(ctx, mendersArena, mendersShrineCenter, state.worldTime, reducedMotion);
+  } else if (harvestEnv) {
+    drawHarvestAtmosphere(ctx, harvestEnv, state.worldTime, reducedMotion);
+  } else if (chorusEnv) {
+    drawChorusAtmosphere(ctx, chorusEnv, state.worldTime, reducedMotion);
   }
 
   // 5. Floating label/prompt + optional inspection quote
@@ -1174,9 +1401,11 @@ export function renderHubScene(
     }
   }
 
-  // 6. Dual-room Hub + Menders minimap in top-right (same HUD rule)
+  // 6. Connected Hub + Menders + Harvest + Chorus minimap in top-right (same HUD rule)
   const hubItems = state.roomId === 'hub' ? state.items : buildHubLayout(arena);
   const mendersItems = state.roomId === 'menders' ? state.items : buildMendersRoomLayout(mendersArena);
+  const harvestItems = state.roomId === 'harvest' ? state.items : buildHarvestRoomLayout(harvestArena);
+  const chorusItems = state.roomId === 'chorus' ? state.items : buildChorusRoomLayout(chorusArena);
   drawHubMinimap(
     ctx,
     viewW,
@@ -1188,7 +1417,11 @@ export function renderHubScene(
     hubItems,
     mendersItems,
     activeId,
-    topAnchorY
+    topAnchorY,
+    harvestArena,
+    harvestItems,
+    chorusArena,
+    chorusItems
   );
 
   // 7. Short stepped room-transition fade veil

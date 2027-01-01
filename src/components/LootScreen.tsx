@@ -20,6 +20,7 @@ import { PerkCategoryIcon } from './PerkCategoryIcon';
 import { PerkClassBadge } from './PerkClassBadge';
 import { PixelIcon } from './PixelIcon';
 import { SynergyBuildStrip } from './SynergyBuildStrip';
+import { TUNER_PERK_LINE, TunerDialogBox } from './TutorialPrompt';
 
 interface LootScreenProps {
   roomCleared: number;
@@ -33,6 +34,7 @@ interface LootScreenProps {
   classId?: ClassId;
   bailoutAvailable?: boolean;
   gamepadConnected?: boolean;
+  tutorialUnsecuredNote?: boolean;
   onSelect: (card: LootCard) => void;
   onReroll?: () => void;
   onSalvage?: () => void;
@@ -51,6 +53,7 @@ export function LootScreen({
   classId = 'conduit',
   bailoutAvailable = false,
   gamepadConnected = false,
+  tutorialUnsecuredNote = false,
   onSelect,
   onReroll,
   onSalvage,
@@ -61,7 +64,9 @@ export function LootScreen({
   const roundInAct = Math.min(ROUNDS_PER_ACT, getRoundInAct(roomCleared));
   const nextIsBoss = isBossRoomNumber(roomCleared + 1);
   const showSalvageSlot =
-    (sectorLootSource === 'crate' || sectorLootSource === 'terminal') && Boolean(onSalvage);
+    !tutorialUnsecuredNote &&
+    (sectorLootSource === 'crate' || sectorLootSource === 'terminal') &&
+    Boolean(onSalvage);
   const showBailoutSlot = !sectorLootSource && roomCleared >= 2 && !isBossReward && !isWindfallBonus;
   const canEmergencyExtract =
     showBailoutSlot && bailoutAvailable && Boolean(onEmergencyExtract);
@@ -113,6 +118,14 @@ export function LootScreen({
               ? `Tap one card to face the Act ${act} Boss`
               : `Tap one card to choose Sector for Act ${act} · Round ${roundInAct + 1}/${ROUNDS_PER_ACT}`}
           </p>
+          {tutorialUnsecuredNote && (
+            <div className="mt-3 flex justify-center text-left">
+              <TunerDialogBox
+                text={TUNER_PERK_LINE}
+                gamepadConnected={gamepadConnected}
+              />
+            </div>
+          )}
           {rerollsLeft > 0 && onReroll && (
             <button
               type="button"

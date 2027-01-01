@@ -24,6 +24,63 @@ import { isValidPendingWeaponCache } from './weapons';
 
 export type UpgradeId = 'maxHp' | 'damage' | 'superChargeRate' | 'totemCooldown';
 
+export type OnboardingStep =
+  | 'tutorial_run'
+  | 'hub_intro'
+  | 'faction_tour'
+  | 'core_terminal'
+  | 'first_dive'
+  | 'done';
+
+export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
+  'tutorial_run',
+  'hub_intro',
+  'faction_tour',
+  'core_terminal',
+  'first_dive',
+  'done',
+] as const;
+
+function isValidOnboardingStep(val: unknown): val is OnboardingStep {
+  return typeof val === 'string' && (ONBOARDING_STEPS as readonly string[]).includes(val);
+}
+
+function hasAnyExistingProgress(parsed: Partial<MetaProgress>): boolean {
+  const banked = Number(parsed.bankedShards ?? 0);
+  if (Number.isFinite(banked) && banked > 0) return true;
+  if (parsed.upgrades && typeof parsed.upgrades === 'object') {
+    for (const val of Object.values(parsed.upgrades)) {
+      if (Number(val) > 0) return true;
+    }
+  }
+  if (Array.isArray(parsed.unlockedPerkKeys) && parsed.unlockedPerkKeys.length > 0) {
+    return true;
+  }
+  if (parsed.perkProgress && typeof parsed.perkProgress === 'object' && Object.keys(parsed.perkProgress).length > 0) {
+    return true;
+  }
+  if (parsed.weaponProgress && typeof parsed.weaponProgress === 'object' && Object.keys(parsed.weaponProgress).length > 0) {
+    return true;
+  }
+  if (parsed.factionRep && typeof parsed.factionRep === 'object') {
+    for (const val of Object.values(parsed.factionRep)) {
+      if (Number(val) > 0) return true;
+    }
+  }
+  if (parsed.unlockedLair === 2 || parsed.unlockedLair === 3) return true;
+  if (Array.isArray(parsed.masteredClasses) && parsed.masteredClasses.length > 0) return true;
+  if (parsed.highestDifficultyUnlocked === 2 || parsed.highestDifficultyUnlocked === 3) return true;
+  if (
+    parsed.seasonalCore &&
+    typeof parsed.seasonalCore === 'object' &&
+    (parsed.seasonalCore.tier !== 'gray' || Number(parsed.seasonalCore.xp ?? 0) > 0)
+  ) {
+    return true;
+  }
+  if (isValidPendingWeaponCache(parsed.pendingWeaponCache)) return true;
+  return false;
+}
+
 export interface UpgradeLevels {
   maxHp: number;
   damage: number;
@@ -110,6 +167,7 @@ export interface MetaProgress {
   highestDifficultyUnlocked: DifficultyTier;
   selectedDifficultyTier: DifficultyTier;
   selectedLairModifiers: LairModifierId[];
+  onboardingStep: OnboardingStep;
 }
 
 const META_STORAGE_KEY = 'astral_shaman_meta_v1';
@@ -160,6 +218,7 @@ export function createDefaultMeta(): MetaProgress {
     highestDifficultyUnlocked: 1,
     selectedDifficultyTier: 1,
     selectedLairModifiers: [],
+    onboardingStep: 'tutorial_run',
   };
 }
 
@@ -347,6 +406,11 @@ export function loadMetaProgress(): MetaProgress {
         highestDifficultyUnlocked,
         selectedDifficultyTier,
         selectedLairModifiers: normalizeLairModifiers(parsed.selectedLairModifiers),
+        onboardingStep: isValidOnboardingStep(parsed.onboardingStep)
+          ? parsed.onboardingStep
+          : hasAnyExistingProgress(parsed)
+          ? 'done'
+          : 'tutorial_run',
       };
     }
 
@@ -357,6 +421,7 @@ export function loadMetaProgress(): MetaProgress {
       const total = Number(legacy?.totalBanked ?? 0);
       const meta = createDefaultMeta();
       meta.bankedShards = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+      meta.onboardingStep = meta.bankedShards > 0 ? 'done' : 'tutorial_run';
       saveMetaProgress(meta);
       return meta;
     }
@@ -422,6 +487,9 @@ export function saveMetaProgress(meta: MetaProgress): void {
       highestDifficultyUnlocked,
       selectedDifficultyTier,
       selectedLairModifiers: normalizeLairModifiers(meta.selectedLairModifiers),
+      onboardingStep: isValidOnboardingStep(meta.onboardingStep)
+        ? meta.onboardingStep
+        : 'tutorial_run',
     };
     localStorage.setItem(META_STORAGE_KEY, JSON.stringify(clean));
     // Keep legacy key mirrored for continuity

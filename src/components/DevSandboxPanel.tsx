@@ -377,6 +377,16 @@ export function DevSandboxPanel({ engine, hud, onClose }: DevSandboxPanelProps) 
             Jump to Lair {targetLair} Boss
           </button>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            engine.devReplayOnboarding();
+            onClose();
+          }}
+          className="w-full border border-cyan-500/70 bg-cyan-950/45 px-2 py-1 text-[10.5px] font-semibold text-cyan-200 hover:bg-cyan-900/50"
+        >
+          Replay Onboarding
+        </button>
       </section>
 
       {/* 4. Visual Skins (dev-only) */}

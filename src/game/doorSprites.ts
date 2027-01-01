@@ -33,7 +33,7 @@ export interface SectorDoorRenderParams {
 }
 
 export interface HubDoorRenderParams {
-  dir: 'west' | 'south' | 'east';
+  dir: 'north' | 'west' | 'south' | 'east';
   rect: { x: number; y: number; w: number; h: number };
   factionId: FactionId;
   worldTime: number;
@@ -904,7 +904,7 @@ function buildCanonicalNorthHubDoor(
 }
 
 export function getHubDoorSprite(
-  dir: 'west' | 'south' | 'east',
+  dir: 'north' | 'west' | 'south' | 'east',
   factionId: FactionId,
   pulseStep: 0 | 1
 ): HTMLCanvasElement | null {
@@ -936,7 +936,10 @@ export function renderPixelHubDoor(
   // with 3 art px (6 CSS px) wall flange & shoulder mounts extending outward.
   let dx = rect.x;
   let dy = rect.y;
-  if (dir === 'south') {
+  if (dir === 'north') {
+    dx = Math.round(rect.x - 3 * artPx);
+    dy = Math.round(rect.y - 3 * artPx);
+  } else if (dir === 'south') {
     dx = Math.round(rect.x - 3 * artPx);
     dy = Math.round(rect.y);
   } else if (dir === 'west') {

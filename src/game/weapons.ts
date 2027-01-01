@@ -288,6 +288,11 @@ function instantiateWeapon(
   };
 }
 
+/** Default starter weapon used by the tutorial dive (no loadout screen). */
+export function createDefaultTutorialWeapon(): EquippedWeapon {
+  return instantiateWeapon(WEAPON_BLUEPRINTS[0]);
+}
+
 export function rollWeaponChoices(
   count = 3,
   faction?: { id: FactionId; rank: number },

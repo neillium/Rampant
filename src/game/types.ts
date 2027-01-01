@@ -7,7 +7,28 @@ import type {
   PostExfilProgressItem,
   SeasonalCoreRecord,
 } from './perkLevels';
+import type { OnboardingStep } from './meta';
 import type { SectorAnomalyKind, SectorMapState } from './sectorMap';
+
+export type TutorialPromptStep =
+  | 'r1_intro'
+  | 'r1_move'
+  | 'r1_auto'
+  | 'r1_dash'
+  | 'r1_ability'
+  | 'r1_super'
+  | 'r2_crate'
+  | 'r3_terminal'
+  | 'r4_entry'
+  | 'r4_extract'
+  | 'r4_purge';
+
+export type HubTunerDialogueStep =
+  | 'greeting'
+  | 'line_1'
+  | 'line_2'
+  | 'line_3'
+  | 'line_4';
 
 export type GamePhase =
   | 'title'
@@ -547,6 +568,12 @@ export interface HudSnapshot {
   selectedLairModifiers: LairModifierId[];
   activeDifficultyTier: DifficultyTier;
   activeLairModifiers: LairModifierId[];
+  onboardingStep: OnboardingStep;
+  isTutorialRun?: boolean;
+  tutorialStep?: TutorialPromptStep | null;
+  tutorialNeedsConfirm?: boolean;
+  tutorialFrozen?: boolean;
+  hubTunerDialogueStep?: HubTunerDialogueStep | null;
 }
 
 export interface SavedSalvageBeaconState {

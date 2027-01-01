@@ -1,0 +1,247 @@
+import { useEffect } from 'react';
+import type { HubTunerDialogueStep, TutorialPromptStep } from '../game/types';
+import { InputGlyph, type GamepadButtonId } from './InputGlyph';
+
+const TUNER_PORTRAIT_SRC = '/assets/aistudio/tuner_idle_front_1225f297.png';
+
+export const TUNER_PERK_LINE =
+  "That there is a perk. You'll need these to gain power and adventure deeper into the Biosphere.";
+
+const TUNER_LINES: Partial<Record<TutorialPromptStep, string>> = {
+  r1_intro:
+    "Looks like your Tether's live. Welcome to the Outer Rings. Since this is your first run, I'm going to give you a rundown of the basics you'll need to survive down here.",
+  r1_move: "[Move] to walk. Don't trip on your own cables.",
+  r1_auto: "Weapon's on auto. Just stay in range and keep breathing.",
+  r1_dash: '[Dash] slips you out of trouble. Use it when the baddies get close.',
+  r1_ability:
+    '[Ability] drops your kit. Has a lot of uses. Your totem there zaps the enemies inside it and more!',
+  r1_super:
+    'When your capacitor is full use your [Super]. It sends out a powerful electrical storm down onto your enemies!',
+  r2_crate: "Crate's sitting right there. Stand in the ring to crack it.",
+  r3_terminal:
+    'That there is a Terminal. Stay within range to hack it. Expect some resistance when you collect the data.',
+  r4_entry:
+    "Looks like you made it to the end. Good work down there. Hop in the datastream and I'll pull your tether up!",
+  r4_purge:
+    "Heads up! That's the Purge making its way to you. AURA's off her leash and sweeping the floor; stay in the ring until I pull you out.",
+};
+
+type TokenKind = 'Move' | 'Dash' | 'Ability' | 'Super';
+
+const TOKEN_MAP: Record<
+  TokenKind,
+  { keyboard: string; gamepad?: GamepadButtonId; gamepadStickLabel?: string }
+> = {
+  Move: { keyboard: 'WASD', gamepadStickLabel: 'L-STICK' },
+  Dash: { keyboard: 'SPC', gamepad: 'A' },
+  Ability: { keyboard: 'E', gamepad: 'B' },
+  Super: { keyboard: 'Q', gamepad: 'Y' },
+};
+
+function renderTunerText(text: string, gamepadConnected: boolean) {
+  const parts = text.split(/(\[(?:Move|Dash|Ability|Super)\])/g);
+  return parts.map((part, idx) => {
+    const match = part.match(/^\[(Move|Dash|Ability|Super)\]$/);
+    if (!match) {
+      return <span key={idx}>{part}</span>;
+    }
+    const cfg = TOKEN_MAP[match[1] as TokenKind];
+    if (cfg.gamepadStickLabel && gamepadConnected) {
+      return (
+        <span
+          key={idx}
+          className="mx-0.5 inline-flex items-center border border-[#3FE0E0]/80 bg-[#0B1424] px-1.5 py-0.5 align-middle text-[11px] font-extrabold leading-none text-[#ECE6D4]"
+        >
+          {cfg.gamepadStickLabel}
+        </span>
+      );
+    }
+    return (
+      <span key={idx} className="mx-0.5 inline-flex items-center align-middle">
+        <InputGlyph
+          keyboard={cfg.keyboard}
+          gamepad={cfg.gamepad}
+          gamepadConnected={gamepadConnected}
+          size="sm"
+        />
+      </span>
+    );
+  });
+}
+
+interface TunerDialogBoxProps {
+  text: string;
+  gamepadConnected?: boolean;
+  needsConfirm?: boolean;
+  frozen?: boolean;
+  onConfirm?: () => void;
+  className?: string;
+}
+
+export function TunerDialogBox({
+  text,
+  gamepadConnected = false,
+  needsConfirm = false,
+  frozen = false,
+  onConfirm,
+  className = '',
+}: TunerDialogBoxProps) {
+  return (
+    <div
+      role={needsConfirm ? 'dialog' : undefined}
+      aria-modal={needsConfirm && frozen ? 'true' : undefined}
+      aria-label="The Tuner"
+      data-kbd-owner={needsConfirm ? 'true' : undefined}
+      className={`w-full max-w-[540px] rounded-none border-2 border-[#C89D54] bg-[#070B14]/95 p-3 font-mono text-[#ECE6D4] shadow-[0_0_0_2px_#04060C,4px_4px_0_#04060C] ${className}`}
+    >
+      <div className="flex items-start gap-3">
+        <div className="flex h-12 w-12 shrink-0 items-center justify-center border-2 border-[#4A3B24] bg-[#0D1422]">
+          <img
+            src={TUNER_PORTRAIT_SRC}
+            alt="The Tuner"
+            className="h-11 w-11 object-contain object-bottom"
+            style={{ imageRendering: 'pixelated' }}
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="border-b border-[#C89D54]/60 pb-0.5 text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#F2C97D]">
+              THE TUNER
+            </span>
+          </div>
+          <p className="text-[13px] font-medium leading-relaxed text-[#ECE6D4] sm:text-[13.5px]">
+            {renderTunerText(text, gamepadConnected)}
+          </p>
+          {needsConfirm && onConfirm && (
+            <div className="mt-2.5 flex justify-end">
+              <button
+                type="button"
+                autoFocus
+                data-shortcut-key="enter"
+                onClick={onConfirm}
+                className="inline-flex items-center gap-1.5 rounded-none border-2 border-[#3FE0E0] bg-[#0C212A] px-3 py-1 text-[12px] font-bold uppercase tracking-wider text-[#E6FFFF] shadow-[2px_2px_0_#04060C] transition-colors hover:bg-[#143340] focus:outline-none focus:ring-2 focus:ring-[#3FE0E0]"
+              >
+                <span>Confirm</span>
+                <InputGlyph
+                  keyboard="↵"
+                  gamepad="A"
+                  gamepadConnected={gamepadConnected}
+                  size="sm"
+                />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface TutorialPromptProps {
+  step: TutorialPromptStep;
+  needsConfirm?: boolean;
+  frozen?: boolean;
+  gamepadConnected?: boolean;
+  onConfirm?: () => void;
+}
+
+export function TutorialPrompt({
+  step,
+  needsConfirm = false,
+  frozen = false,
+  gamepadConnected = false,
+  onConfirm,
+}: TutorialPromptProps) {
+  const text = TUNER_LINES[step];
+
+  useEffect(() => {
+    if (!needsConfirm || !onConfirm) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          onConfirm();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [needsConfirm, onConfirm]);
+
+  if (!text) return null;
+
+  return (
+    <div
+      aria-live="polite"
+      className={`${needsConfirm ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-5 left-0 right-0 z-30 flex justify-center px-4 sm:bottom-6`}
+    >
+      <TunerDialogBox
+        text={text}
+        gamepadConnected={gamepadConnected}
+        needsConfirm={needsConfirm}
+        frozen={frozen}
+        onConfirm={onConfirm}
+      />
+    </div>
+  );
+}
+
+const HUB_TUNER_LINES: Record<HubTunerDialogueStep, string> = {
+  greeting: 'Glad you made it. Come give me a visit when you get a second.',
+  line_1:
+    "See why I don't keep a spare couch down there? The AURA is an AI that used to keep our planet going. However, long ago she didn't just crash—she went rampant and turned every sector into a meat grinder.",
+  line_2:
+    "Weirdest part is the Blind-Spot. Alarms scream everywhere else, but aren't heard here. Either our shielding's good, or AURA's letting us be.",
+  line_3:
+    "Everyone here is trying to live long enough to figure out what's happening with AURA. That's where you come in. You're the expendable part. Drop in, grab what's useful, pull out before the Purge scrubs you out of existence.",
+  line_4:
+    "Three crews share the rafters, and none of 'em agree on a fix. Go see what they want. I don't have a dog in this fight.",
+};
+
+interface HubTunerDialogProps {
+  step: HubTunerDialogueStep;
+  gamepadConnected?: boolean;
+  onConfirm?: () => void;
+}
+
+export function HubTunerDialog({
+  step,
+  gamepadConnected = false,
+  onConfirm,
+}: HubTunerDialogProps) {
+  const needsConfirm = step !== 'greeting';
+  const text = HUB_TUNER_LINES[step];
+
+  useEffect(() => {
+    if (!needsConfirm || !onConfirm) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          onConfirm();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [needsConfirm, onConfirm]);
+
+  return (
+    <div
+      aria-live="polite"
+      className={`${needsConfirm ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-5 left-0 right-0 z-30 flex justify-center px-4 sm:bottom-6`}
+    >
+      <TunerDialogBox
+        text={text}
+        gamepadConnected={gamepadConnected}
+        needsConfirm={needsConfirm}
+        frozen={needsConfirm}
+        onConfirm={onConfirm}
+      />
+    </div>
+  );
+}

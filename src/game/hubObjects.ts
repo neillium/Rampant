@@ -1,8 +1,9 @@
 import { getFactionDef, type FactionId } from './factions';
 import { getFactionTheme } from './theme';
 import type { ArenaRect } from './engineTypesFallback';
+import type { OnboardingStep } from './meta';
 
-export type HubRoomId = 'hub' | 'menders';
+export type HubRoomId = 'hub' | 'menders' | 'harvest' | 'chorus';
 
 export type HubInteractableId =
   | 'tether_portal'
@@ -15,7 +16,12 @@ export type HubInteractableId =
   | 'door_chorus'
   | 'menders_cradle'
   | 'menders_bench'
-  | 'door_menders_exit';
+  | 'door_menders_exit'
+  | 'harvest_bench'
+  | 'door_harvest_exit'
+  | 'chorus_spire'
+  | 'door_chorus_exit'
+  | 'tuner';
 
 export type HubMainInteractableId =
   | 'tether_portal'
@@ -32,9 +38,17 @@ export type MendersInteractableId =
   | 'menders_bench'
   | 'door_menders_exit';
 
+export type HarvestInteractableId =
+  | 'harvest_bench'
+  | 'door_harvest_exit';
+
+export type ChorusInteractableId =
+  | 'chorus_spire'
+  | 'door_chorus_exit';
+
 export type HubTargetTab = 'loadout' | 'perks' | 'upgrades' | 'factions' | 'archive' | 'lockers';
 
-export type HubInteractAction = 'open_tab' | 'enter_room' | 'inspect';
+export type HubInteractAction = 'open_tab' | 'enter_room' | 'inspect' | 'talk_tuner';
 
 export type HubObjectKind =
   | 'tether_portal'
@@ -44,9 +58,12 @@ export type HubObjectKind =
   | 'lockers'
   | 'door'
   | 'menders_cradle'
-  | 'menders_bench';
+  | 'menders_bench'
+  | 'harvest_bench'
+  | 'chorus_spire'
+  | 'tuner';
 
-export type HubDoorDirection = 'west' | 'south' | 'east';
+export type HubDoorDirection = 'north' | 'west' | 'south' | 'east';
 
 export interface HubRect {
   x: number;
@@ -69,7 +86,7 @@ export interface HubInteractableDef {
   /** Single-line inspection text shown on interact (for inspect objects). */
   inspectText?: string;
   /** Prompt verb override (defaults to OPEN). */
-  promptVerb?: 'OPEN' | 'INSPECT';
+  promptVerb?: 'OPEN' | 'INSPECT' | 'TALK';
   /** Always draw the object name label (true for faction doors). */
   alwaysShowLabel: boolean;
   /** Optional faction association for doors and faction furniture. */
@@ -106,7 +123,7 @@ export const HUB_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
     action: 'open_tab',
     targetTab: 'loadout',
     alwaysShowLabel: false,
-    interactRadius: 136,
+    interactRadius: 90,
   },
   {
     id: 'collections',
@@ -160,8 +177,8 @@ export const HUB_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
     id: 'door_harvest',
     kind: 'door',
     label: 'HARVEST',
-    action: 'open_tab',
-    targetTab: 'factions',
+    action: 'enter_room',
+    targetRoom: 'harvest',
     alwaysShowLabel: true,
     factionId: 'wardens',
     doorDir: 'south',
@@ -171,8 +188,8 @@ export const HUB_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
     id: 'door_chorus',
     kind: 'door',
     label: 'CHORUS-BOUND',
-    action: 'open_tab',
-    targetTab: 'factions',
+    action: 'enter_room',
+    targetRoom: 'chorus',
     alwaysShowLabel: true,
     factionId: 'brokers',
     doorDir: 'east',
@@ -215,6 +232,62 @@ export const MENDERS_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
     alwaysShowLabel: true,
     factionId: 'vanguard',
     doorDir: 'east',
+    interactRadius: 72,
+  },
+] as const;
+
+export const HARVEST_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
+  id: HarvestInteractableId;
+})[] = [
+  {
+    id: 'harvest_bench',
+    kind: 'harvest_bench',
+    label: 'SALVAGE BENCH',
+    action: 'open_tab',
+    targetTab: 'factions',
+    promptVerb: 'OPEN',
+    alwaysShowLabel: false,
+    factionId: 'wardens',
+    interactRadius: 76,
+  },
+  {
+    id: 'door_harvest_exit',
+    kind: 'door',
+    label: 'BLIND SPOT HUB',
+    action: 'enter_room',
+    targetRoom: 'hub',
+    promptVerb: 'OPEN',
+    alwaysShowLabel: true,
+    factionId: 'wardens',
+    doorDir: 'north',
+    interactRadius: 72,
+  },
+] as const;
+
+export const CHORUS_INTERACTABLE_DEFS: readonly (HubInteractableDef & {
+  id: ChorusInteractableId;
+})[] = [
+  {
+    id: 'chorus_spire',
+    kind: 'chorus_spire',
+    label: 'DATA-SPIRE',
+    action: 'open_tab',
+    targetTab: 'factions',
+    promptVerb: 'OPEN',
+    alwaysShowLabel: false,
+    factionId: 'brokers',
+    interactRadius: 80,
+  },
+  {
+    id: 'door_chorus_exit',
+    kind: 'door',
+    label: 'BLIND SPOT HUB',
+    action: 'enter_room',
+    targetRoom: 'hub',
+    promptVerb: 'OPEN',
+    alwaysShowLabel: true,
+    factionId: 'brokers',
+    doorDir: 'west',
     interactRadius: 72,
   },
 ] as const;
@@ -266,8 +339,19 @@ export function getMendersRoomArena(hubArena: ArenaRect): ArenaRect {
   return { x, y, w, h };
 }
 
+export function getHarvestRoomArena(hubArena: ArenaRect): ArenaRect {
+  return getMendersRoomArena(hubArena);
+}
+
+export function getChorusRoomArena(hubArena: ArenaRect): ArenaRect {
+  return getMendersRoomArena(hubArena);
+}
+
 export function getActiveHubRoomArena(hubArena: ArenaRect, roomId: HubRoomId): ArenaRect {
-  return roomId === 'menders' ? getMendersRoomArena(hubArena) : hubArena;
+  if (roomId === 'menders') return getMendersRoomArena(hubArena);
+  if (roomId === 'harvest') return getHarvestRoomArena(hubArena);
+  if (roomId === 'chorus') return getChorusRoomArena(hubArena);
+  return hubArena;
 }
 
 export const TETHER_PORTAL_ART_W = 240;
@@ -296,22 +380,22 @@ export function buildHubLayout(arena: ArenaRect): HubInteractableInstance[] {
   const cxRoom = ax + Math.round(aw / 2);
   const cyRoom = ay + Math.round(ah / 2);
 
-  // Centerpiece mounted on north wall (upper ring arch overlaps north wall above `ay`;
-  // collider covers ring stonework & threshold down to y=106 art px, leaving front steps walkable)
-  const portalW = 100 * TETHER_PORTAL_SCALE; // 200 CSS px
-  const portalH = (100 - TETHER_PORTAL_WALL_Y_ART) * TETHER_PORTAL_SCALE; // 132 CSS px (art y=34..100, leaving steps walkable)
+  // Mother Tether centered horizontally, center 112 px below the top of the floor (ay + 112).
+  // 176x176 px square (CSS px) so the whole ring sits inside the room.
+  const portalW = 176;
+  const portalH = 176;
   const portalRect: HubRect = {
     x: cxRoom - Math.round(portalW / 2),
-    y: ay,
+    y: ay + 112 - Math.round(portalH / 2),
     w: portalW,
     h: portalH,
   };
 
-  // Symmetrical upper-third flanking stations (clear outer winches at +/-156 CSS px)
+  // Symmetrical upper-third flanking stations
   const stationW = 46;
   const stationH = 34;
   const baseSideOffset = Math.max(96, Math.min(Math.round(aw * 0.27), 240));
-  const minSafeOffset = 78 * TETHER_PORTAL_SCALE + Math.round(stationW / 2) + 18;
+  const minSafeOffset = Math.round(portalW / 2) + Math.round(stationW / 2) + 18;
   const sideOffset = Math.max(baseSideOffset, minSafeOffset);
   const stationY = ay + Math.max(82, Math.round(ah * 0.24));
 
@@ -462,13 +546,110 @@ export function buildMendersRoomLayout(mendersArena: ArenaRect): HubInteractable
   });
 }
 
+/**
+ * Computes pixel-snapped Harvest Room interactables inside the small chop-shop bay.
+ * The chalked claim tally slab stays a separate non-interactable object in harvestRoom.ts.
+ */
+export function buildHarvestRoomLayout(harvestArena: ArenaRect): HubInteractableInstance[] {
+  const ax = Math.round(harvestArena.x);
+  const ay = Math.round(harvestArena.y);
+  const aw = Math.round(harvestArena.w);
+  const ah = Math.round(harvestArena.h);
+  const cxRoom = ax + Math.round(aw / 2);
+
+  // Front right: scarred workbench (keeps Harvest faction tab reachable)
+  const benchW = 60;
+  const benchH = 36;
+  const benchRect: HubRect = {
+    x: ax + aw - 44 - benchW,
+    y: ay + ah - 38 - benchH,
+    w: benchW,
+    h: benchH,
+  };
+
+  // Return doorway mounted flush on the North (top) wall, opposite the Hub's south door
+  const exitDoorRect: HubRect = {
+    x: cxRoom - Math.round(DOOR_LONG_SPAN / 2),
+    y: ay - 2,
+    w: DOOR_LONG_SPAN,
+    h: DOOR_THICKNESS,
+  };
+
+  const rectsById: Record<HarvestInteractableId, HubRect> = {
+    harvest_bench: benchRect,
+    door_harvest_exit: exitDoorRect,
+  };
+
+  return HARVEST_INTERACTABLE_DEFS.map((def) => {
+    const rect = rectsById[def.id];
+    const { color, accentColor } = resolveHubColors(def);
+    return {
+      ...def,
+      rect,
+      cx: rect.x + Math.round(rect.w / 2),
+      cy: rect.y + Math.round(rect.h / 2),
+      color,
+      accentColor,
+    };
+  });
+}
+
+/**
+ * Computes pixel-snapped Chorus-Bound Room interactables inside the server-cathedral bay.
+ * Entrance doorway sits on the WEST wall, opposite the Hub's east door.
+ */
+export function buildChorusRoomLayout(chorusArena: ArenaRect): HubInteractableInstance[] {
+  const ax = Math.round(chorusArena.x);
+  const ay = Math.round(chorusArena.y);
+  const aw = Math.round(chorusArena.w);
+  const ah = Math.round(chorusArena.h);
+  const cyRoom = ay + Math.round(ah / 2);
+
+  // Center-east focal point: captured Data-Spire (opens Chorus-Bound faction tab)
+  const spireW = 44;
+  const spireH = 30;
+  const spireRect: HubRect = {
+    x: ax + Math.round(aw * 0.64) - Math.round(spireW / 2),
+    y: cyRoom - Math.round(spireH / 2),
+    w: spireW,
+    h: spireH,
+  };
+
+  // Return doorway mounted flush on the West wall, opposite the Hub's east door
+  const exitDoorRect: HubRect = {
+    x: ax - 2,
+    y: cyRoom - Math.round(DOOR_LONG_SPAN / 2),
+    w: DOOR_THICKNESS,
+    h: DOOR_LONG_SPAN,
+  };
+
+  const rectsById: Record<ChorusInteractableId, HubRect> = {
+    chorus_spire: spireRect,
+    door_chorus_exit: exitDoorRect,
+  };
+
+  return CHORUS_INTERACTABLE_DEFS.map((def) => {
+    const rect = rectsById[def.id];
+    const { color, accentColor } = resolveHubColors(def);
+    return {
+      ...def,
+      rect,
+      cx: rect.x + Math.round(rect.w / 2),
+      cy: rect.y + Math.round(rect.h / 2),
+      color,
+      accentColor,
+    };
+  });
+}
+
 export function buildHubLayoutForRoom(
   roomId: HubRoomId,
   roomArena: ArenaRect
 ): HubInteractableInstance[] {
-  return roomId === 'menders'
-    ? buildMendersRoomLayout(roomArena)
-    : buildHubLayout(roomArena);
+  if (roomId === 'menders') return buildMendersRoomLayout(roomArena);
+  if (roomId === 'harvest') return buildHarvestRoomLayout(roomArena);
+  if (roomId === 'chorus') return buildChorusRoomLayout(roomArena);
+  return buildHubLayout(roomArena);
 }
 
 /**
@@ -492,4 +673,23 @@ export function findClosestHubInteractable(
   }
 
   return closest;
+}
+
+/**
+ * Returns whether a Hub or faction-room interactable is active for the current onboarding step.
+ * - 'hub_intro': only the Tuner is active.
+ * - 'faction_tour': only faction doors and their exits are active.
+ * - all other steps (including 'done'): everything behaves normally.
+ */
+export function isHubInteractableAllowed(
+  item: HubInteractableInstance,
+  onboardingStep: OnboardingStep
+): boolean {
+  if (onboardingStep === 'hub_intro') {
+    return item.kind === 'tuner';
+  }
+  if (onboardingStep === 'faction_tour') {
+    return item.kind === 'door';
+  }
+  return true;
 }

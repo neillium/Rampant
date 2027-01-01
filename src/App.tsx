@@ -22,6 +22,7 @@ import { WeaponCacheScreen } from './components/WeaponCacheScreen';
 import { CorruptedAnomalyModal } from './components/CorruptedAnomalyModal';
 import { DevSandboxPanel } from './components/DevSandboxPanel';
 import { MasteryLockersOverlay } from './components/MasteryLockersOverlay';
+import { HubTunerDialog, TutorialPrompt } from './components/TutorialPrompt';
 import { resolveEquippedSkinId } from './game/characterSkins';
 import { GameEngine } from './game/engine';
 import type { ClassId } from './game/classes';
@@ -155,6 +156,12 @@ const INITIAL_HUD: HudSnapshot = {
   activeDifficultyTier: 1,
   activeLairModifiers: [],
   characterSkinId: null,
+  onboardingStep: 'tutorial_run',
+  isTutorialRun: false,
+  tutorialStep: null,
+  tutorialNeedsConfirm: false,
+  tutorialFrozen: false,
+  hubTunerDialogueStep: null,
 };
 
 function BossDoorSpritePreview({ lairIndex }: { lairIndex?: number }) {
@@ -403,12 +410,21 @@ export default function App() {
   const handleEnterHub = useCallback(() => {
     setShowLaunchMenu(false);
     setHubLockedTab(null);
+    if (engineRef.current?.getOnboardingStep() === 'tutorial_run') {
+      engineRef.current.startTutorialRun();
+      return;
+    }
     engineRef.current?.enterHub(true);
   }, []);
 
   const handleOpenLaunchMenu = useCallback(() => {
-    setShowLaunchMenu(true);
     setHubLockedTab(null);
+    if (engineRef.current?.getOnboardingStep() === 'tutorial_run') {
+      setShowLaunchMenu(false);
+      engineRef.current.startTutorialRun();
+      return;
+    }
+    setShowLaunchMenu(true);
     engineRef.current?.openLaunchMenu();
   }, []);
 
@@ -594,14 +610,30 @@ export default function App() {
     engineRef.current?.declineSectorBoss();
   }, []);
 
+  const handleConfirmTutorial = useCallback(() => {
+    engineRef.current?.confirmTutorialDialogue();
+  }, []);
+
+  const handleConfirmHubTuner = useCallback(() => {
+    engineRef.current?.confirmHubTunerDialogue();
+  }, []);
+
   const anomalyPromptOpen = hud.phase === 'playing' && Boolean(hud.pendingCorruptedAnomaly);
   const bossPromptOpen = hud.phase === 'playing' && Boolean(hud.bossPrompt);
+  const tutorialConfirmOpen =
+    hud.phase === 'playing' && Boolean(hud.isTutorialRun) && Boolean(hud.tutorialFrozen);
+  const hubTunerConfirmOpen =
+    hud.phase === 'hub' &&
+    Boolean(hud.hubTunerDialogueStep) &&
+    hud.hubTunerDialogueStep !== 'greeting';
   const hubTerminalOpen = hud.phase === 'hub' && (hubLockedTab !== null || hubLockersOpen);
   const isMenuOpen =
     (hud.phase !== 'playing' && hud.phase !== 'hub') ||
     hubTerminalOpen ||
     bossPromptOpen ||
-    anomalyPromptOpen;
+    anomalyPromptOpen ||
+    tutorialConfirmOpen ||
+    hubTunerConfirmOpen;
   const isExtractReturnOpen = hud.phase === 'extracted' && dismissedReturnPhase !== 'extracted';
   const isExtractQuoteOpen =
     hud.phase === 'extracted' &&
@@ -621,6 +653,10 @@ export default function App() {
     ? `anomaly_${hud.pendingCorruptedAnomaly?.anomaly.id ?? 'prompt'}`
     : bossPromptOpen
     ? 'boss_prompt'
+    : tutorialConfirmOpen
+    ? `tutorial_${hud.tutorialStep ?? 'confirm'}`
+    : hubTunerConfirmOpen
+    ? `hub_tuner_${hud.hubTunerDialogueStep}`
     : hubTerminalOpen
     ? `hub_${hubLockedTab}`
     : isExtractReturnOpen
@@ -759,8 +795,19 @@ export default function App() {
             onHeightChange={handleHudHeightChange}
           />
 
+          {/* THE TUNER onboarding dialog box */}
+          {hud.phase === 'playing' && hud.isTutorialRun && hud.tutorialStep && (
+            <TutorialPrompt
+              step={hud.tutorialStep}
+              needsConfirm={Boolean(hud.tutorialNeedsConfirm)}
+              frozen={Boolean(hud.tutorialFrozen)}
+              gamepadConnected={hud.gamepadConnected}
+              onConfirm={handleConfirmTutorial}
+            />
+          )}
+
           {/* Subtle room/wave announcement (single compact line under HP bar during boss fights) */}
-          {hud.bannerText && hud.phase === 'playing' && (
+          {hud.bannerText && hud.phase === 'playing' && !hud.isTutorialRun && (
             hud.isBossRoom && hud.bossMaxHp > 0 && hud.bossHp > 0 ? (
               <div
                 className="pointer-events-none absolute left-0 right-0 z-10 flex justify-center px-4"
@@ -964,6 +1011,13 @@ export default function App() {
               bankedShards={hud.bankedShards}
               onOpenSettings={handleOpenHubSettings}
             />
+            {hud.hubTunerDialogueStep && !hubTerminalOpen && (
+              <HubTunerDialog
+                step={hud.hubTunerDialogueStep}
+                gamepadConnected={hud.gamepadConnected}
+                onConfirm={handleConfirmHubTuner}
+              />
+            )}
             {hubLockedTab && (
               <TitleOverlay
                 lockedTab={hubLockedTab}
@@ -1107,6 +1161,7 @@ export default function App() {
             classId={hud.classId}
             bailoutAvailable={hud.bailoutAvailable}
             gamepadConnected={hud.gamepadConnected}
+            tutorialUnsecuredNote={Boolean(hud.isTutorialRun)}
             onSelect={handleSelectLoot}
             onReroll={handleRerollLoot}
             onSalvage={handleSalvageLoot}

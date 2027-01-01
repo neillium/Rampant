@@ -181,6 +181,7 @@ import {
   MetaProgress,
   normalizeDifficultyTier,
   normalizeLairModifiers,
+  OnboardingStep,
   perkUnlockKey,
   resetMetaProgress,
   saveMetaProgress,
@@ -228,9 +229,12 @@ import {
   SectorModifier,
   StormSpikePatch,
   TOTAL_ACTS,
+  HubTunerDialogueStep,
+  TutorialPromptStep,
   WeaponId,
 } from './types';
 import {
+  createDefaultTutorialWeapon,
   getWeaponMaxRange,
   isValidPendingWeaponCache,
   RARITY_POWER,
@@ -914,6 +918,7 @@ export class GameEngine {
   private autoSaveAccum = 0;
   private hubState = createHubState();
   private hubMenuOpen = false;
+  private hubTunerLineIndex: number | null = null;
   private menuOrigin: 'hub' | 'launch_menu' = 'launch_menu';
   private onHubInteract?: (tab: HubTargetTab) => void;
 
@@ -1033,6 +1038,16 @@ export class GameEngine {
 
   private weapon: EquippedWeapon | null = null;
   private shotCounter = 0;
+  private isTutorialRun = false;
+  private tutorialStep: TutorialPromptStep | null = null;
+  private tutorialNeedsConfirm = false;
+  private tutorialFrozen = false;
+  private tutorialMoveDist = 0;
+  private tutorialAutoAttackSeen = false;
+  private tutorialSuperUsed = false;
+  private tutorialRoom2Entered = false;
+  private tutorialRoom3Entered = false;
+  private tutorialRoom4Entered = false;
   private stillpointStandingShots = 0;
   private shotgunBlastCount = 0;
   private shotgunBurstSeq = 0;
@@ -1384,10 +1399,61 @@ export class GameEngine {
     this.menuOrigin = origin;
   }
 
+  public getOnboardingStep(): OnboardingStep {
+    return this.meta.onboardingStep;
+  }
+
+  private getHubTunerDialogueStep(): HubTunerDialogueStep | null {
+    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'hub_intro') {
+      return null;
+    }
+    if (this.hubTunerLineIndex === 0) return 'line_1';
+    if (this.hubTunerLineIndex === 1) return 'line_2';
+    if (this.hubTunerLineIndex === 2) return 'line_3';
+    if (this.hubTunerLineIndex === 3) return 'line_4';
+    return 'greeting';
+  }
+
+  private startHubTunerDialogue(): void {
+    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'hub_intro') return;
+    if (this.hubTunerLineIndex !== null) return;
+    sound.playLootPick();
+    this.hubTunerLineIndex = 0;
+    this.hubState.tunerDialogueActive = true;
+    this.keys.clear();
+    this.gamepadMoveX = 0;
+    this.gamepadMoveY = 0;
+    this.gamepadWasInMenu = true;
+    this.emitHud();
+  }
+
+  public confirmHubTunerDialogue(): void {
+    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'hub_intro') return;
+    if (this.hubTunerLineIndex === null) return;
+    sound.playLootPick();
+    if (this.hubTunerLineIndex < 3) {
+      this.hubTunerLineIndex += 1;
+      this.emitHud();
+      return;
+    }
+    // Finished the 4th line -> advance to faction_tour and persist immediately
+    this.hubTunerLineIndex = null;
+    this.hubState.tunerDialogueActive = false;
+    this.meta.onboardingStep = 'faction_tour';
+    this.hubState.onboardingStep = 'faction_tour';
+    saveMetaProgress(this.meta);
+    this.gamepadWasInMenu = true;
+    this.emitHud();
+  }
+
   public enterHub(resetPos = true): void {
     sound.unlock();
+    this.resetTutorialState();
     this.menuOrigin = 'hub';
     this.hubMenuOpen = false;
+    this.hubTunerLineIndex = null;
+    this.hubState.tunerDialogueActive = false;
+    this.hubState.onboardingStep = this.meta.onboardingStep;
     this.sectorMap = null;
     this.sectorLootSource = null;
     this.bossPromptActive = false;
@@ -1410,6 +1476,7 @@ export class GameEngine {
 
   public openLaunchMenu(): void {
     sound.unlock();
+    this.resetTutorialState();
     this.menuOrigin = 'launch_menu';
     this.hubMenuOpen = false;
     this.factionId = this.meta.selectedFactionId;
@@ -1885,6 +1952,7 @@ export class GameEngine {
   }
 
   private unlockClassMastery(classId: ClassId): boolean {
+    if (this.isTutorialRun) return false;
     if (this.meta.masteredClasses.includes(classId)) return false;
     this.meta.masteredClasses = [...this.meta.masteredClasses, classId];
     this.newlyMasteredClassThisRun = classId;
@@ -1893,6 +1961,7 @@ export class GameEngine {
   }
 
   private incrementAchievement(classId: ClassId, achievementId: string, amount = 1): void {
+    if (this.isTutorialRun) return;
     if (classId === 'compiler' || amount <= 0) return;
     if (!this.meta.classMasteryAchievements) {
       this.meta.classMasteryAchievements = {};
@@ -2016,6 +2085,7 @@ export class GameEngine {
   }
 
   private unlockDifficultyProgression(source: 'boss3_clear' | 'endless_extract'): void {
+    if (this.isTutorialRun) return;
     const prev = normalizeDifficultyTier(this.meta.highestDifficultyUnlocked);
     let next: DifficultyTier = prev;
     if (prev < 2 && (source === 'boss3_clear' || source === 'endless_extract')) {
@@ -2439,6 +2509,11 @@ export class GameEngine {
       color: '#34d399',
       detail: `+${salvageShards} Shards secured`,
     });
+    if (this.isTutorialRun) {
+      this.unlockTutorialRoom(1);
+      this.emitHud();
+      return;
+    }
     this.persistRunSnapshot('playing');
     this.emitHud();
   }
@@ -2499,12 +2574,498 @@ export class GameEngine {
     };
   }
 
+  private resetTutorialState(): void {
+    this.isTutorialRun = false;
+    this.tutorialStep = null;
+    this.tutorialNeedsConfirm = false;
+    this.tutorialFrozen = false;
+    this.tutorialMoveDist = 0;
+    this.tutorialAutoAttackSeen = false;
+    this.tutorialSuperUsed = false;
+    this.tutorialRoom2Entered = false;
+    this.tutorialRoom3Entered = false;
+    this.tutorialRoom4Entered = false;
+  }
+
+  private spawnTutorialMites(count: number, centerX?: number, centerY?: number): number[] {
+    const ids: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const spread = count === 1 ? 0 : (i / (count - 1) - 0.5) * 0.44;
+      const sx =
+        centerX !== undefined
+          ? centerX + Math.cos((i / Math.max(1, count)) * Math.PI * 2) * 72
+          : this.arena.x + this.arena.w * (0.5 + spread);
+      const sy =
+        centerY !== undefined
+          ? centerY + Math.sin((i / Math.max(1, count)) * Math.PI * 2) * 58
+          : this.arena.y + this.arena.h * (0.34 + (i % 2) * 0.06);
+      const e = this.spawnSectorEnemy('mite', 0.5, { x: sx, y: sy });
+      if (e) {
+        e.maxHp = 22;
+        e.hp = 22;
+        e.damage = 4;
+        e.speed = Math.min(e.speed, 88);
+        ids.push(e.id);
+      }
+    }
+    return ids;
+  }
+
+  private unlockTutorialRoom(roomId: number): void {
+    if (!this.sectorMap) return;
+    const room = this.sectorMap.rooms[roomId];
+    if (!room) return;
+    if (!room.locked && room.cleared) return;
+    room.locked = false;
+    room.cleared = true;
+    sound.playWaveClear();
+    this.floatingTexts.push({
+      x: this.player.x,
+      y: this.player.y - 34,
+      vy: -30,
+      text: 'NORTH DOOR UNLOCKED',
+      life: 1.25,
+      maxLife: 1.25,
+      color: '#38bdf8',
+      scale: 0.95,
+    });
+  }
+
+  private setTutorialPrompt(step: TutorialPromptStep | null, needsConfirm = false, freeze = false): void {
+    if (!this.isTutorialRun) return;
+    this.tutorialStep = step;
+    this.tutorialNeedsConfirm = needsConfirm;
+    this.tutorialFrozen = freeze;
+    if (freeze) {
+      this.keys.clear();
+      this.isMouseDown = false;
+      this.activePointerId = null;
+      this.joystickX = 0;
+      this.joystickY = 0;
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadWasInMenu = true;
+    }
+    this.emitHud();
+  }
+
+  public confirmTutorialDialogue(): void {
+    if (!this.isTutorialRun || !this.tutorialNeedsConfirm) return;
+    const current = this.tutorialStep;
+    sound.playLootPick();
+    if (current === 'r1_intro') {
+      this.setTutorialPrompt('r1_move', false, false);
+      return;
+    }
+    if (current === 'r1_auto') {
+      if (this.enemies.length < 2) {
+        this.spawnTutorialMites(2 - this.enemies.length);
+      }
+      this.setTutorialPrompt('r1_dash', false, false);
+      return;
+    }
+    if (current === 'r4_entry') {
+      this.tutorialFrozen = false;
+      this.tutorialNeedsConfirm = false;
+      this.beginTutorialExtraction();
+      return;
+    }
+    if (current === 'r4_purge') {
+      this.tutorialFrozen = false;
+      this.tutorialNeedsConfirm = false;
+      this.tutorialStep = null;
+      this.completeExtraction();
+      return;
+    }
+    this.setTutorialPrompt(null, false, false);
+  }
+
+  private getTutorialPurgeVisualParams(): {
+    purgeActive: boolean;
+    purgeTimeLeft: number;
+    purgeTier: number;
+  } | null {
+    if (!this.isTutorialRun || !this.sectorMap || this.sectorMap.currentRoomId !== 3) {
+      return null;
+    }
+    if (!this.isExtracting && this.tutorialStep !== 'r4_purge') {
+      return null;
+    }
+    const p = Math.max(0, Math.min(1, this.tetherProgress));
+    if (this.tutorialStep === 'r4_purge' || p >= 1) {
+      return { purgeActive: true, purgeTimeLeft: 0, purgeTier: 1 };
+    }
+    // Gradually creep the static vignette from step 1/9 to 9/9 over the 15s extraction charge (visual only)
+    return {
+      purgeActive: false,
+      purgeTimeLeft: Math.max(0.05, 30 * (1 - p)),
+      purgeTier: 0,
+    };
+  }
+
+  private beginTutorialExtraction(): void {
+    if (!this.sectorMap) return;
+    this.clearEntities();
+    this.spawnQueue = [];
+    this.isBossRoom = false;
+    this.boss = null;
+    this.isExtracting = true;
+    unlockAllSectorDoors(this.sectorMap);
+    this.tetherProgress = 0;
+    this.tetherSpawnTimer = 999;
+    this.tetherSpawnCount = 0;
+    this.tetherActiveEdges = [];
+    this.tetherBreachTimer = 999;
+    this.tetherEdgeGlowTimer = 0;
+    this.tetherMilestonesTriggered = [false, false, false];
+    this.player.invulnTimer = 0.85;
+    this.clampPlayer();
+    this.phase = 'playing';
+    this.lastTime = performance.now();
+    this.tutorialStep = null;
+    this.tutorialNeedsConfirm = false;
+    this.tutorialFrozen = false;
+
+    const cx = this.arena.x + this.arena.w * 0.5;
+    const cy = this.arena.y + this.arena.h * 0.5;
+    this.shockwaves.push({
+      x: cx,
+      y: cy,
+      radius: 12,
+      maxRadius: TETHER_RING_RADIUS * 1.25,
+      life: 0.45,
+      maxLife: 0.45,
+      color: '#34d399',
+      lineWidth: 3,
+    });
+    this.spawnBurst(cx, cy, '#34d399', 22, 190);
+    this.emitHud();
+  }
+
+  /** Starts the 4-room onboarding tutorial dive using Conduit + default weapon. No loadout screen. */
+  public startTutorialRun(): void {
+    sound.unlock();
+    this.clearRunSnapshot();
+    this.resetTutorialState();
+    this.isTutorialRun = true;
+    this.tutorialStep = 'r1_intro';
+    this.tutorialNeedsConfirm = true;
+    this.tutorialFrozen = true;
+    this.menuOrigin = 'hub';
+    this.hubMenuOpen = false;
+
+    this.gameMode = 'boss_lair';
+    this.difficultyTier = 1;
+    this.activeLairModifiers = new Set();
+    this.rngSeed = createFreshSeed();
+    this.rng = new SeededRng(this.rngSeed);
+    this.savedLootOffers = [];
+    this.lootIsBoss = false;
+    this.autoSaveAccum = 0;
+    this.brokenPropIds.clear();
+    this.breakablePropsState = null;
+
+    this.factionId = 'vanguard';
+    this.classId = 'conduit';
+    this.stats = createBaseStats();
+    this.startingPerkBaseId = null;
+    this.activeMidRunPerkIds = buildFocusedMidRunPerkPool(
+      'conduit',
+      null,
+      { id: 'vanguard', rank: 0 },
+      () => this.rng.next()
+    );
+    this.sectorLootSource = null;
+    this.sectorLootCount = 3;
+    this.sectorLootUpgradeBias = 0;
+    this.overclockBuff = null;
+    this.corruptedAnomaly = null;
+    this.pendingCorruptedAnomaly = null;
+    this.clearAnomalyHazards();
+
+    this.weapon = createDefaultTutorialWeapon();
+    this.runStartingPerkXp = 0;
+    this.runWeaponXp = 0;
+    this.runSeasonalCoreXp = 0;
+    this.resetStabilizerRunState();
+    this.postExfilProgress = [];
+    this.newlyMasteredClassThisRun = null;
+    this.resetRunTelemetry();
+    this.kineticStacks = 0;
+    this.kineticDecayTimer = 0;
+    this.kineticTickAccum = 0;
+    this.barricades = [];
+    this.lockdownDome = null;
+    this.firewallShieldUpTimer = 0;
+    this.firewallBraceTimer = 0;
+    this.breachRamActive = false;
+    this.breachRamSlammed = false;
+    this.breachRamHitIds.clear();
+    this.slamAnimTimer = 0;
+    this.slamAnimDuration = 0;
+    this.slamKind = null;
+    this.firewallSlamFx = [];
+    this.compilerFx.clear();
+    this.compilerDrones = [];
+    this.compilerOrbitAngle = 0;
+    this.compilerSuperActive = false;
+    this.compilerSuperPhase = 'idle';
+    this.compilerSuperPhaseTimer = 0;
+    this.compilerSuperTimer = 0;
+    this.compilerSuperAngle = 0;
+    this.compilerBeamTickTimer = 0;
+    this.compilerBeamTicksDone = 0;
+    this.compilerSuperBeams = [];
+    this.compilerDroneOverclockTimer = 0;
+    this.slagMoltenShotsLeft = 0;
+    this.conduitStormWisps = [];
+    this.conduitArcPulseWaves = [];
+    this.conduitOverloadColumns = [];
+    this.conduitOverloadRings = [];
+    this.totemBurstHealCd = 0;
+    this.totemPeriodicHealCd = 0;
+    this.resetTotemHealRoomState(false);
+    this.thermalShockShatterDepth = 0;
+    this.hiveShatterDepth = 0;
+    this.bossDefeatedThisRun = false;
+    this.roomsClearedThisRun = 0;
+    this.lastFactionResult = null;
+    this.lootRerollsLeft = 0;
+    this.isWindfallBonus = false;
+    this.pendingWindfall = false;
+    this.sectorModifier = 'standard';
+    this.sectorVolatileOption = 'storm_surge';
+    this.shardCarry = 0;
+    this.isExtracting = false;
+    this.tetherProgress = 0;
+    this.tetherSpawnTimer = 0;
+    this.tetherSpawnCount = 0;
+    this.tetherActiveEdges = [];
+    this.tetherBreachTimer = TETHER_BREACH_ROTATE_INTERVAL;
+    this.tetherEdgeGlowTimer = 0;
+    this.tetherMilestonesTriggered = [false, false, false];
+    this.vanguardWaveCd = 0;
+    this.wardensPulseCd = 0;
+    this.shotCounter = 0;
+    this.stillpointStandingShots = 0;
+    this.shotgunBlastCount = 0;
+    this.shotgunBurstSeq = 0;
+    this.shotgunBurstHits.clear();
+    this.revolverShotCount = 0;
+    this.railPartitionLines = [];
+    this.stormStaticPulses = [];
+    this.beamHeat = 0;
+    this.beamActive = false;
+    this.beamTarget = null;
+    this.beamSplitTargets = [];
+    this.beamTickTimer = 0;
+    this.perks = [];
+    this.lostPerks = [];
+    this.activeContract = null;
+    this.minHpRatioThisRoom = 1.0;
+    this.insuredPerk = null;
+    this.insuranceActive = false;
+    this.supplyApplied = false;
+    this.bailoutAvailable = false;
+    this.reviveAvailable = false;
+    this.securedCountThisRun = 0;
+    this.newlyUnlockedPerks = [];
+    this.room = 1;
+    this.wave = 1;
+    this.shards = 0;
+    this.extractedShards = 0;
+    this.lostShards = 0;
+    this.isBonusRoom = false;
+    this.bonusDepth = 0;
+    this.pendingBonusChest = 0;
+    this.lastChestReward = 0;
+    this.kills = 0;
+    this.score = 0;
+    this.runTimeSec = 0;
+    this.superCharge = 0;
+    this.superReadyFlash = 0;
+    this.totemCooldownLeft = 0;
+    this.totemAvailableCharges = this.stats.totemCharges;
+    this.seekingTotemDelay = 0;
+    this.dashTimer = 0;
+    this.dashCooldownLeft = 0;
+    this.dashVx = 0;
+    this.dashVy = 0;
+    this.dashAfterimageAccum = 0;
+    this.dashAfterimages = [];
+    this.earthShieldCharges = 0;
+    this.earthShieldRegenLeft = 0;
+    this.lightningOrbCooldowns.clear();
+    this.idleTime = 0;
+    this.lastTapAt = 0;
+    this.player.hp = this.stats.maxHp;
+    this.player.invulnTimer = 0.8;
+    this.player.flash = 0;
+    this.player.fireTimer = 0.1;
+    this.player.recoil = 0;
+    this.player.angle = -Math.PI / 2;
+
+    this.clearEntities();
+    this.isBossRoom = false;
+    this.bossPromptActive = false;
+    this.bossPromptFromRoomId = null;
+    this.bossPromptExitDir = null;
+    this.sectorRoomEnemies.clear();
+    this.sectorRoomShards.clear();
+    this.spawnQueue = [];
+    this.sectorMap = {
+      sectorNumber: this.rngSeed,
+      lairIndex: 1,
+      rooms: [
+        {
+          id: 0,
+          col: 0,
+          row: 3,
+          role: 'explore',
+          label: 'Tutorial · Bay 1',
+          doors: { north: 1 },
+          props: [],
+          obstacles: [],
+          visited: true,
+          patrolSpawned: true,
+          wave1InitialCount: 2,
+          wave2Spawned: true,
+          wave2Timer: 0,
+          locked: true,
+          cleared: false,
+          scale: 0.72,
+          hasAnomaly: false,
+        },
+        {
+          id: 1,
+          col: 0,
+          row: 2,
+          role: 'explore',
+          label: 'Tutorial · Bay 2',
+          doors: { south: 0, north: 2 },
+          props: [
+            {
+              id: 'tut_crate',
+              kind: 'data_crate',
+              xNorm: 0.5,
+              yNorm: 0.44,
+              radius: 30,
+              holdDuration: 0.4,
+              progress: 0,
+              completed: false,
+              pulsePhase: 0,
+              damageCooldown: 0,
+            },
+          ],
+          obstacles: [],
+          visited: false,
+          patrolSpawned: true,
+          wave1InitialCount: 0,
+          wave2Spawned: true,
+          wave2Timer: 0,
+          locked: true,
+          cleared: false,
+          scale: 0.72,
+          hasAnomaly: false,
+        },
+        {
+          id: 2,
+          col: 0,
+          row: 1,
+          role: 'explore',
+          label: 'Tutorial · Bay 3',
+          doors: { south: 1, north: 3 },
+          props: [
+            {
+              id: 'tut_terminal',
+              kind: 'corrupted_terminal',
+              xNorm: 0.5,
+              yNorm: 0.44,
+              radius: 34,
+              holdDuration: 0.75,
+              progress: 0,
+              completed: false,
+              pulsePhase: 0,
+              damageCooldown: 0,
+            },
+          ],
+          obstacles: [],
+          visited: false,
+          patrolSpawned: true,
+          wave1InitialCount: 0,
+          wave2Spawned: true,
+          wave2Timer: 0,
+          locked: true,
+          cleared: false,
+          scale: 0.72,
+          hasAnomaly: false,
+        },
+        {
+          id: 3,
+          col: 0,
+          row: 0,
+          role: 'extract',
+          label: 'Tutorial · Bay 4',
+          doors: { south: 2 },
+          props: [],
+          obstacles: [],
+          visited: false,
+          patrolSpawned: true,
+          wave1InitialCount: 0,
+          wave2Spawned: true,
+          wave2Timer: 0,
+          locked: false,
+          cleared: false,
+          scale: 0.72,
+          hasAnomaly: false,
+        },
+      ],
+      currentRoomId: 0,
+      totalCrates: 1,
+      cratesLooted: 0,
+      terminalHacked: false,
+      terminalAmbushActive: false,
+      terminalAmbushRoomId: null,
+      terminalAmbushWave: 0,
+      terminalAmbushPos: null,
+      terminalAmbushEnemyIds: [],
+      trapAmbushActive: false,
+      trapAmbushRoomId: null,
+      trapAmbushEnemyIds: [],
+      bossRoomId: -1,
+      bossEngaged: false,
+      bossDefeated: false,
+      purgeActive: false,
+      purgeDuration: 9999,
+      purgeTimeLeft: 9999,
+      purgeSpawnTimer: 9999,
+      purgeElapsedSec: 0,
+      doorCooldown: 0.4,
+      transitionTimer: 0,
+      transitionDuration: 0.24,
+      transitionEnterDir: null,
+    };
+
+    this.phase = 'playing';
+    this.updateArenaBounds();
+    this.syncArenaVisuals(true);
+    this.player.x = this.arena.x + this.arena.w * 0.5;
+    this.player.y = this.arena.y + this.arena.h * 0.72;
+    this.player.trail = [];
+    this.updateCamera(true);
+    this.resetHeroVisuals();
+    this.spawnTutorialMites(2);
+    this.lastTime = performance.now();
+    this.emitHud();
+  }
+
   public startNewRun(
     weapon?: EquippedWeapon | null,
     startingPerk?: LootCard | null,
     loadout?: Partial<LoadoutSelection> | null
   ): void {
     sound.unlock();
+    this.resetTutorialState();
     // Explicitly starting a new run clears the previous saved run, consumes the pending cache, and creates a fresh seed
     this.clearRunSnapshot();
     this.meta.pendingWeaponCache = null;
@@ -3535,6 +4096,20 @@ export class GameEngine {
 
   public quitToMenu(): void {
     sound.unlock();
+    if (this.isTutorialRun) {
+      // Quitting a tutorial run partway discards it so it restarts from the beginning next time
+      this.resetTutorialState();
+      this.sectorMap = null;
+      this.clearRunSnapshot();
+      this.clearEntities();
+      this.centerPlayer();
+      this.factionId = this.meta.selectedFactionId;
+      this.classId = this.meta.selectedClassId;
+      this.ensurePendingWeaponCache();
+      this.phase = 'title';
+      this.emitHud();
+      return;
+    }
     // Preserve full run state so the player can resume cleanly later
     this.persistCurrentRunState();
     this.clearEntities();
@@ -4627,6 +5202,11 @@ export class GameEngine {
       }
       this.phase = 'playing';
       this.lastTime = performance.now();
+      if (this.isTutorialRun) {
+        this.unlockTutorialRoom(1);
+        this.emitHud();
+        return;
+      }
       this.persistRunSnapshot('playing');
       this.emitHud();
       return;
@@ -5070,6 +5650,11 @@ export class GameEngine {
     this.awardRunRep(true, effectiveRepMult, contractRepBonus);
     this.meta.pendingWeaponCache = null;
 
+    if (this.isTutorialRun) {
+      this.meta.onboardingStep = 'hub_intro';
+      this.resetTutorialState();
+    }
+
     saveMetaProgress(this.meta);
     this.clearRunSnapshot();
     this.sectorMap = null;
@@ -5203,7 +5788,7 @@ export class GameEngine {
 
   public deployTotem(targetX?: number, targetY?: number): boolean {
     sound.unlock();
-    if (this.phase !== 'playing') return false;
+    if (this.phase !== 'playing' || this.tutorialFrozen) return false;
     if (this.stasisFreezeTimer > 0) {
       this.stasisBufferedAbility = true;
       return false;
@@ -5262,6 +5847,15 @@ export class GameEngine {
     });
     if (import.meta.env.DEV && this.runTelemetry) {
       this.runTelemetry.totemsPlaced += 1;
+    }
+    if (this.isTutorialRun && this.tutorialStep === 'r1_ability') {
+      if (this.enemies.length < 2) {
+        this.spawnTutorialMites(2 - this.enemies.length);
+      }
+      this.superCharge = SUPER_CHARGE_NEEDED;
+      this.triggerSuperReadyCue();
+      this.tutorialStep = 'r1_super';
+      this.tutorialNeedsConfirm = false;
     }
 
     const wasFull = this.totemAvailableCharges === this.stats.totemCharges;
@@ -5570,7 +6164,7 @@ export class GameEngine {
 
   public triggerDash(dirX?: number, dirY?: number): boolean {
     sound.unlock();
-    if (this.phase !== 'playing') return false;
+    if (this.phase !== 'playing' || this.tutorialFrozen) return false;
     if (this.stasisFreezeTimer > 0) {
       this.stasisBufferedDash = { dirX, dirY };
       return false;
@@ -5739,13 +6333,20 @@ export class GameEngine {
 
     sound.playDash();
     this.triggerGamepadVibrate(85, 0.45, 0.25);
+    if (this.isTutorialRun && this.tutorialStep === 'r1_dash') {
+      if (this.enemies.length < 2) {
+        this.spawnTutorialMites(2 - this.enemies.length);
+      }
+      this.tutorialStep = 'r1_ability';
+      this.tutorialNeedsConfirm = false;
+    }
     this.emitHud();
     return true;
   }
 
   public triggerSuper(): boolean {
     sound.unlock();
-    if (this.phase !== 'playing') return false;
+    if (this.phase !== 'playing' || this.tutorialFrozen) return false;
     if (this.stasisFreezeTimer > 0) {
       this.stasisBufferedSuper = true;
       return false;
@@ -5813,6 +6414,15 @@ export class GameEngine {
     }
     if (this.stats.superChainBonus > 0) {
       this.echoSuperTimer = 0.22;
+    }
+
+    if (this.isTutorialRun && this.tutorialStep === 'r1_super') {
+      this.tutorialSuperUsed = true;
+      this.tutorialStep = null;
+      this.tutorialNeedsConfirm = false;
+      if (this.enemies.length === 0) {
+        this.unlockTutorialRoom(0);
+      }
     }
 
     this.emitHud();
@@ -6536,7 +7146,12 @@ export class GameEngine {
   // Pointer & keyboard handlers
   public onPointerDown(e: PointerEvent): void {
     sound.unlock();
-    if (this.phase !== 'playing' || this.bossPromptActive || this.pendingCorruptedAnomaly) return;
+    if (
+      this.phase !== 'playing' ||
+      this.bossPromptActive ||
+      this.pendingCorruptedAnomaly ||
+      this.tutorialFrozen
+    ) return;
 
     const rect = this.canvas.getBoundingClientRect();
     this.mouseScreenX = e.clientX - rect.left;
@@ -6570,7 +7185,7 @@ export class GameEngine {
 
   /** Feeds normalized virtual joystick vector (magnitude 0..1) into player movement. */
   public setJoystickInput(x: number, y: number): void {
-    if (this.pendingCorruptedAnomaly || this.bossPromptActive) {
+    if (this.pendingCorruptedAnomaly || this.bossPromptActive || this.tutorialFrozen) {
       this.joystickX = 0;
       this.joystickY = 0;
       return;
@@ -6655,7 +7270,7 @@ export class GameEngine {
     const justPressed = (idx: number) => Boolean(curr[idx] && !prev[idx]);
 
     // Walkable Hub uses Left Stick / D-Pad to move and A (0) to interact when no terminal menu is open.
-    if (this.phase === 'hub' && !this.hubMenuOpen) {
+    if (this.phase === 'hub' && !this.hubMenuOpen && this.hubTunerLineIndex === null) {
       if (this.gamepadWasInMenu) {
         this.gamepadWasInMenu = false;
         this.gamepadMenuWaitRelease = Boolean(curr[0] || curr[1]);
@@ -6682,9 +7297,18 @@ export class GameEngine {
         this.gamepadMoveX = 0;
         this.gamepadMoveY = 0;
       }
-      if (!this.gamepadMenuWaitRelease && justPressed(0) && this.hubState.activeInteractable) {
+      if (
+        !this.gamepadMenuWaitRelease &&
+        this.hubTunerLineIndex === null &&
+        justPressed(0) &&
+        this.hubState.activeInteractable
+      ) {
         this.lastInputDevice = 'gamepad';
-        interactHubObject(this.hubState, (tab) => this.onHubInteract?.(tab));
+        interactHubObject(
+          this.hubState,
+          (tab) => this.onHubInteract?.(tab),
+          () => this.startHubTunerDialogue()
+        );
       }
       this.gamepadAiming = false;
       this.isGamepadFiring = false;
@@ -6694,12 +7318,25 @@ export class GameEngine {
 
     // Pause gameplay controller inputs while any menu/overlay, Boss prompt, or Corrupted Anomaly modal is active.
     // React's useGamepadMenuNav owns D-Pad/Stick navigation, A confirm, and B cancel.
-    if (this.phase !== 'playing' || this.bossPromptActive || this.pendingCorruptedAnomaly) {
+    if (
+      this.phase !== 'playing' ||
+      this.bossPromptActive ||
+      this.pendingCorruptedAnomaly ||
+      this.tutorialFrozen
+    ) {
       this.gamepadMoveX = 0;
       this.gamepadMoveY = 0;
       this.gamepadAiming = false;
       this.isGamepadFiring = false;
       this.gamepadWasInMenu = true;
+      this.lastGamepadButtonState = curr;
+      return;
+    }
+
+    // Allow Gamepad A to confirm non-freezing Tuner lines without bleeding into Dash
+    if (this.isTutorialRun && this.tutorialNeedsConfirm && !this.tutorialFrozen && justPressed(0)) {
+      this.confirmTutorialDialogue();
+      this.gamepadMenuWaitRelease = true;
       this.lastGamepadButtonState = curr;
       return;
     }
@@ -6819,15 +7456,15 @@ export class GameEngine {
       return;
     }
     const canTrackKeys =
-      (this.phase === 'playing' && !this.bossPromptActive) ||
-      (this.phase === 'hub' && !this.hubMenuOpen);
+      (this.phase === 'playing' && !this.bossPromptActive && !this.tutorialFrozen) ||
+      (this.phase === 'hub' && !this.hubMenuOpen && this.hubTunerLineIndex === null);
     if (canTrackKeys) {
       this.keys.add(key);
     }
     this.lastInputDevice = 'keyboard_mouse';
 
     if (this.phase === 'playing') {
-      if (this.bossPromptActive) {
+      if (this.bossPromptActive || this.tutorialFrozen) {
         return;
       }
       if (key === ' ' || key === 'shift') {
@@ -6859,8 +7496,20 @@ export class GameEngine {
       } else if (import.meta.env.DEV && key === 'l' && !e.repeat) {
         this.devLegSeamDebug = !this.devLegSeamDebug;
       }
-    } else if (this.phase === 'hub' && !this.hubMenuOpen && !e.repeat && key === 'e') {
-      if (interactHubObject(this.hubState, (tab) => this.onHubInteract?.(tab))) {
+    } else if (
+      this.phase === 'hub' &&
+      !this.hubMenuOpen &&
+      this.hubTunerLineIndex === null &&
+      !e.repeat &&
+      key === 'e'
+    ) {
+      if (
+        interactHubObject(
+          this.hubState,
+          (tab) => this.onHubInteract?.(tab),
+          () => this.startHubTunerDialogue()
+        )
+      ) {
         e.preventDefault();
       }
     } else if (this.phase === 'hub' && !this.hubMenuOpen && import.meta.env.DEV && !e.repeat && key === 'l') {
@@ -6880,6 +7529,7 @@ export class GameEngine {
    * active run without overwriting or deleting an existing save while in menus.
    */
   public persistCurrentRunState(): void {
+    if (this.isTutorialRun) return;
     if (this.phase === 'playing' || this.phase === 'paused') {
       if (!this.isExtracting && this.roomClearDelay > 0 && (this.isBossRoom || this.isBonusRoom)) {
         this.pendingBonusChest = calcBonusChest(this.bonusDepth + 1);
@@ -7086,6 +7736,7 @@ export class GameEngine {
     resumeTarget: 'playing' | 'loot' | 'sector_choice' | 'extraction',
     lootIsBoss = false
   ): void {
+    if (this.isTutorialRun) return;
     try {
       const aw = Math.max(1, this.arena.w);
       const ah = Math.max(1, this.arena.h);
@@ -7410,15 +8061,18 @@ export class GameEngine {
 
     // Walkable Hub scene (movement + collision + interaction only, no combat or timers)
     if (this.phase === 'hub') {
+      this.hubState.onboardingStep = this.meta.onboardingStep;
+      this.hubState.tunerDialogueActive = this.hubTunerLineIndex !== null;
+      const hubFrozen = this.hubMenuOpen || this.hubTunerLineIndex !== null;
       let kx = this.gamepadMoveX;
       let ky = this.gamepadMoveY;
-      if (!this.hubMenuOpen) {
+      if (!hubFrozen) {
         if (this.keys.has('arrowleft') || this.keys.has('a')) kx -= 1;
         if (this.keys.has('arrowright') || this.keys.has('d')) kx += 1;
         if (this.keys.has('arrowup') || this.keys.has('w')) ky -= 1;
         if (this.keys.has('arrowdown') || this.keys.has('s')) ky += 1;
       }
-      updateHubScene(this.hubState, dt, this.arena, kx, ky, this.hubMenuOpen);
+      updateHubScene(this.hubState, dt, this.arena, kx, ky, hubFrozen);
       return;
     }
 
@@ -7432,7 +8086,7 @@ export class GameEngine {
     }
 
     // Idle animation on title / loot / gameover screens or while pre-boss prompt is open
-    if (this.phase !== 'playing' || this.bossPromptActive) {
+    if (this.phase !== 'playing' || this.bossPromptActive || this.tutorialFrozen) {
       this.updateEffects(dt);
       this.glitchFx.update(dt);
       this.compilerFx.update(dt);
@@ -7793,6 +8447,12 @@ export class GameEngine {
           this.lowGravDriftVy = 0;
           this.player.x += targetVx * dt;
           this.player.y += targetVy * dt;
+        }
+        if (this.isTutorialRun && this.tutorialStep === 'r1_move') {
+          this.tutorialMoveDist += Math.hypot(targetVx * dt, targetVy * dt);
+          if (this.tutorialMoveDist >= 48 && this.tutorialAutoAttackSeen) {
+            this.setTutorialPrompt('r1_auto', true, false);
+          }
         }
         this.clampPlayer();
         this.idleTime = 0;
@@ -8381,6 +9041,12 @@ export class GameEngine {
     if (shouldFire && this.player.fireTimer <= 0) {
       this.player.fireTimer = 1 / (this.stats.fireRate * fireRateMult);
       this.shotCounter += 1;
+      if (this.isTutorialRun && !this.tutorialAutoAttackSeen) {
+        this.tutorialAutoAttackSeen = true;
+        if (this.tutorialStep === 'r1_move' && this.tutorialMoveDist >= 16) {
+          this.setTutorialPrompt('r1_auto', true, false);
+        }
+      }
 
       if (isAmbushBreak) {
         this.triggerGlitchAmbushBreakVfx();
@@ -10124,57 +10790,66 @@ export class GameEngine {
     const rate = insideRing ? 1.0 : TETHER_OUTSIDE_RATE;
 
     // Never decay progress when stepping outside the ring
+    const duration = this.isTutorialRun ? 15.0 : TETHER_SURGE_DURATION;
     this.tetherProgress = Math.min(
       1,
-      this.tetherProgress + (dt * rate) / TETHER_SURGE_DURATION
+      this.tetherProgress + (dt * rate) / duration
     );
 
-    // Trigger rhythmic breathing-room shockwaves at 25%, 50%, and 75%
-    for (let i = 0; i < TETHER_MILESTONES.length; i++) {
-      const milestone = TETHER_MILESTONES[i];
-      if (!this.tetherMilestonesTriggered[i] && this.tetherProgress >= milestone) {
-        this.tetherMilestonesTriggered[i] = true;
-        this.triggerTetherShockwave(cx, cy, Math.round(milestone * 100));
+    if (!this.isTutorialRun) {
+      // Trigger rhythmic breathing-room shockwaves at 25%, 50%, and 75%
+      for (let i = 0; i < TETHER_MILESTONES.length; i++) {
+        const milestone = TETHER_MILESTONES[i];
+        if (!this.tetherMilestonesTriggered[i] && this.tetherProgress >= milestone) {
+          this.tetherMilestonesTriggered[i] = true;
+          this.triggerTetherShockwave(cx, cy, Math.round(milestone * 100));
+        }
       }
     }
 
     if (this.tetherProgress >= 1) {
+      if (this.isTutorialRun) {
+        this.setTutorialPrompt('r4_purge', true, true);
+        return;
+      }
       this.completeExtraction();
       return;
     }
 
-    // Rotate active directional spawn edges every ~3s with a brief warning glow
-    if (this.tetherEdgeGlowTimer > 0) {
-      this.tetherEdgeGlowTimer = Math.max(0, this.tetherEdgeGlowTimer - dt);
-    }
-    this.tetherBreachTimer -= dt;
-    if (this.tetherBreachTimer <= 0) {
-      this.tetherActiveEdges = this.rollTetherActiveEdges(this.tetherActiveEdges);
-      this.tetherBreachTimer = TETHER_BREACH_ROTATE_INTERVAL;
-      this.tetherEdgeGlowTimer = TETHER_EDGE_WARNING_DURATION;
-      this.tetherSpawnTimer = Math.max(this.tetherSpawnTimer, 0.55);
-    }
-
-    // Enforce active enemy cap (6 normal, 7 Bonus Room) and wisp cap (max 2)
-    const maxEnemies = this.isBonusRoom ? TETHER_MAX_ENEMIES_BONUS : TETHER_MAX_ENEMIES_BASE;
-    let aliveCount = 0;
-    let wispCount = 0;
-    for (const e of this.enemies) {
-      if (e.hp <= 0) continue;
-      aliveCount += 1;
-      if (e.kind === 'wisp') wispCount += 1;
-    }
-
-    this.tetherSpawnTimer -= dt;
-    if (this.tetherSpawnTimer <= 0 && this.tetherEdgeGlowTimer <= 0.12 && aliveCount < maxEnemies) {
-      this.spawnTetherEnemy('mite');
-      aliveCount += 1;
-      if (aliveCount < maxEnemies) {
-        const canSpawnWisp = this.tetherSpawnCount % 2 === 1 && wispCount < TETHER_MAX_WISPS;
-        this.spawnTetherEnemy(canSpawnWisp ? 'wisp' : 'mite');
+    if (!this.isTutorialRun) {
+      // Rotate active directional spawn edges every ~3s with a brief warning glow
+      if (this.tetherEdgeGlowTimer > 0) {
+        this.tetherEdgeGlowTimer = Math.max(0, this.tetherEdgeGlowTimer - dt);
       }
-      this.tetherSpawnCount += 1;
-      this.tetherSpawnTimer = Math.max(0.62, 1.0 - this.tetherProgress * 0.28);
+      this.tetherBreachTimer -= dt;
+      if (this.tetherBreachTimer <= 0) {
+        this.tetherActiveEdges = this.rollTetherActiveEdges(this.tetherActiveEdges);
+        this.tetherBreachTimer = TETHER_BREACH_ROTATE_INTERVAL;
+        this.tetherEdgeGlowTimer = TETHER_EDGE_WARNING_DURATION;
+        this.tetherSpawnTimer = Math.max(this.tetherSpawnTimer, 0.55);
+      }
+
+      // Enforce active enemy cap (6 normal, 7 Bonus Room) and wisp cap (max 2)
+      const maxEnemies = this.isBonusRoom ? TETHER_MAX_ENEMIES_BONUS : TETHER_MAX_ENEMIES_BASE;
+      let aliveCount = 0;
+      let wispCount = 0;
+      for (const e of this.enemies) {
+        if (e.hp <= 0) continue;
+        aliveCount += 1;
+        if (e.kind === 'wisp') wispCount += 1;
+      }
+
+      this.tetherSpawnTimer -= dt;
+      if (this.tetherSpawnTimer <= 0 && this.tetherEdgeGlowTimer <= 0.12 && aliveCount < maxEnemies) {
+        this.spawnTetherEnemy('mite');
+        aliveCount += 1;
+        if (aliveCount < maxEnemies) {
+          const canSpawnWisp = this.tetherSpawnCount % 2 === 1 && wispCount < TETHER_MAX_WISPS;
+          this.spawnTetherEnemy(canSpawnWisp ? 'wisp' : 'mite');
+        }
+        this.tetherSpawnCount += 1;
+        this.tetherSpawnTimer = Math.max(0.62, 1.0 - this.tetherProgress * 0.28);
+      }
     }
 
     if (Math.random() < dt * (insideRing ? 14 : 6)) {
@@ -12588,7 +13263,7 @@ export class GameEngine {
       }
     }
 
-    this.player.hp = Math.max(0, this.player.hp - dmgTaken);
+    this.player.hp = Math.max(this.isTutorialRun ? 1 : 0, this.player.hp - dmgTaken);
     if (dmgTaken > 0) {
       this.tookDamageInCurrentRoom = true;
       this.timeSincePlayerDamage = 0;
@@ -13257,7 +13932,7 @@ export class GameEngine {
       bossPhase: this.boss ? this.boss.phase : 1,
       bossPhase2: this.boss ? this.boss.phase2 : false,
       bossEnraged: this.boss ? this.boss.enraged : false,
-      activeContract: this.activeContract ? { ...this.activeContract } : null,
+      activeContract: this.isTutorialRun ? null : this.activeContract ? { ...this.activeContract } : null,
       bailoutAvailable: this.bailoutAvailable,
       classId: this.phase === 'playing' || this.phase === 'paused' || this.phase === 'loot' || this.phase === 'sector_choice' || this.phase === 'extraction' ? this.classId : this.meta.selectedClassId,
       kineticStacks: this.classId === 'firewall' ? this.kineticStacks : 0,
@@ -13273,10 +13948,10 @@ export class GameEngine {
             bossName: getBossDisplayName(getBossKindForAct(this.sectorMap?.lairIndex ?? 1)),
           }
         : null,
-      sectorPurgeTimeLeft: this.sectorMap ? this.sectorMap.purgeTimeLeft : null,
-      sectorPurgeActive: this.sectorMap ? this.sectorMap.purgeActive : false,
+      sectorPurgeTimeLeft: this.isTutorialRun ? null : this.sectorMap ? this.sectorMap.purgeTimeLeft : null,
+      sectorPurgeActive: this.isTutorialRun ? false : this.sectorMap ? this.sectorMap.purgeActive : false,
       sectorPurgeTier:
-        this.sectorMap && this.sectorMap.purgeActive
+        !this.isTutorialRun && this.sectorMap && this.sectorMap.purgeActive
           ? this.getPurgeEscalationParams(this.sectorMap.purgeElapsedSec ?? 0).tier
           : 0,
       bossPurgeOverclock: this.isBossPurgeOverclocked(),
@@ -13317,6 +13992,12 @@ export class GameEngine {
       activeDifficultyTier: this.difficultyTier,
       activeLairModifiers: Array.from(this.activeLairModifiers),
       characterSkinId: this.meta.characterSkinId ?? null,
+      onboardingStep: this.meta.onboardingStep,
+      isTutorialRun: this.isTutorialRun,
+      tutorialStep: this.isTutorialRun ? this.tutorialStep : null,
+      tutorialNeedsConfirm: this.isTutorialRun ? this.tutorialNeedsConfirm : false,
+      tutorialFrozen: this.isTutorialRun ? this.tutorialFrozen : false,
+      hubTunerDialogueStep: this.getHubTunerDialogueStep(),
     });
   }
 
@@ -13433,12 +14114,15 @@ export class GameEngine {
 
     // Purely cosmetic creeping Purge static vignette (full viewport, beneath entities & ability FX)
     if (this.sectorMap && this.phase === 'playing') {
+      const tutPurge = this.getTutorialPurgeVisualParams();
       renderPurgeStaticVignette(ctx, {
-        purgeActive: this.sectorMap.purgeActive,
-        purgeTimeLeft: this.sectorMap.purgeTimeLeft,
-        purgeTier: this.sectorMap.purgeActive
-          ? this.getPurgeEscalationParams(this.sectorMap.purgeElapsedSec ?? 0).tier
-          : 0,
+        purgeActive: tutPurge ? tutPurge.purgeActive : this.sectorMap.purgeActive,
+        purgeTimeLeft: tutPurge ? tutPurge.purgeTimeLeft : this.sectorMap.purgeTimeLeft,
+        purgeTier: tutPurge
+          ? tutPurge.purgeTier
+          : this.sectorMap.purgeActive
+            ? this.getPurgeEscalationParams(this.sectorMap.purgeElapsedSec ?? 0).tier
+            : 0,
         worldTime: this.worldTime,
         viewW: this.viewW,
         viewH: this.viewH,
@@ -18656,6 +19340,14 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public devReplayOnboarding(): void {
+    if (!import.meta.env.DEV) return;
+    this.meta.onboardingStep = 'tutorial_run';
+    saveMetaProgress(this.meta);
+    this.clearRunSnapshot();
+    this.startTutorialRun();
+  }
+
   public devTriggerPurgeNow(): void {
     if (!import.meta.env.DEV || !this.sectorMap) return;
     if (this.sectorMap.purgeActive) return;
@@ -20637,6 +21329,17 @@ export class GameEngine {
     }
 
     if (
+      this.isTutorialRun &&
+      room.id === 0 &&
+      this.tutorialSuperUsed &&
+      this.enemies.length === 0 &&
+      room.locked
+    ) {
+      this.unlockTutorialRoom(0);
+    }
+
+    if (
+      !this.isTutorialRun &&
       this.enemies.length === 0 &&
       room.patrolSpawned &&
       room.wave2Spawned &&
@@ -20764,6 +21467,11 @@ export class GameEngine {
             if (room.cleared) {
               this.checkRoomUntouchedAchievements();
             }
+          }
+          if (this.isTutorialRun) {
+            this.unlockTutorialRoom(2);
+            this.emitHud();
+            return;
           }
           sound.playWaveClear();
           this.openSectorLootDraft('terminal', 3, this.getSectorLootUpgradeBias());
@@ -21130,7 +21838,16 @@ export class GameEngine {
     // Restore persisted enemies & shards, or spawn initial patrols on first entry
     this.enemies = this.sectorRoomEnemies.get(nextRoomId) ?? [];
     this.shardDrops = this.sectorRoomShards.get(nextRoomId) ?? [];
-    if (!nextRoom.patrolSpawned) {
+    if (this.isTutorialRun && nextRoomId === 1 && !this.tutorialRoom2Entered) {
+      this.tutorialRoom2Entered = true;
+      this.setTutorialPrompt('r2_crate', false, false);
+    } else if (this.isTutorialRun && nextRoomId === 2 && !this.tutorialRoom3Entered) {
+      this.tutorialRoom3Entered = true;
+      this.setTutorialPrompt('r3_terminal', false, false);
+    } else if (this.isTutorialRun && nextRoomId === 3 && !this.tutorialRoom4Entered) {
+      this.tutorialRoom4Entered = true;
+      this.setTutorialPrompt('r4_entry', true, true);
+    } else if (!nextRoom.patrolSpawned) {
       nextRoom.patrolSpawned = true;
       this.spawnSectorPatrol(nextRoom.id);
     }
@@ -22040,6 +22757,25 @@ export class GameEngine {
 
     if (prop.kind === 'data_crate') {
       map.cratesLooted += 1;
+      if (this.isTutorialRun) {
+        sound.playLootPick();
+        this.spawnBurst(x, y, '#fbbf24', 18, 150);
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 10,
+          maxRadius: 96,
+          life: 0.4,
+          maxLife: 0.4,
+          color: '#fbbf24',
+          lineWidth: 2.5,
+        });
+        this.awardShards(12);
+        this.tutorialStep = null;
+        this.tutorialNeedsConfirm = false;
+        this.openSectorLootDraft('crate', 1, 0);
+        return;
+      }
       this.awardSeasonalCoreXp(SEASONAL_CORE_XP_AWARDS.perDataCrate);
       this.shaveStabilizerCooldown(6.0);
       const roll = this.rng.next();
@@ -22241,6 +22977,31 @@ export class GameEngine {
 
     if (prop.kind === 'corrupted_terminal') {
       map.terminalHacked = true;
+      if (this.isTutorialRun) {
+        sound.playBossSummon();
+        this.spawnBurst(x, y, '#e879f9', 22, 175);
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 12,
+          maxRadius: 120,
+          life: 0.45,
+          maxLife: 0.45,
+          color: '#e879f9',
+          lineWidth: 3,
+        });
+        const ambushIds = this.spawnTutorialMites(3, x, y);
+        map.terminalAmbushActive = true;
+        map.terminalAmbushRoomId = map.currentRoomId;
+        map.terminalAmbushWave = 2; // Single small wave only (no Wave 2)
+        map.terminalAmbushPos = { xNorm: prop.xNorm, yNorm: prop.yNorm };
+        map.terminalAmbushEnemyIds = ambushIds;
+        map.rooms[map.currentRoomId].locked = true;
+        this.tutorialStep = null;
+        this.tutorialNeedsConfirm = false;
+        this.emitHud();
+        return;
+      }
       this.awardSeasonalCoreXp(SEASONAL_CORE_XP_AWARDS.perTerminal);
       const bonusRep = 15;
       this.meta.factionRep[this.factionId] =
@@ -22613,6 +23374,7 @@ export class GameEngine {
   }
 
   private tickSectorPurgeCountdown(dt: number): void {
+    if (this.isTutorialRun) return;
     const map = this.sectorMap;
     if (!map || map.purgeActive || this.bossPromptActive) return;
 
@@ -22650,12 +23412,15 @@ export class GameEngine {
     const va = this.viewArena;
 
     // AURA instruction plate & looping broadcast line above entities (visual-only)
+    const tutPurge = this.getTutorialPurgeVisualParams();
     renderPurgeStaticOverlay(ctx, {
-      purgeActive: map.purgeActive,
-      purgeTimeLeft: map.purgeTimeLeft,
-      purgeTier: map.purgeActive
-        ? this.getPurgeEscalationParams(map.purgeElapsedSec ?? 0).tier
-        : 0,
+      purgeActive: tutPurge ? tutPurge.purgeActive : map.purgeActive,
+      purgeTimeLeft: tutPurge ? tutPurge.purgeTimeLeft : map.purgeTimeLeft,
+      purgeTier: tutPurge
+        ? tutPurge.purgeTier
+        : map.purgeActive
+          ? this.getPurgeEscalationParams(map.purgeElapsedSec ?? 0).tier
+          : 0,
       worldTime: this.worldTime,
       viewW: this.viewW,
       viewH: this.viewH,

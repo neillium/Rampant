@@ -5,6 +5,8 @@ import {
   renderDoorRectDebugOverlay,
   renderPixelHubDoor,
 } from './doorSprites';
+import { drawChorusSpire } from './chorusRoom';
+import { drawHarvestBench } from './harvestRoom';
 import { drawMendersBench, drawMendersCradle } from './mendersRoom';
 import { getCorruptedTerminalSprite } from './setPieceSprites';
 import {
@@ -12,10 +14,8 @@ import {
   getSegmentCanvas,
   getLampSprite,
   getScaledEmitterPlateSprite,
-  getCapDiamondCanvas,
   renderTetherLightPillarColumn,
   TETHER_TEAL_PALETTE,
-  type TetherAnchorPalette,
 } from './tetherAnchorSprites';
 
 import tetherShardUrl from '../assets/images/tether_shard_245061cf.png';
@@ -31,23 +31,103 @@ function getTetherShardImage(): HTMLImageElement {
   return cachedTetherShardImg;
 }
 
-const ORANGE_PALETTE: TetherAnchorPalette = {
-  id: 'orange',
-  light: '#FDBA74',
-  mid: '#C2410C',
-  ivory: '#ECFFFD',
-  lampCoreActive: '#ECFFFD',
-  labelText: '#ffedd5',
-};
+interface FactionGemPalette {
+  readonly id: string;
+  readonly dark: string;
+  readonly mid: string;
+  readonly light: string;
+  readonly spec: string;
+}
 
-const PURPLE_PALETTE: TetherAnchorPalette = {
-  id: 'purple',
-  light: '#D8B4FE',
-  mid: '#7E22CE',
-  ivory: '#ECFFFD',
-  lampCoreActive: '#ECFFFD',
-  labelText: '#f3e8ff',
-};
+// Exact faction colors matching Menders (Teal), Harvest (Orange), Chorus-Bound (Violet)
+const FACTION_GEM_PALETTES = {
+  westTeal: {
+    id: 'west_teal',
+    dark: '#1A8A96',
+    mid: '#2dd4bf',
+    light: '#3FE0E0',
+    spec: '#C0FBFF',
+  },
+  southOrange: {
+    id: 'south_orange',
+    dark: '#8F471C',
+    mid: '#ea732e',
+    light: '#FDBA74',
+    spec: '#FFEDD5',
+  },
+  eastViolet: {
+    id: 'east_violet',
+    dark: '#4A237A',
+    mid: '#a855f7',
+    light: '#D8B4FE',
+    spec: '#F3E8FF',
+  },
+} as const satisfies Record<string, FactionGemPalette>;
+
+const factionGemCanvasCache = new Map<string, HTMLCanvasElement>();
+
+/**
+ * Bakes a crisp 13x13 art-px brass-framed diamond node containing a large 9x9
+ * faceted gemstone in the exact faction color (Teal, Orange, or Violet).
+ */
+function getFactionGemNodeCanvas(
+  pal: FactionGemPalette,
+  bright: boolean
+): HTMLCanvasElement | null {
+  const key = `${pal.id}|${bright ? 'b' : 'n'}`;
+  const cached = factionGemCanvasCache.get(key);
+  if (cached) return cached;
+
+  const size = 13;
+  const half = 6;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.imageSmoothingEnabled = false;
+
+  const brassHi = '#E8C766';
+  const brassMid = '#A98A32';
+  const brassDark = '#6F5A22';
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x - half;
+      const dy = y - half;
+      const dist = Math.abs(dx) + Math.abs(dy);
+      if (dist > 6) continue;
+
+      if (dist === 6) {
+        ctx.fillStyle = OUTLINE_DARK;
+      } else if (dist === 5) {
+        // 1-art-px brass bezel setting framing the colored gem
+        ctx.fillStyle = dx + dy <= -1 ? brassHi : dx + dy >= 2 ? brassDark : brassMid;
+      } else {
+        // 9x9 faceted colored gemstone interior (dist <= 4, 41 colored pixels)
+        const isSpec =
+          (dx === -1 && dy === -2) ||
+          (dx === -2 && dy === -1) ||
+          (bright && dx === 0 && dy === 0);
+        if (isSpec) {
+          ctx.fillStyle = pal.spec;
+        } else if (dist <= 1) {
+          ctx.fillStyle = bright ? pal.spec : pal.light;
+        } else if (dx + dy < 0) {
+          ctx.fillStyle = pal.light;
+        } else if (dx + dy > 2) {
+          ctx.fillStyle = pal.dark;
+        } else {
+          ctx.fillStyle = pal.mid;
+        }
+      }
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+
+  factionGemCanvasCache.set(key, canvas);
+  return canvas;
+}
 
 const OUTLINE_DARK = '#0B1020';
 const PANEL_BG = '#060a12';
@@ -152,19 +232,20 @@ function opr(
  */
 /**
  * Renders the Mother Tether base on the floor under the player:
- * - Outer ring: radius 70, steel, with 48 tick marks
- * - Main ring: radius 56, thick, with 12 segments
- * - Etched code ring: radius 35
- * - Center: brass octagon emitter, radius 18
- * - Four brass lamps on diagonals, 36 out on each axis
- * - Three brass diamond nodes at radius 66 (west teal, south orange, east purple)
+ * - Outer ring: radius 44, steel, with 48 tick marks
+ * - Main ring: radius 35, thick, with 12 segments
+ * - Etched code ring: radius 22
+ * - Center: brass octagon emitter, diameter 23
+ * - Four brass lamps on diagonals, 23 out on each axis
+ * - Three brass diamond nodes at radius 42 (west teal, south orange, east purple)
  */
 export function drawMotherTetherBase(
   ctx: CanvasRenderingContext2D,
   item: HubInteractableInstance,
   isActive: boolean,
   time: number,
-  chargeFrame: number | null = null
+  chargeFrame: number | null = null,
+  progress: number = 0
 ): void {
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -174,11 +255,11 @@ export function drawMotherTetherBase(
   const cx = item.cx;
   const cy = item.cy;
 
-  const rOuter = 70;
-  const rMain = 56;
-  const rNode = 66;
+  const rOuter = 44;
+  const rMain = 35;
+  const rNode = 42;
 
-  // 1. Outer ring: radius 70, steel
+  // 1. Outer ring: radius 44, steel
   const outerRingCanvas = getBaseRingCanvas(rOuter);
   if (outerRingCanvas) {
     const ow = outerRingCanvas.width * scale;
@@ -195,7 +276,7 @@ export function drawMotherTetherBase(
     ctx.fillRect(tx, ty, scale, scale);
   }
 
-  // 2. Main ring: radius 56, thick, with 12 segments
+  // 2. Main ring: radius 35, thick, with 12 segments
   const mainRingCanvas = getBaseRingCanvas(rMain);
   if (mainRingCanvas) {
     const mw = mainRingCanvas.width * scale;
@@ -203,68 +284,136 @@ export function drawMotherTetherBase(
     ctx.drawImage(mainRingCanvas, Math.round(cx - mw * 0.5), Math.round(cy - mh * 0.5), mw, mh);
   }
 
-  // Segments: Idle = dim, Nearby = light one by one, Interact = all 12 lit
+  // Segments grow smoothly clockwise like during extraction hold (0 -> 12)
   const isCharging = chargeFrame !== null;
-  const litCount = isCharging ? 12 : isActive ? Math.min(12, Math.floor((time * 4) % 13)) : 0;
+  const effProg = isCharging ? 1 : progress;
+  const isNearComplete = effProg >= 0.98;
+  const litFullCount = isNearComplete ? 12 : Math.min(12, Math.floor(effProg * 12));
+  const showHalfSeg = effProg > 0 && !isNearComplete && litFullCount < 12;
 
   const ringDrawW = (rMain * 2 + 2) * scale;
   const ringDrawX = Math.round(cx - ringDrawW * 0.5);
   const ringDrawY = Math.round(cy - ringDrawW * 0.5);
 
-  for (let i = 0; i < litCount; i++) {
+  for (let i = 0; i < litFullCount; i++) {
     const seg = getSegmentCanvas(rMain, i, 'full', TETHER_TEAL_PALETTE);
     if (seg) {
       ctx.drawImage(seg, ringDrawX, ringDrawY, ringDrawW, ringDrawW);
     }
   }
+  if (showHalfSeg) {
+    const halfSeg = getSegmentCanvas(rMain, litFullCount, 'half', TETHER_TEAL_PALETTE);
+    if (halfSeg) {
+      ctx.drawImage(halfSeg, ringDrawX, ringDrawY, ringDrawW, ringDrawW);
+    }
+  }
 
-  // 3. Etched code ring: radius 35
+  // 3. Etched code ring: radius 22 (and 21), code grows clockwise like during extraction
   const ETCHED_CODE_BITS = 0b101101001101011010011011;
   const ETCHED_CODE_SLOTS = 24;
-  ctx.fillStyle = '#3A4670';
+  const litCodeSlots = Math.floor(effProg * ETCHED_CODE_SLOTS);
   for (let s = 0; s < ETCHED_CODE_SLOTS; s++) {
     const ang = (s / ETCHED_CODE_SLOTS) * Math.PI * 2;
     const bitOn = ((ETCHED_CODE_BITS >>> s) & 1) === 1;
-    const ex = Math.round(cx + Math.cos(ang) * 35 * scale);
-    const ey = Math.round(cy + Math.sin(ang) * 35 * scale);
+    const isLit = s < litCodeSlots || effProg >= 0.98;
+    const codeColor = isLit
+      ? (bitOn ? '#7FF0E4' : '#3FE0E0')
+      : (bitOn ? '#3A4670' : '#252F52');
+    ctx.fillStyle = codeColor;
+    const ex = Math.round(cx + Math.cos(ang) * 22 * scale);
+    const ey = Math.round(cy + Math.sin(ang) * 22 * scale);
     ctx.fillRect(ex, ey, scale, scale);
     if (bitOn) {
-      const ex2 = Math.round(cx + Math.cos(ang) * 34 * scale);
-      const ey2 = Math.round(cy + Math.sin(ang) * 34 * scale);
+      const ex2 = Math.round(cx + Math.cos(ang) * 21 * scale);
+      const ey2 = Math.round(cy + Math.sin(ang) * 21 * scale);
       ctx.fillRect(ex2, ey2, scale, scale);
     }
   }
 
-  // 4. Center: brass octagon emitter, radius 18 (diameter 36 art px)
-  const emitterSprite = getScaledEmitterPlateSprite(36);
+  // 4. Center: brass octagon emitter, diameter 23 art px
+  const emitterSprite = getScaledEmitterPlateSprite(23);
   if (emitterSprite) {
     const ew = emitterSprite.width * scale;
     const eh = emitterSprite.height * scale;
     ctx.drawImage(emitterSprite, Math.round(cx - ew * 0.5), Math.round(cy - eh * 0.5), ew, eh);
   }
 
-  // 5. Four brass lamps on diagonals, 36 out on each axis
-  const lampSprite = getLampSprite(isActive || isCharging ? 'bright' : 'warm', TETHER_TEAL_PALETTE);
+  // 4b. Core Shard seated deeply inside the emitter's dark hole (under the player, like a gem in a ring)
+  const shardImg = getTetherShardImage();
+  if (shardImg.complete && shardImg.naturalWidth > 0) {
+    // Shard source rect inside tether_shard image: 8x13 art px at (116, 26)
+    const sx = 116;
+    const sy = 26;
+    const sw = 8;
+    const sh = 13;
+    const shardW = sw * scale; // 16 CSS px (snug inside the 18px inner well)
+    const shardH = sh * scale; // 26 CSS px
+    const shardX = Math.round(cx - shardW * 0.5);
+    // Top tip pokes 1 art px above top rim (cy - 13); bottom rows plunge into the dark hole
+    const shardY = Math.round(cy - 13);
+
+    // Inner black hole bottom edge aligns with emitter sprite pixel row 15 bottom (cy + 9)
+    const wellBottomY = Math.round(cy + 9);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(Math.round(cx - 12), Math.round(cy - 20), 24, wellBottomY - Math.round(cy - 20));
+    ctx.clip();
+
+    ctx.drawImage(shardImg, sx, sy, sw, sh, shardX, shardY, shardW, shardH);
+
+    // Refraction glow centered on the seated crystal facets when charging or progressing
+    if (effProg > 0.05 || isCharging) {
+      const glowAlpha = isCharging
+        ? 0.85
+        : (0.28 + Math.sin(time * 5) * 0.14) * Math.min(1, effProg * 1.5);
+      ctx.globalAlpha = glowAlpha;
+      ctx.fillStyle = '#3FE0E0';
+      ctx.fillRect(cx - 2 * scale, shardY + 3 * scale, 4 * scale, 5 * scale);
+      ctx.globalAlpha = isCharging ? 0.55 : 0.3 * Math.min(1, effProg * 1.4);
+      ctx.fillStyle = '#C0FBFF';
+      ctx.fillRect(cx - scale, shardY + 4 * scale, 2 * scale, 3 * scale);
+      ctx.globalAlpha = 1;
+    }
+
+    // Crisp recessed shadow band at the bottom of the well so the crystal visibly disappears down into it
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = OUTLINE_DARK;
+    ctx.fillRect(Math.round(cx - 9), wellBottomY - scale, 18, scale);
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    // Redraw bottom socket bezel lip in front of the clipped crystal base (matches getScaledEmitterPlateSprite(23))
+    ctx.fillStyle = OUTLINE_DARK;
+    ctx.fillRect(Math.round(cx - 9), wellBottomY, 18, scale);
+    ctx.fillStyle = '#6F5A22';
+    ctx.fillRect(Math.round(cx - 3), wellBottomY, 6, scale);
+  }
+
+  // 5. Four brass lamps on diagonals, 23 out on each axis
+  const lampSprite = getLampSprite(effProg >= 0.75 || isCharging ? 'bright' : 'warm', TETHER_TEAL_PALETTE);
   if (lampSprite) {
     const lw = lampSprite.width * scale;
     const lh = lampSprite.height * scale;
-    const d36 = Math.round(36 * scale);
+    const d23 = Math.round(23 * scale);
     const lampOffsets: readonly (readonly [number, number])[] = [
-      [d36, d36],
-      [-d36, d36],
-      [d36, -d36],
-      [-d36, -d36],
+      [d23, d23],
+      [-d23, d23],
+      [d23, -d23],
+      [-d23, -d23],
     ];
     for (const [lx, ly] of lampOffsets) {
       ctx.drawImage(lampSprite, Math.round(cx + lx - lw * 0.5), Math.round(cy + ly - lh * 0.5), lw, lh);
     }
   }
 
-  // 6. Three brass diamond nodes at radius 66: west teal, south orange, east purple
+  // 6. Three larger brass-framed faction gem nodes at radius 42 (84 CSS px):
+  // West = Teal (Menders), South = Orange (Harvest), East = Violet (Chorus-Bound)
   const nodeDist = rNode * scale;
-  const westDiamond = getCapDiamondCanvas(TETHER_TEAL_PALETTE);
-  const southDiamond = getCapDiamondCanvas(ORANGE_PALETTE);
-  const eastDiamond = getCapDiamondCanvas(PURPLE_PALETTE);
+  const gemsBright = effProg >= 0.5 || isCharging;
+  const westGem = getFactionGemNodeCanvas(FACTION_GEM_PALETTES.westTeal, gemsBright);
+  const southGem = getFactionGemNodeCanvas(FACTION_GEM_PALETTES.southOrange, gemsBright);
+  const eastGem = getFactionGemNodeCanvas(FACTION_GEM_PALETTES.eastViolet, gemsBright);
 
   const drawNode = (img: HTMLCanvasElement | null, nx: number, ny: number) => {
     if (!img) return;
@@ -273,24 +422,24 @@ export function drawMotherTetherBase(
     ctx.drawImage(img, Math.round(nx - dw * 0.5), Math.round(ny - dh * 0.5), dw, dh);
   };
 
-  drawNode(westDiamond, cx - nodeDist, cy);    // West teal (Menders)
-  drawNode(southDiamond, cx, cy + nodeDist);    // South orange (Harvest)
-  drawNode(eastDiamond, cx + nodeDist, cy);     // East purple (Chorus-Bound)
+  drawNode(westGem, cx - nodeDist, cy);    // West Teal (Menders)
+  drawNode(southGem, cx, cy + nodeDist);   // South Orange (Harvest)
+  drawNode(eastGem, cx + nodeDist, cy);    // East Violet (Chorus-Bound)
 
   ctx.restore();
 }
 
 /**
- * Renders the Mother Tether Light Pillar and floating Core Shard over the player:
- * - Floating Core Shard bobbing 2px over emitter
- * - Light Pillar rising from emitter
+ * Renders the Mother Tether Light Pillar refracting upward out of the seated Core Shard:
+ * - Light Pillar and code stream rising from the center crystal, growing smoothly with progress
  */
 export function drawMotherTetherPillarAndShard(
   ctx: CanvasRenderingContext2D,
   item: HubInteractableInstance,
   isActive: boolean,
   time: number,
-  chargeFrame: number | null = null
+  chargeFrame: number | null = null,
+  progress: number = 0
 ): void {
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -301,40 +450,22 @@ export function drawMotherTetherPillarAndShard(
   const cy = item.cy;
 
   const isCharging = chargeFrame !== null;
-  const nearby = isActive || isCharging;
+  const effProg = isCharging ? 1 : progress;
 
-  // Floating Core Shard (tether_shard.png) bobbing 2px above emitter
-  const shardImg = getTetherShardImage();
-  if (shardImg.complete && shardImg.naturalWidth > 0) {
-    const bobOffset = Math.round(Math.sin(time * ((Math.PI * 2) / 3.0)) * 2);
-    const shardW = shardImg.width * scale;
-    const shardH = shardImg.height * scale;
-    const shardX = Math.round(cx - shardW * 0.5);
-    const shardY = Math.round(cy - 28 * scale + bobOffset);
-
-    ctx.drawImage(shardImg, shardX, shardY, shardW, shardH);
-
-    // Soft cyan glow / flare
-    if (nearby) {
-      ctx.globalAlpha = isCharging ? 0.85 : 0.35 + Math.sin(time * 6) * 0.15;
-      ctx.fillStyle = '#3FE0E0';
-      ctx.fillRect(cx - 3 * scale, shardY + 6 * scale, 6 * scale, 8 * scale);
-      ctx.globalAlpha = 1;
-    }
-  }
-
-  // Light pillar: Idle = short faint (~36 tall), Nearby = ~70 tall, Interact = ~104 tall and 34 wide
-  const pillarHeight = isCharging ? 104 : nearby ? 68 : 36;
-  const pillarBaseY = cy - 4 * scale;
+  // Light pillar & code stream refracting up from the seated Core Shard:
+  // Idle = 24, growing smoothly up to 44 as progress reaches 1; interact flare = 68
+  const baseTargetH = Math.round(24 + effProg * (44 - 24));
+  const pillarHeight = isCharging ? 68 : baseTargetH;
+  const pillarBaseY = cy - 2 * scale;
 
   renderTetherLightPillarColumn(ctx, {
     cx,
     baseY: pillarBaseY,
     heightArt: pillarHeight,
-    bandCount: isCharging ? 3 : nearby ? 2 : 1,
+    bandCount: isCharging ? 3 : effProg > 0.6 ? 2 : 1,
     worldTime: time,
     artPx: scale,
-    beamHalfWArt: 17, // 34 wide in art px
+    beamHalfWArt: 11, // 22 wide in art px
   });
 
   ctx.restore();
@@ -345,9 +476,10 @@ export function drawTetherPortal(
   item: HubInteractableInstance,
   isActive: boolean,
   time: number,
-  chargeFrame: number | null = null
+  chargeFrame: number | null = null,
+  progress: number = 0
 ): void {
-  drawMotherTetherBase(ctx, item, isActive, time, chargeFrame);
+  drawMotherTetherBase(ctx, item, isActive, time, chargeFrame, progress);
 }
 
 /**
@@ -685,9 +817,12 @@ export function drawDoor(
   // Always-visible faction name pixel plate next to each doorway (pixel UI font, 1px #0B1020 outline, zero red)
   ctx.font = 'bold 11px "Silkscreen", "DotGothic16", monospace';
   const isMendersExit = item.id === 'door_menders_exit';
+  const isHarvestExit = item.id === 'door_harvest_exit';
+  const isChorusExit = item.id === 'door_chorus_exit';
+  const isSubroomExit = isMendersExit || isHarvestExit || isChorusExit;
   const tw = Math.ceil(ctx.measureText(item.label).width);
   const padX = 8;
-  const arrowZoneW = isMendersExit ? 12 : 0;
+  const arrowZoneW = isSubroomExit ? 12 : 0;
   const bh = 20;
   const bw = Math.ceil((tw + padX * 2 + arrowZoneW) / P) * P;
   let lx = cx - Math.round(bw / 2);
@@ -697,6 +832,17 @@ export function drawDoor(
     // Wall plate just above the door frame, swung outward past the East wall (edges only slightly onto floor)
     lx = snap(x - 4);
     ly = snap(y - bh - 12);
+  } else if (isChorusExit) {
+    // Wall plate just above the west door frame, aligned to the West wall
+    lx = snap(x - bw + w + 4);
+    ly = snap(y - bh - 12);
+  } else if (isHarvestExit) {
+    // Wall plate just above the north doorway frame
+    lx = cx - Math.round(bw / 2);
+    ly = snap(y - bh - 10);
+  } else if (dir === 'north') {
+    lx = cx - Math.round(bw / 2);
+    ly = snap(y - bh - 10);
   } else if (dir === 'west') {
     lx = x + w + 8;
     ly = cy - Math.round(bh / 2);
@@ -710,30 +856,48 @@ export function drawDoor(
 
   lx = snap(lx);
   ly = snap(ly);
-  const outlinePx = isMendersExit ? 1 : P;
+  const outlinePx = isSubroomExit ? 1 : P;
   ctx.fillStyle = OUTLINE_DARK;
   ctx.fillRect(lx - outlinePx, ly - outlinePx, bw + outlinePx * 2, bh + outlinePx * 2);
-  ctx.fillStyle = isMendersExit
+  ctx.fillStyle = isSubroomExit
     ? isActive
-      ? PORTAL_PAL.brassLight
+      ? isChorusExit
+        ? PORTAL_PAL.chorusSilver
+        : PORTAL_PAL.brassLight
+      : isHarvestExit
+      ? PORTAL_PAL.rustDark
+      : isChorusExit
+      ? PORTAL_PAL.chorusDark
       : PORTAL_PAL.brassDark
     : isActive
     ? pal.rim
     : pal.shade;
   ctx.fillRect(lx, ly, bw, bh);
-  ctx.fillStyle = isMendersExit
+  ctx.fillStyle = isSubroomExit
     ? isActive
-      ? PORTAL_PAL.brassLight
+      ? isChorusExit
+        ? PORTAL_PAL.chorusSilver
+        : PORTAL_PAL.brassLight
+      : isHarvestExit
+      ? PORTAL_PAL.harvestOrange
+      : isChorusExit
+      ? PORTAL_PAL.chorusViolet
       : PORTAL_PAL.brass
     : isActive
     ? pal.rim
     : item.color;
-  ctx.fillRect(lx, ly, bw, isMendersExit ? 1 : P);
+  ctx.fillRect(lx, ly, bw, isSubroomExit ? 1 : P);
   ctx.fillStyle = PANEL_BG;
-  const innerInset = isMendersExit ? 1 : P;
+  const innerInset = isSubroomExit ? 1 : P;
   ctx.fillRect(lx + innerInset, ly + innerInset, bw - innerInset * 2, bh - innerInset * 2);
   // Corner plate rivets
-  ctx.fillStyle = isMendersExit ? PORTAL_PAL.brass : pal.rim;
+  ctx.fillStyle = isHarvestExit
+    ? PORTAL_PAL.yellow
+    : isChorusExit
+    ? PORTAL_PAL.chorusSilver
+    : isMendersExit
+    ? PORTAL_PAL.brass
+    : pal.rim;
   ctx.fillRect(lx + P, ly + P, P, P);
   ctx.fillRect(lx + bw - P * 2, ly + P, P, P);
   ctx.fillRect(lx + P, ly + bh - P * 2, P, P);
@@ -744,21 +908,37 @@ export function drawDoor(
   ctx.textBaseline = 'middle';
   ctx.fillText(
     item.label,
-    isMendersExit
+    isSubroomExit
       ? lx + arrowZoneW + Math.round((bw - arrowZoneW) / 2) - 2
       : lx + Math.round(bw / 2),
     ly + Math.round(bh / 2) + 1
   );
 
-  if (isMendersExit) {
-    // Small pixel brass arrow on the doorway-aligned left side pointing down into the door frame
+  if (isSubroomExit) {
     const ax = snap(lx + 6);
     const ay = snap(ly + 6);
-    ctx.fillStyle = PORTAL_PAL.brass;
-    ctx.fillRect(ax + 2, ay, 2, 5); // vertical shaft
-    ctx.fillRect(ax, ay + 4, 6, 2); // chevron shoulders
-    ctx.fillStyle = PORTAL_PAL.brassLight;
-    ctx.fillRect(ax + 2, ay + 6, 2, 2); // pointed tip
+    if (isHarvestExit) {
+      // Small pixel arrow pointing UP into the north exit door back to Blind Spot Hub
+      ctx.fillStyle = PORTAL_PAL.yellow;
+      ctx.fillRect(ax + 2, ay, 2, 2); // pointed tip (up)
+      ctx.fillStyle = PORTAL_PAL.harvestOrange;
+      ctx.fillRect(ax, ay + 2, 6, 2); // chevron shoulders
+      ctx.fillRect(ax + 2, ay + 4, 2, 4); // vertical shaft
+    } else if (isChorusExit) {
+      // Small pixel silver-violet arrow pointing LEFT into the west exit door back to Blind Spot Hub
+      ctx.fillStyle = PORTAL_PAL.chorusSilver;
+      ctx.fillRect(ax, ay + 3, 2, 2); // pointed tip (left)
+      ctx.fillStyle = PORTAL_PAL.chorusViolet;
+      ctx.fillRect(ax + 2, ay + 1, 2, 6); // chevron shoulders
+      ctx.fillRect(ax + 4, ay + 3, 4, 2); // horizontal shaft
+    } else {
+      // Small pixel brass arrow on the doorway-aligned left side pointing down into the door frame
+      ctx.fillStyle = PORTAL_PAL.brass;
+      ctx.fillRect(ax + 2, ay, 2, 5); // vertical shaft
+      ctx.fillRect(ax, ay + 4, 6, 2); // chevron shoulders
+      ctx.fillStyle = PORTAL_PAL.brassLight;
+      ctx.fillRect(ax + 2, ay + 6, 2, 2); // pointed tip
+    }
   }
 
   if (import.meta.env.DEV && isDoorRectDebugOverlayEnabled()) {
@@ -836,6 +1016,26 @@ export function drawMendersBenchItem(
   drawMendersBench(ctx, item, isActive, time, drawActiveOutline, reducedMotion);
 }
 
+export function drawHarvestBenchItem(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number,
+  reducedMotion = false
+): void {
+  drawHarvestBench(ctx, item, isActive, time, drawActiveOutline, reducedMotion);
+}
+
+export function drawChorusSpireItem(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number,
+  reducedMotion = false
+): void {
+  drawChorusSpire(ctx, item, isActive, time, drawActiveOutline, reducedMotion);
+}
+
 /** Renders all Hub interactables and faction doors via their single swappable draw functions. */
 export function drawHubInteractables(
   ctx: CanvasRenderingContext2D,
@@ -870,6 +1070,12 @@ export function drawHubInteractables(
       case 'menders_bench':
         drawMendersBenchItem(ctx, item, isActive, time);
         break;
+      case 'harvest_bench':
+        drawHarvestBenchItem(ctx, item, isActive, time);
+        break;
+      case 'chorus_spire':
+        drawChorusSpireItem(ctx, item, isActive, time);
+        break;
     }
   }
 }
@@ -901,14 +1107,21 @@ export function drawHubActivePrompt(
   let anchorX = item.cx;
   let anchorY =
     item.kind === 'tether_portal'
-      ? item.rect.y - 48
+      ? item.rect.y - 12
       : item.kind === 'menders_cradle'
       ? item.rect.y - 24
-      : item.kind === 'menders_bench'
+      : item.kind === 'chorus_spire'
+      ? item.rect.y - 62
+      : item.kind === 'menders_bench' || item.kind === 'harvest_bench'
       ? item.rect.y - 16
+      : item.kind === 'tuner'
+      ? item.rect.y - 8
       : item.rect.y - 12;
 
-  if (dir === 'west') {
+  if (dir === 'north') {
+    anchorX = item.cx;
+    anchorY = item.rect.y + item.rect.h + 36;
+  } else if (dir === 'west') {
     anchorX = item.rect.x + item.rect.w + 56;
     anchorY = item.cy - 22;
   } else if (dir === 'east') {
@@ -922,7 +1135,7 @@ export function drawHubActivePrompt(
   // Prompt badge (pixel-snapped 1px #0B1020 outline + solid 1px color border + crisp bright text)
   const px = snap(anchorX - Math.round(promptW / 2));
   const rawPy = snap(anchorY - 21);
-  const py = item.kind === 'tether_portal' ? Math.max(26, rawPy) : Math.max(24, rawPy);
+  const py = item.kind === 'tether_portal' ? Math.max(16, rawPy) : Math.max(24, rawPy);
   ctx.fillStyle = OUTLINE_DARK;
   ctx.fillRect(px - 1, py - 1, promptW + 2, 23);
   ctx.fillStyle = item.color;
@@ -997,8 +1210,8 @@ export function drawHubInspectQuote(
 
 /**
  * Hub minimap anchored in the exact same top-right position/style as renderSectorMinimap.
- * Shows both the Blind Spot Hub and the connected Menders Room on the West side,
- * highlighting the active room, player position, interactables, and doors.
+ * Shows the Blind Spot Hub, connected Menders Room (West), Harvest Room (South),
+ * and Chorus-Bound Room (East), highlighting the active room, player position, interactables, and doors.
  */
 export function drawHubMinimap(
   ctx: CanvasRenderingContext2D,
@@ -1011,17 +1224,26 @@ export function drawHubMinimap(
   hubItems: readonly HubInteractableInstance[],
   mendersItems: readonly HubInteractableInstance[],
   activeId: string | null,
-  topAnchorY?: number
+  topAnchorY?: number,
+  harvestArena?: ArenaRect,
+  harvestItems?: readonly HubInteractableInstance[],
+  chorusArena?: ArenaRect,
+  chorusItems?: readonly HubInteractableInstance[]
 ): void {
-  const hubW = 84;
-  const hubH = 58;
-  const bridgeW = 6;
-  const mendW = 46;
-  const mendH = 34;
+  const hubW = 74;
+  const hubH = 54;
+  const bridgeW = 5;
+  const mendW = 42;
+  const mendH = 32;
+  const chorW = 42;
+  const chorH = 32;
+  const harvW = 46;
+  const harvH = 30;
+  const bridgeH = 5;
 
-  const totalMapW = mendW + bridgeW + hubW;
+  const totalMapW = mendW + bridgeW + hubW + (chorusArena ? bridgeW + chorW : 0);
   const panelW = totalMapW + 14;
-  const panelH = hubH + 28;
+  const panelH = hubH + (harvestArena ? bridgeH + harvH : 0) + 28;
   const ox = snap(Math.max(8, viewW - panelW - 12));
   const oy = snap((topAnchorY ?? hubArena.y) + 8);
 
@@ -1029,6 +1251,10 @@ export function drawHubMinimap(
   const my0 = oy + 7 + Math.round((hubH - mendH) / 2);
   const hx0 = mx0 + mendW + bridgeW;
   const hy0 = oy + 7;
+  const cx0 = hx0 + hubW + bridgeW;
+  const cy0 = oy + 7 + Math.round((hubH - chorH) / 2);
+  const rx0 = hx0 + Math.round((hubW - harvW) / 2);
+  const ry0 = hy0 + hubH + bridgeH;
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -1047,6 +1273,24 @@ export function drawHubMinimap(
   ctx.fillStyle = '#2dd4bf';
   ctx.fillRect(mx0 + mendW, bridgeY + 2, bridgeW, 2);
 
+  // Corridor bridge linking Chorus-Bound room (East) to Hub (West)
+  if (chorusArena) {
+    const cBridgeY = snap(cy0 + Math.round(chorH / 2) - 3);
+    ctx.fillStyle = 'rgba(168, 85, 247, 0.35)';
+    ctx.fillRect(hx0 + hubW - 1, cBridgeY, bridgeW + 2, 6);
+    ctx.fillStyle = '#a855f7';
+    ctx.fillRect(hx0 + hubW, cBridgeY + 2, bridgeW, 2);
+  }
+
+  // Corridor bridge linking Harvest room (South) to Hub (North)
+  if (harvestArena) {
+    const hBridgeX = snap(rx0 + Math.round(harvW / 2) - 3);
+    ctx.fillStyle = 'rgba(234, 115, 46, 0.35)';
+    ctx.fillRect(hBridgeX, hy0 + hubH - 1, 6, bridgeH + 2);
+    ctx.fillStyle = '#ea732e';
+    ctx.fillRect(hBridgeX + 2, hy0 + hubH, 2, bridgeH);
+  }
+
   // 1. Menders room box (left)
   const inMenders = activeRoomId === 'menders';
   ctx.fillStyle = inMenders ? 'rgba(45, 212, 191, 0.22)' : 'rgba(30, 41, 59, 0.55)';
@@ -1055,13 +1299,33 @@ export function drawHubMinimap(
   ctx.lineWidth = 1;
   ctx.strokeRect(mx0 + 0.5, my0 + 0.5, mendW - 1, mendH - 1);
 
-  // 2. Main Hub room box (right)
+  // 2. Main Hub room box (center)
   const inHub = activeRoomId === 'hub';
   ctx.fillStyle = inHub ? 'rgba(51, 65, 85, 0.60)' : 'rgba(30, 41, 59, 0.45)';
   ctx.fillRect(hx0, hy0, hubW, hubH);
   ctx.strokeStyle = inHub ? '#38bdf8' : 'rgba(100, 116, 139, 0.65)';
   ctx.lineWidth = 1;
   ctx.strokeRect(hx0 + 0.5, hy0 + 0.5, hubW - 1, hubH - 1);
+
+  // 3. Chorus-Bound room box (east)
+  const inChorus = activeRoomId === 'chorus';
+  if (chorusArena) {
+    ctx.fillStyle = inChorus ? 'rgba(168, 85, 247, 0.24)' : 'rgba(30, 41, 59, 0.55)';
+    ctx.fillRect(cx0, cy0, chorW, chorH);
+    ctx.strokeStyle = inChorus ? '#a855f7' : 'rgba(100, 116, 139, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx0 + 0.5, cy0 + 0.5, chorW - 1, chorH - 1);
+  }
+
+  // 4. Harvest room box (south)
+  const inHarvest = activeRoomId === 'harvest';
+  if (harvestArena) {
+    ctx.fillStyle = inHarvest ? 'rgba(234, 115, 46, 0.24)' : 'rgba(30, 41, 59, 0.55)';
+    ctx.fillRect(rx0, ry0, harvW, harvH);
+    ctx.strokeStyle = inHarvest ? '#ea732e' : 'rgba(100, 116, 139, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(rx0 + 0.5, ry0 + 0.5, harvW - 1, harvH - 1);
+  }
 
   const drawRoomItems = (
     items: readonly HubInteractableInstance[],
@@ -1087,13 +1351,25 @@ export function drawHubMinimap(
 
   drawRoomItems(hubItems, hubArena, hx0, hy0, hubW, hubH, inHub);
   drawRoomItems(mendersItems, mendersArena, mx0, my0, mendW, mendH, inMenders);
+  if (harvestArena && harvestItems) {
+    drawRoomItems(harvestItems, harvestArena, rx0, ry0, harvW, harvH, inHarvest);
+  }
+  if (chorusArena && chorusItems) {
+    drawRoomItems(chorusItems, chorusArena, cx0, cy0, chorW, chorH, inChorus);
+  }
 
   // Player dot inside whichever room is active
-  const pArena = inMenders ? mendersArena : hubArena;
-  const pRx = inMenders ? mx0 : hx0;
-  const pRy = inMenders ? my0 : hy0;
-  const pRw = inMenders ? mendW : hubW;
-  const pRh = inMenders ? mendH : hubH;
+  const pArena = inMenders
+    ? mendersArena
+    : inHarvest && harvestArena
+      ? harvestArena
+      : inChorus && chorusArena
+        ? chorusArena
+        : hubArena;
+  const pRx = inMenders ? mx0 : inHarvest && harvestArena ? rx0 : inChorus && chorusArena ? cx0 : hx0;
+  const pRy = inMenders ? my0 : inHarvest && harvestArena ? ry0 : inChorus && chorusArena ? cy0 : hy0;
+  const pRw = inMenders ? mendW : inHarvest && harvestArena ? harvW : inChorus && chorusArena ? chorW : hubW;
+  const pRh = inMenders ? mendH : inHarvest && harvestArena ? harvH : inChorus && chorusArena ? chorH : hubH;
   const pnx = Math.max(0, Math.min(1, (playerX - pArena.x) / Math.max(1, pArena.w)));
   const pny = Math.max(0, Math.min(1, (playerY - pArena.y) / Math.max(1, pArena.h)));
   const pmx = snap(pRx + pnx * (pRw - 4));
@@ -1105,13 +1381,19 @@ export function drawHubMinimap(
 
   // Footer label
   ctx.font = 'bold 11px monospace';
-  ctx.fillStyle = inMenders ? '#5eead4' : '#cbd5e1';
+  ctx.fillStyle = inMenders
+    ? '#5eead4'
+    : inHarvest
+      ? '#F59E42'
+      : inChorus
+        ? '#C084FC'
+        : '#cbd5e1';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(
-    inMenders ? 'MENDERS BAY' : 'HUB',
+    inMenders ? 'MENDERS BAY' : inHarvest ? 'HARVEST BAY' : inChorus ? 'CHORUS BAY' : 'HUB',
     ox + Math.round(panelW / 2),
-    oy + hubH + 17
+    oy + panelH - 11
   );
 
   ctx.restore();
