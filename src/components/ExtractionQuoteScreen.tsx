@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FactionId, getFactionDef } from '../game/factions';
 import { sound } from '../game/sound';
+import { useGamepadAdvance } from '../hooks/useGamepadAdvance';
 
 const TYPE_TARGET_MS = 3000;
 const HOLD_MS = 1200;
@@ -195,6 +196,8 @@ export function ExtractionQuoteScreen({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [handleAdvance]);
+
+  useGamepadAdvance(handleAdvance, true);
 
   // Split visible line so the newest 2-3 chars get the brief Cyan/Magenta color split while typing
   const visibleText = line.slice(0, revealedCount);

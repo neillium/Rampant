@@ -10,6 +10,7 @@ import { HubOverlay } from './components/HubOverlay';
 import { InputGlyph } from './components/InputGlyph';
 import { LootScreen } from './components/LootScreen';
 import { PauseOverlay } from './components/PauseOverlay';
+import { PixelIcon } from './components/PixelIcon';
 import { SectorChoiceScreen } from './components/SectorChoiceScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { SimpleTitleScreen } from './components/SimpleTitleScreen';
@@ -91,6 +92,8 @@ const INITIAL_HUD: HudSnapshot = {
   earthShieldMax: 0,
   bannerText: null,
   bannerSub: null,
+  activeRewardCard: null,
+  rewardCardOpacity: 0,
   perks: [],
   weapon: null,
   weaponChoices: [],
@@ -717,8 +720,11 @@ export default function App() {
     handleDismissDesyncQuote,
   ]);
 
+  const isTransitionScreenOpen =
+    isExtractReturnOpen || isExtractQuoteOpen || isDesyncReturnOpen || isDesyncQuoteOpen;
+
   useGamepadMenuNav({
-    enabled: isMenuOpen,
+    enabled: isMenuOpen && !isTransitionScreenOpen,
     containerRef: menuRootRef,
     resetKey: menuResetKey,
     onCancel: handleMenuCancel,
@@ -753,30 +759,82 @@ export default function App() {
             onHeightChange={handleHudHeightChange}
           />
 
-          {/* Subtle room/wave announcement */}
+          {/* Subtle room/wave announcement (single compact line under HP bar during boss fights) */}
           {hud.bannerText && hud.phase === 'playing' && (
+            hud.isBossRoom && hud.bossMaxHp > 0 && hud.bossHp > 0 ? (
+              <div
+                className="pointer-events-none absolute left-0 right-0 z-10 flex justify-center px-4"
+                style={{ top: `${Math.max(4, topInset - 4)}px` }}
+              >
+                <div className="px-text-shadow truncate font-mono text-[11px] font-bold tracking-wide text-[#FDE68A]">
+                  {hud.bannerText}
+                  {hud.bannerSub ? (
+                    <span className="font-medium text-[#ECE6D4]"> · {hud.bannerSub}</span>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
+              <div
+                className="pointer-events-none absolute left-0 right-0 z-10 flex justify-center px-4"
+                style={{ top: `${topInset + 2}px` }}
+              >
+                <div className="text-center">
+                  <div
+                    className="ms-header text-base font-bold tracking-wider sm:text-lg"
+                    style={{
+                      color: 'var(--fx-tertiary)',
+                      textShadow: '0 0 14px var(--fx-primary)',
+                    }}
+                  >
+                    {hud.bannerText}
+                  </div>
+                  {hud.bannerSub && (
+                    <div
+                      className="mt-0.5 font-mono text-[12px] font-medium"
+                      style={{ color: 'var(--fx-primary)' }}
+                    >
+                      {hud.bannerSub}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          )}
+
+          {/* Queued compact reward card above bottom HUD (non-blocking, pauses in menus/pause) */}
+          {hud.phase === 'playing' && hud.activeRewardCard && (hud.rewardCardOpacity ?? 0) > 0 && (
             <div
-              className="pointer-events-none absolute left-0 right-0 z-10 flex justify-center px-4"
-              style={{ top: `${topInset + (hud.isBossRoom ? 6 : 2)}px` }}
+              aria-live="polite"
+              className="pointer-events-none fixed left-1/2 z-20 -translate-x-1/2 px-3"
+              style={{
+                bottom: `${bottomInset}px`,
+                opacity: hud.rewardCardOpacity ?? 0,
+              }}
             >
-              <div className="text-center">
+              <div
+                className="flex max-w-[320px] items-center gap-2 rounded-none border-2 bg-[#060910] px-2.5 py-1.5 font-mono shadow-[2px_2px_0_#0B1020]"
+                style={{ borderColor: hud.activeRewardCard.color }}
+              >
                 <div
-                  className="ms-header text-base font-bold tracking-wider sm:text-lg"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-none border bg-[#090E1A]"
                   style={{
-                    color: 'var(--fx-tertiary)',
-                    textShadow: '0 0 14px var(--fx-primary)',
+                    borderColor: hud.activeRewardCard.color,
+                    color: hud.activeRewardCard.color,
                   }}
                 >
-                  {hud.bannerText}
+                  <PixelIcon name={hud.activeRewardCard.icon} className="px-pixelated h-4 w-4" />
                 </div>
-                {hud.bannerSub && (
+                <div className="min-w-0 leading-tight">
                   <div
-                    className="mt-0.5 font-mono text-[12px] font-medium"
-                    style={{ color: 'var(--fx-primary)' }}
+                    className="truncate text-[12px] font-bold tracking-wide"
+                    style={{ color: hud.activeRewardCard.color }}
                   >
-                    {hud.bannerSub}
+                    {hud.activeRewardCard.name}
                   </div>
-                )}
+                  <div className="truncate text-[10.5px] font-medium text-[#ECE6D4]">
+                    {hud.activeRewardCard.detail}
+                  </div>
+                </div>
               </div>
             </div>
           )}

@@ -223,6 +223,26 @@ const WEAPON_MUTATORS: Partial<
       desc: 'Shots rolling 2.0×+ burst into Shard sparks & chain lightning ×1.',
     },
   },
+  stormcaller: {
+    purple: {
+      name: 'Capacitor Overrun',
+      desc: 'Surges every 3rd shot instead of 4th and chains to 4 targets.',
+    },
+    exotic: {
+      name: 'Ball Lightning',
+      desc: 'Surged shots chain to 5 targets and leave a crackling static pulse.',
+    },
+  },
+  overcharge: {
+    purple: {
+      name: 'Stabilized Gimbal',
+      desc: 'Halves firing slow and ramps beam heat 25% faster.',
+    },
+    exotic: {
+      name: 'Prismatic Split',
+      desc: 'At max heat, beam forks from the locked target to 2–3 nearby enemies for 40% damage.',
+    },
+  },
 };
 
 export function getWeaponMutatorInfo(

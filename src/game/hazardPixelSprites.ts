@@ -243,6 +243,7 @@ const arcWhirlCache = new Map<string, HTMLCanvasElement>();
 const surgeTelegraphCache = new Map<string, HTMLCanvasElement>();
 const surgeDischargeCache = new Map<string, HTMLCanvasElement>();
 const electricTrailCache = new Map<string, HTMLCanvasElement>();
+const stormSpikePatchCache = new Map<string, HTMLCanvasElement>();
 
 // ===========================================================================
 // TARGET 1: CRYO POOLS (Coolant Leak anomaly)
@@ -1522,6 +1523,241 @@ export function renderPixelHazardVent(
     ctx.globalAlpha = cycle < 0.7 ? 0.9 : 0.4;
     ctx.fillStyle = purgeActive ? HAZARD_PAL.amberPale : '#FF6B2B';
     ctx.fillRect(sx, sy, artPx * 2, artPx * 2);
+  }
+
+  ctx.restore();
+}
+
+// ===========================================================================
+// TARGET 6: STORM SPIKE (Cryo-Coolant Spike) PATCHES
+// ===========================================================================
+
+function collectOrderedRingPixels(cx: number, cy: number, r: number): Array<[number, number]> {
+  const ir = Math.max(2, Math.round(r));
+  const steps = Math.max(24, Math.round(ir * 8));
+  const out: Array<[number, number]> = [];
+  let prevX = -99999;
+  let prevY = -99999;
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    const gx = Math.round(cx + Math.cos(a) * ir);
+    const gy = Math.round(cy + Math.sin(a) * ir);
+    if (gx === prevX && gy === prevY) continue;
+    prevX = gx;
+    prevY = gy;
+    out.push([gx, gy]);
+  }
+  if (out.length > 1) {
+    const first = out[0];
+    const last = out[out.length - 1];
+    if (first[0] === last[0] && first[1] === last[1]) out.pop();
+  }
+  return out;
+}
+
+function getStormSpikePatchSprite(
+  radius: number,
+  fadeBucket: 0 | 1 | 2 | 3,
+  stepFrame: 0 | 1 | 2,
+  artPx: number
+): HTMLCanvasElement | null {
+  const gridR = Math.max(9, Math.round(radius / artPx));
+  const key = `stormspike|r${gridR}|d${fadeBucket}|s${stepFrame}`;
+  const cached = stormSpikePatchCache.get(key);
+  if (cached) return cached;
+
+  const pad = 2;
+  const size = gridR * 2 + pad * 2 + 1;
+  const cx = gridR + pad;
+  const cy = gridR + pad;
+  const art = new ArtCanvas(size, size);
+
+  const fadeScale =
+    fadeBucket === 3 ? 1 : fadeBucket === 2 ? 0.65 : fadeBucket === 1 ? 0.38 : 0.2;
+
+  // 1. Ordered Bayer 4x4 dithered frosty blue ground wash (zero smooth gradients)
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > gridR - 0.5) continue;
+
+      if (dist <= gridR * 0.38) {
+        if (bayerPass(x, y, Math.round(9 * fadeScale))) {
+          const isPale = ((x + y + stepFrame) & 3) === 0;
+          art.px(x, y, isPale ? HAZARD_PAL.icePale : HAZARD_PAL.iceBlue, 185);
+        }
+      } else if (dist <= gridR * 0.72) {
+        if (bayerPass(x, y, Math.round(6 * fadeScale))) {
+          const isBright = ((x ^ y) & 1) === 0;
+          art.px(x, y, isBright ? HAZARD_PAL.cyanMid : HAZARD_PAL.skyBlue, 165);
+        }
+      } else {
+        if (bayerPass(x, y, Math.round(4 * fadeScale))) {
+          const isDeep = ((x + y) & 1) === 0;
+          art.px(x, y, isDeep ? HAZARD_PAL.wetBlue : HAZARD_PAL.skyBlue, 150);
+        }
+      }
+    }
+  }
+
+  // 2. Jagged frosty-blue ground arcs (6 Bresenham spokes snapped to art grid)
+  const spokeCount = 6;
+  const spokeRingThreshold = fadeBucket === 3 ? 16 : fadeBucket === 2 ? 12 : fadeBucket === 1 ? 8 : 5;
+  for (let i = 0; i < spokeCount; i++) {
+    if (fadeBucket <= 1 && (i + stepFrame) % 2 === 1) continue;
+    const baseAng = (i * Math.PI * 2) / spokeCount + stepFrame * 0.24;
+    const reach = gridR * (0.72 + 0.17 * Math.sin(stepFrame * 2.1 + i * 2.3));
+    const midR = reach * 0.52;
+    const jitter = Math.sin(stepFrame * 1.9 + i * 3.1) * 0.28;
+    const mx = Math.round(cx + Math.cos(baseAng + jitter) * midR);
+    const my = Math.round(cy + Math.sin(baseAng + jitter) * midR);
+    const ex = Math.round(cx + Math.cos(baseAng) * reach);
+    const ey = Math.round(cy + Math.sin(baseAng) * reach);
+    const col = i % 2 === 0 ? HAZARD_PAL.iceBlue : HAZARD_PAL.cyanBright;
+    art.bresenhamLine(cx, cy, mx, my, col, 235);
+    art.bresenhamLine(mx, my, ex, ey, col, 235);
+    art.px(ex, ey, HAZARD_PAL.nearWhite, 255);
+  }
+
+  // 3. Outer crackling dashed sky-blue ring (pixel-stepped, rotates clockwise at <= 3 Hz)
+  const outerShadowRing = collectOrderedRingPixels(cx, cy, gridR);
+  const outerDashPeriod = 6;
+  const outerDashOn = 4;
+  for (let i = 0; i < outerShadowRing.length; i++) {
+    const phase = (i + stepFrame * 2) % outerDashPeriod;
+    if (phase >= outerDashOn) continue;
+    const [ox, oy] = outerShadowRing[i];
+    if (fadeBucket < 3 && !bayerPass(ox, oy, spokeRingThreshold)) continue;
+    if (phase === 0 || phase === outerDashOn - 1) {
+      art.px(ox, oy, HAZARD_PAL.outline, 200);
+    }
+  }
+
+  const outerRing = collectOrderedRingPixels(cx, cy, gridR - 1);
+  for (let i = 0; i < outerRing.length; i++) {
+    const phase = (i + stepFrame * 2) % outerDashPeriod;
+    if (phase >= outerDashOn) continue;
+    const [ox, oy] = outerRing[i];
+    if (fadeBucket < 3 && !bayerPass(ox, oy, spokeRingThreshold)) continue;
+    const col =
+      phase === 1 && (i + stepFrame) % 3 === 0
+        ? HAZARD_PAL.icePale
+        : i % 2 === 0
+        ? HAZARD_PAL.skyBlue
+        : HAZARD_PAL.cyanBright;
+    art.px(ox, oy, col, 245);
+  }
+
+  // 4. Inner counter-rotating frosty dashed ring
+  const innerR = Math.max(5, Math.round(gridR * 0.62));
+  const innerRing = collectOrderedRingPixels(cx, cy, innerR);
+  const innerDashPeriod = 5;
+  const innerDashOn = 3;
+  for (let i = 0; i < innerRing.length; i++) {
+    const shifted = ((i - stepFrame * 2) % innerDashPeriod + innerDashPeriod) % innerDashPeriod;
+    if (shifted >= innerDashOn) continue;
+    const [ix, iy] = innerRing[i];
+    if (fadeBucket < 3 && !bayerPass(ix, iy, spokeRingThreshold)) continue;
+    const col = shifted === 1 && (i + stepFrame) % 2 === 0 ? HAZARD_PAL.nearWhite : HAZARD_PAL.iceBlue;
+    art.px(ix, iy, col, 230);
+  }
+
+  // 5. Central grounded cryo-storm spike crystal node (7x7 diamond + 1px #0B1020 outline)
+  if (fadeBucket > 0) {
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        const man = Math.abs(dx) + Math.abs(dy);
+        if (man > 4) continue;
+        const px = cx + dx;
+        const py = cy + dy;
+        if (man === 4) {
+          art.px(px, py, HAZARD_PAL.outline, 255);
+        } else if (man === 3) {
+          const deepFacet = dx > 0 && dy > 0;
+          art.px(px, py, deepFacet ? HAZARD_PAL.wetBlue : HAZARD_PAL.skyBlue, 255);
+        } else if (man === 2) {
+          const glint = dx <= 0 && dy <= 0;
+          art.px(px, py, glint ? HAZARD_PAL.iceBlue : HAZARD_PAL.cyanBright, 255);
+        } else if (man === 1) {
+          art.px(px, py, HAZARD_PAL.icePale, 255);
+        } else {
+          art.px(
+            px,
+            py,
+            stepFrame === 1 ? HAZARD_PAL.iceBlue : HAZARD_PAL.nearWhite,
+            255
+          );
+        }
+      }
+    }
+  }
+
+  const baked = art.toCanvas();
+  if (baked) stormSpikePatchCache.set(key, baked);
+  return baked;
+}
+
+export function renderPixelStormSpikePatches(
+  ctx: CanvasRenderingContext2D,
+  patches: ReadonlyArray<{
+    x: number;
+    y: number;
+    radius: number;
+    life: number;
+    maxLife: number;
+    tickTimer?: number;
+  }>,
+  worldTime: number,
+  artPx: number,
+  reducedMotion: boolean
+): void {
+  if (patches.length === 0) return;
+  const pxSize = Math.max(1, Math.round(artPx));
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.shadowBlur = 0;
+
+  for (const sp of patches) {
+    const fadeIn = Math.min(1, (sp.maxLife - sp.life) / 0.16);
+    const fadeOut = Math.min(1, sp.life / 0.45);
+    const lifeFrac = Math.max(0, Math.min(1, fadeIn * fadeOut));
+    if (lifeFrac <= 0.02) continue;
+
+    const fadeBucket: 0 | 1 | 2 | 3 =
+      lifeFrac > 0.72 ? 3 : lifeFrac > 0.45 ? 2 : lifeFrac > 0.22 ? 1 : 0;
+
+    const cx = Math.round(sp.x / pxSize) * pxSize;
+    const cy = Math.round(sp.y / pxSize) * pxSize;
+    const r = Math.max(18, Math.round(sp.radius));
+    const seed = Math.abs(Math.round(sp.x * 0.13 + sp.y * 0.07));
+    // Strictly <= 3 steps/sec (2.5 Hz); reduced motion holds static frame 0
+    const stepFrame: 0 | 1 | 2 = reducedMotion
+      ? 0
+      : ((Math.floor(worldTime * 2.5 + seed) % 3) + 3) % 3 as 0 | 1 | 2;
+
+    const sprite = getStormSpikePatchSprite(r, fadeBucket, stepFrame, pxSize);
+    if (sprite) {
+      blitArtCanvas(ctx, sprite, cx, cy, pxSize);
+    }
+
+    // Orbiting integer-snapped pixel frost sparks (<= 8 per patch, stepped at 2.5 Hz)
+    const sparkCount = fadeBucket >= 2 ? 8 : 4;
+    const stepTime = reducedMotion ? 0 : Math.floor(worldTime * 2.5) / 2.5;
+    for (let i = 0; i < sparkCount; i++) {
+      const a = stepTime * 1.8 + (i * Math.PI * 2) / sparkCount + seed * 0.4;
+      const dist = r * (0.28 + 0.56 * (0.5 + 0.5 * Math.sin(stepTime * 2.4 + i * 1.7 + seed)));
+      const sx = Math.round((cx + Math.cos(a) * dist) / pxSize) * pxSize;
+      const sy = Math.round((cy + Math.sin(a) * dist) / pxSize) * pxSize;
+      ctx.fillStyle =
+        i % 3 === 0
+          ? HAZARD_PAL.nearWhite
+          : i % 2 === 0
+          ? HAZARD_PAL.iceBlue
+          : HAZARD_PAL.cyanBright;
+      ctx.fillRect(sx, sy, pxSize, pxSize);
+    }
   }
 
   ctx.restore();

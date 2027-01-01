@@ -34,6 +34,7 @@ import {
   renderPixelArcAnomaly,
   renderPixelCoolantPuddles,
   renderPixelPowerSurgeZones,
+  renderPixelStormSpikePatches,
 } from './hazardPixelSprites';
 import { drawPixelArc, drawPixelArcDots, drawPixelLine } from './fxSprites';
 
@@ -1088,96 +1089,19 @@ export class ArenaRenderer {
     ctx.restore();
   }
 
-  /** Renders crackling frosty-blue / cyan-violet Storm Spike (Cryo-Coolant Spike) AoE slow & zap patches. */
+  /** Renders pixel-art Storm Spike (Cryo-Coolant Spike) AoE slow & zap patches. */
   public renderStormSpikePatches(
     ctx: CanvasRenderingContext2D,
     patches: { x: number; y: number; radius: number; life: number; maxLife: number; tickTimer?: number }[],
     worldTime: number
   ): void {
-    if (patches.length === 0) return;
-    ctx.save();
-    for (const sp of patches) {
-      const fadeIn = Math.min(1, (sp.maxLife - sp.life) / 0.16);
-      const fadeOut = Math.min(1, sp.life / 0.45);
-      const alpha = Math.max(0, Math.min(0.95, fadeIn * fadeOut));
-      ctx.globalAlpha = alpha;
-
-      const cx = Math.round(sp.x);
-      const cy = Math.round(sp.y);
-      const r = Math.max(18, Math.round(sp.radius));
-      const pulse = 0.5 + 0.5 * Math.sin(worldTime * 8 + cx * 0.05);
-
-      // Frosty blue coolant static ground glow (distinct from warm Resonance Gold totem)
-      const grad = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
-      grad.addColorStop(0, 'rgba(186, 230, 253, 0.36)');
-      grad.addColorStop(0.55, 'rgba(125, 211, 252, 0.22)');
-      grad.addColorStop(1, 'rgba(14, 116, 144, 0.05)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Crisp outer crackling sky-blue ring
-      ctx.strokeStyle = `rgba(56, 189, 248, ${0.72 + pulse * 0.24})`;
-      ctx.lineWidth = 2.2;
-      ctx.setLineDash([7, 4]);
-      ctx.lineDashOffset = -worldTime * 30;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r - 1, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Inner counter-rotating frosty blue ring
-      const innerR = Math.round(r * 0.62);
-      ctx.strokeStyle = `rgba(186, 230, 253, ${0.62 + pulse * 0.22})`;
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([5, 5]);
-      ctx.lineDashOffset = worldTime * 24;
-      ctx.beginPath();
-      ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Small jagged frosty blue ground arcs inside the patch
-      const spokeCount = 6;
-      const flickerPhase = Math.floor(worldTime * 15 + cx * 0.1);
-      ctx.lineWidth = 1.5;
-      for (let i = 0; i < spokeCount; i++) {
-        ctx.strokeStyle = i % 2 === 0 ? 'rgba(186, 230, 253, 0.90)' : 'rgba(125, 211, 252, 0.84)';
-        const baseAng = (i * Math.PI * 2) / spokeCount + worldTime * 0.72;
-        const reach = r * (0.76 + 0.18 * Math.sin(flickerPhase * 1.7 + i * 2.1));
-        const midR = reach * 0.52;
-        const jitter = Math.sin(flickerPhase * 2.3 + i * 3.1) * 0.24;
-        const mx = Math.round(cx + Math.cos(baseAng + jitter) * midR);
-        const my = Math.round(cy + Math.sin(baseAng + jitter) * midR);
-        const ex = Math.round(cx + Math.cos(baseAng) * reach);
-        const ey = Math.round(cy + Math.sin(baseAng) * reach);
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(mx, my);
-        ctx.lineTo(ex, ey);
-        ctx.stroke();
-      }
-
-      // Central grounded cryo-storm spike crystal node
-      ctx.fillStyle = '#0B1020';
-      ctx.fillRect(cx - 5, cy - 5, 10, 10);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(cx - 4, cy - 4, 8, 8);
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(cx - 2, cy - 2, 4, 4);
-
-      // Orbiting pixel frost sparks inside field
-      const sparkCount = 8;
-      for (let i = 0; i < sparkCount; i++) {
-        const a = worldTime * 5.0 + (i * Math.PI * 2) / sparkCount;
-        const dist = r * (0.28 + 0.6 * (0.5 + 0.5 * Math.sin(worldTime * 7 + i * 1.7)));
-        const px = Math.round(cx + Math.cos(a) * dist);
-        const py = Math.round(cy + Math.sin(a) * dist);
-        ctx.fillStyle = i % 2 === 0 ? '#7dd3fc' : '#bae6fd';
-        ctx.fillRect(px - 1, py - 1, 3, 3);
-      }
-    }
-    ctx.restore();
+    renderPixelStormSpikePatches(
+      ctx,
+      patches,
+      worldTime,
+      this.getPixelSize(),
+      this.getReducedMotion()
+    );
   }
 
   /** Renders Coolant Leak icy-cyan slowing puddles with baked stepped pixel art. */
@@ -1336,130 +1260,85 @@ export class ArenaRenderer {
   }
 
   /**
-   * Live crackling jagged cyan-white electric tether linking a Sanctuary Totem crystal
-   * to The Conduit's back/shoulders after venting Resonance Charge on Dash Out.
-   * Thickness and brightness scale with pips (1..3), with a subtle outer glow at 3 pips.
+   * Roaming Arc Wisp ("Storm Buddy") spawned when The Conduit dashes out of a
+   * charged Sanctuary Totem. Renders as a bright hovering cyan-white / gold pixel
+   * orb with tiny orbiting sparks and a faint stepped ground shadow.
    */
-  public renderConduitArcTether(
+  public renderConduitStormWisps(
     ctx: CanvasRenderingContext2D,
-    totemX: number,
-    totemY: number,
-    playerX: number,
-    playerY: number,
-    pips: number,
-    worldTime: number,
-    remainingRatio: number
+    wisps: ReadonlyArray<{
+      x: number;
+      y: number;
+      pips: number;
+      timer: number;
+      maxDuration: number;
+      phase: number;
+    }>,
+    worldTime: number
   ): void {
-    const startX = Math.round(totemX / 2) * 2;
-    const startY = Math.round((totemY - 12) / 2) * 2;
-    const endX = Math.round(playerX / 2) * 2;
-    const endY = Math.round((playerY - 8) / 2) * 2;
-
-    const dx = endX - startX;
-    const dy = endY - startY;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 2) return;
-
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    const effPips = Math.max(1, Math.min(3, Math.floor(pips)));
-    const tick = Math.floor(worldTime * 18);
-
-    // Build deterministic jagged polyline segments along the tether
-    const segCount = Math.max(4, Math.min(16, Math.round(dist / 24)));
-    const jitterAmp = effPips >= 3 ? 11 : effPips === 2 ? 9 : 7;
-    const pts: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
-    for (let i = 1; i < segCount; i++) {
-      const t = i / segCount;
-      const hash = Math.sin(tick * 12.9898 + i * 78.233 + effPips * 19.1) * 43758.5453;
-      const rand = hash - Math.floor(hash); // 0..1
-      const env = Math.sin(t * Math.PI); // pin cleanly at endpoints
-      const off = (rand * 2 - 1) * jitterAmp * (0.45 + 0.55 * env);
-      pts.push({
-        x: Math.round((startX + dx * t + nx * off) / 2) * 2,
-        y: Math.round((startY + dy * t + ny * off) / 2) * 2,
-      });
-    }
-    pts.push({ x: endX, y: endY });
-
-    // Brief stepped flicker in final ~18% of duration to telegraph expiration
-    const expAlpha =
-      remainingRatio < 0.18
-        ? tick % 2 === 0
-          ? 0.45
-          : 0.95
-        : 1;
+    if (wisps.length === 0) return;
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     ctx.shadowBlur = 0;
 
-    // Subtle wide stepped outer cyan glow at 3 pips (no blur)
-    if (effPips >= 3) {
-      ctx.fillStyle = '#0891b2';
+    const tick = Math.floor(worldTime * 16);
+
+    for (const wisp of wisps) {
+      const effPips = Math.max(1, Math.min(3, Math.floor(wisp.pips)));
+      const remainingRatio = Math.max(0, wisp.timer / Math.max(0.01, wisp.maxDuration));
+      // Brief stepped flicker in final ~18% of duration to telegraph fade-out
+      const expAlpha =
+        remainingRatio < 0.18
+          ? tick % 2 === 0
+            ? 0.4
+            : 0.95
+          : 1;
+
+      const wx = Math.round(wisp.x / 2) * 2;
+      const wy = Math.round(wisp.y / 2) * 2;
+      const bob = Math.round(Math.sin(worldTime * 6 + wisp.phase * 2.7) * 2.5);
+      const hy = wy - 10 + bob;
+
+      // Faint stepped ground shadow directly under the floating orb
+      ctx.fillStyle = '#020612';
       ctx.globalAlpha = 0.34 * expAlpha;
-      for (let i = 0; i < pts.length - 1; i++) {
-        drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 12);
-      }
-      ctx.fillStyle = '#22d3ee';
-      ctx.globalAlpha = 0.48 * expAlpha;
-      for (let i = 0; i < pts.length - 1; i++) {
-        drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 8);
-      }
-    }
+      ctx.fillRect(wx - 7, wy + 7, 14, 4);
+      ctx.fillRect(wx - 5, wy + 6, 10, 6);
 
-    // Outer cyan sheath (scales 4px -> 6px -> 6px + glow above)
-    ctx.fillStyle = effPips >= 3 ? '#38bdf8' : effPips === 2 ? '#22d3ee' : '#06b6d4';
-    ctx.globalAlpha = (effPips >= 2 ? 0.85 : 0.72) * expAlpha;
-    const sheathW = effPips >= 2 ? 6 : 4;
-    for (let i = 0; i < pts.length - 1; i++) {
-      drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, sheathW);
-    }
+      // Outer stepped cyan aura (slightly larger at 3 pips)
+      const auraSize = effPips >= 3 ? 18 : 14;
+      ctx.fillStyle = effPips >= 3 ? '#22d3ee' : '#06b6d4';
+      ctx.globalAlpha = (effPips >= 3 ? 0.38 : 0.3) * expAlpha;
+      ctx.fillRect(wx - auraSize / 2, hy - auraSize / 2, auraSize, auraSize);
 
-    // Bright sky-cyan mid band on 2-3 pips
-    if (effPips >= 2) {
-      ctx.fillStyle = effPips >= 3 ? '#bae6fd' : '#7dd3fc';
+      // Gold/amber halo accent ring on high-charge wisps (subtle trim at 1-2, crisp gold at 3)
+      ctx.fillStyle = effPips >= 3 ? '#facc15' : '#38bdf8';
+      ctx.globalAlpha = (effPips >= 3 ? 0.85 : 0.72) * expAlpha;
+      ctx.fillRect(wx - 6, hy - 4, 12, 8);
+      ctx.fillRect(wx - 4, hy - 6, 8, 12);
+
+      // Bright cyan-white body
+      ctx.fillStyle = effPips >= 3 ? '#fef08a' : '#7dd3fc';
       ctx.globalAlpha = 0.95 * expAlpha;
-      for (let i = 0; i < pts.length - 1; i++) {
-        drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 4);
-      }
-    }
+      ctx.fillRect(wx - 4, hy - 4, 8, 8);
 
-    // White-hot electric core line
-    ctx.fillStyle = effPips >= 2 ? '#ffffff' : '#e0f2fe';
-    ctx.globalAlpha = expAlpha;
-    for (let i = 0; i < pts.length - 1; i++) {
-      drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, 2);
-    }
-
-    // Small crackling side-sparks hopping along alternating vertices
-    for (let i = 1; i < pts.length - 1; i++) {
-      if ((i + tick) % 3 !== 0) continue;
-      const side = (i + tick) % 2 === 0 ? 1 : -1;
-      const spOff = (effPips >= 3 ? 8 : 6) * side;
-      const sx = Math.round((pts[i].x + nx * spOff) / 2) * 2;
-      const sy = Math.round((pts[i].y + ny * spOff) / 2) * 2;
-      ctx.fillStyle = effPips >= 3 ? '#ffffff' : '#7dd3fc';
-      ctx.globalAlpha = 0.9 * expAlpha;
-      ctx.fillRect(sx - 1, sy - 1, 2, 2);
-    }
-
-    // Crisp anchor spark nodes at Totem crystal & Conduit shoulders
-    const nodeOuter = effPips >= 3 ? 10 : 8;
-    const nodeCore = effPips >= 3 ? 4 : 2;
-    for (const [ax, ay] of [
-      [startX, startY],
-      [endX, endY],
-    ]) {
-      ctx.fillStyle = '#22d3ee';
-      ctx.globalAlpha = (effPips >= 3 ? 0.68 : 0.55) * expAlpha;
-      ctx.fillRect(ax - nodeOuter / 2, ay - nodeOuter / 2, nodeOuter, nodeOuter);
-      ctx.fillStyle = '#7dd3fc';
-      ctx.globalAlpha = 0.9 * expAlpha;
-      ctx.fillRect(ax - 3, ay - 3, 6, 6);
+      // White-hot pixel core
       ctx.fillStyle = '#ffffff';
       ctx.globalAlpha = expAlpha;
-      ctx.fillRect(ax - nodeCore / 2, ay - nodeCore / 2, nodeCore, nodeCore);
+      ctx.fillRect(wx - 2, hy - 2, 4, 4);
+
+      // 2-3 tiny orbiting pixel sparks
+      const sparkCount = effPips >= 3 ? 3 : 2;
+      const orbitR = effPips >= 3 ? 11 : 9;
+      for (let s = 0; s < sparkCount; s++) {
+        const ang = worldTime * (effPips >= 3 ? 5.6 : 4.6) + wisp.phase + (s * Math.PI * 2) / sparkCount;
+        const sx = Math.round((wx + Math.cos(ang) * orbitR) / 2) * 2;
+        const sy = Math.round((hy + Math.sin(ang) * orbitR * 0.72) / 2) * 2;
+        ctx.fillStyle = s % 2 === 0 ? '#fde68a' : '#e0f2fe';
+        ctx.globalAlpha = 0.95 * expAlpha;
+        ctx.fillRect(sx - 1, sy - 1, 2, 2);
+      }
     }
 
     ctx.restore();

@@ -1545,3 +1545,136 @@ input[type="range"]:focus:not(:focus-visible),
   }
 }
 
+/* ==================== LOADOUT SCREEN (.lo-screen) ==================== */
+.lo-screen {
+  --lo-fs-primary: 16px;
+  --lo-fs-secondary: 14px;
+  --lo-fs-min: 12px;
+  text-rendering: optimizeSpeed;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+
+.lo-screen .ui-keycap,
+.lo-screen .ui-pad-frame > span {
+  font-size: var(--lo-fs-min);
+  line-height: 1;
+}
+
+/* Crisp 2x2 ordered checkerboard dither edge for filled Corruption Meter segments */
+.lo-dither-edge {
+  background-image: conic-gradient(
+    var(--seg-color, #3fe0e0) 90deg,
+    transparent 90deg 180deg,
+    var(--seg-color, #3fe0e0) 180deg 270deg,
+    transparent 270deg
+  );
+  background-size: 4px 4px;
+  image-rendering: pixelated;
+}
+
+/* 2px Difficulty panel border with stepped 2x2 static noise on higher tiers */
+.lo-diff-frame {
+  position: relative;
+  padding: 2px;
+  background-color: var(--diff-border-color, #3fe0e0);
+  box-shadow: 0 0 0 1px #0b1020;
+}
+
+.lo-diff-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background-image:
+    conic-gradient(
+      #050811 90deg,
+      transparent 90deg 180deg,
+      #ece6d4 180deg 270deg,
+      transparent 270deg
+    ),
+    conic-gradient(
+      transparent 90deg,
+      #050811 90deg 180deg,
+      transparent 180deg 270deg,
+      #050811 270deg
+    );
+  background-size: 8px 8px, 4px 4px;
+  background-position: 0 0, 2px 2px;
+  image-rendering: pixelated;
+}
+
+.lo-diff-frame-tier-2::before {
+  opacity: 0.42;
+}
+
+.lo-diff-frame-tier-3::before {
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Max 3 steps per second (1s / 3 discrete steps) */
+  @keyframes loBorderStaticStep {
+    0%, 33.3% {
+      background-position: 0 0, 2px 2px;
+    }
+    33.4%, 66.6% {
+      background-position: 4px 2px, 0 2px;
+    }
+    66.7%, 100% {
+      background-position: 2px 4px, 2px 0;
+    }
+  }
+
+  .lo-diff-frame-tier-2::before,
+  .lo-diff-frame-tier-3::before {
+    animation: loBorderStaticStep 1s steps(1, end) infinite;
+  }
+
+  /* 0.2s 3-step pixel slide/fill on tier switch */
+  @keyframes loTierSlideNext {
+    0% {
+      transform: translateX(6px);
+      opacity: 0.35;
+    }
+    100% {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  @keyframes loTierSlidePrev {
+    0% {
+      transform: translateX(-6px);
+      opacity: 0.35;
+    }
+    100% {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  @keyframes loMeterFillStep {
+    0% {
+      clip-path: inset(0 100% 0 0);
+    }
+    100% {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+
+  .lo-tier-slide-next {
+    animation: loTierSlideNext 200ms steps(3, end) both;
+  }
+
+  .lo-tier-slide-prev {
+    animation: loTierSlidePrev 200ms steps(3, end) both;
+  }
+
+  .lo-meter-fill-step {
+    animation: loMeterFillStep 200ms steps(3, end) both;
+  }
+}
+
+

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import compilerPixelSpriteUrl from '../assets/images/compiler_px_front_rifle.png';
 import conduitPixelSpriteUrl from '../assets/images/conduit_px_front_rifle.png';
 import {
@@ -16,6 +16,7 @@ import { getGlitchPortraitUrl } from '../game/glitchSprites';
 import type { LoadoutSelection } from '../game/loadout';
 import { getUnlockedStartingPerks } from '../game/loot';
 import { createDefaultSeasonalCore, type UpgradeId } from '../game/meta';
+import { sound } from '../game/sound';
 import {
   ControlMode,
   DIFFICULTY_TIER_META,
@@ -102,6 +103,47 @@ const FACTION_TERMINAL_LOGS: Record<FactionId, readonly [string, string]> = {
 const LOG_CYCLE_MS = 8000;
 const TYPE_INTERVAL_MS = 28;
 
+const DIFFICULTY_TIER_ROMAN: Record<DifficultyTier, string> = {
+  1: 'I',
+  2: 'II',
+  3: 'III',
+};
+
+const DIFFICULTY_TIER_COLORS: Record<DifficultyTier, string> = {
+  1: '#3fe0e0',
+  2: '#c4b5fd',
+  3: '#ff4fd8',
+};
+
+const DIFFICULTY_DISPLAY_BULLETS: Record<DifficultyTier, readonly string[]> = {
+  1: ['Baseline enemies', 'Standard anomalies'],
+  2: ['More enemies', 'Anomalies from Room 1', 'Stronger anomalies'],
+  3: ['Elite waves', 'Heavy anomalies'],
+};
+
+const LOADOUT_SCOPE_VARS: CSSProperties = {
+  '--lo-fs-primary': '16px',
+  '--lo-fs-secondary': '14px',
+  '--lo-fs-min': '12px',
+  '--fx-primary': '#3fe0e0',
+  '--fx-secondary': '#c9a24a',
+  '--fx-tertiary': '#ece6d4',
+  '--fx-panel': 'rgba(8, 13, 24, 0.96)',
+  '--fx-panel-soft': 'rgba(13, 20, 34, 0.92)',
+  '--fx-border': '#2c384e',
+  '--fx-btn-bg': '#c9a24a',
+  '--fx-btn-border': '#3fe0e0',
+  '--fx-btn-text': '#0b1020',
+  '--ui-accent': '#3fe0e0',
+  '--ui-text': '#ece6d4',
+  '--ui-text-dim': '#a9b8d0',
+  '--ui-text-faint': '#a9b8d0',
+  '--ui-locked-text': '#94a3b8',
+  '--ui-panel': 'rgba(8, 13, 24, 0.96)',
+  '--ui-panel-soft': 'rgba(13, 20, 34, 0.92)',
+  '--ui-panel-inset': '#070b14',
+} as CSSProperties;
+
 function getClassPortraitUrl(id: ClassId): string {
   switch (id) {
     case 'firewall':
@@ -183,7 +225,7 @@ function ClassPortraitGraphic({
         src={url}
         alt={`${name} sprite`}
         onError={onError}
-        className="h-9 w-9 object-contain"
+        className="h-12 w-12 object-contain"
         style={{ imageRendering: 'pixelated' }}
       />
     );
@@ -193,7 +235,7 @@ function ClassPortraitGraphic({
     <canvas
       ref={canvasRef}
       aria-label={`${name} sprite`}
-      className="h-9 w-9 object-contain"
+      className="h-12 w-12 object-contain"
       style={{ imageRendering: 'pixelated' }}
     />
   );
@@ -431,9 +473,40 @@ export function TitleOverlay({
   };
 
   const showLoadoutCost = deployState?.loadoutCost ?? 0;
+  const activeDifficultyTier: DifficultyTier = hud?.selectedDifficultyTier ?? 1;
+  const highestDifficultyUnlocked = hud?.highestDifficultyUnlocked ?? 1;
+  const tierMult = DIFFICULTY_TIER_META[activeDifficultyTier].rewardMult;
+  const modBonus = (hud?.selectedLairModifiers?.length ?? 0) * 0.1;
+  const totalMult = Math.round((tierMult + modBonus) * 100) / 100;
+  const rewardBonusPct = Math.round((totalMult - 1) * 100);
+
+  const [viewedTier, setViewedTier] = useState<DifficultyTier>(activeDifficultyTier);
+  const [tierSlideDir, setTierSlideDir] = useState<'next' | 'prev' | null>(null);
+  const [tierAnimSeq, setTierAnimSeq] = useState(0);
+
+  useEffect(() => {
+    setViewedTier(activeDifficultyTier);
+  }, [activeDifficultyTier]);
+
+  const selectOrPreviewTier = (nextTier: DifficultyTier, dir?: 'next' | 'prev') => {
+    if (nextTier === viewedTier) return;
+    setTierSlideDir(dir ?? (nextTier > viewedTier ? 'next' : 'prev'));
+    setTierAnimSeq((seq) => seq + 1);
+    setViewedTier(nextTier);
+    sound.playKeyTick();
+    if (nextTier <= highestDifficultyUnlocked) {
+      onSelectDifficultyTier?.(nextTier);
+    }
+  };
+
+  const stepViewedTier = (dir: -1 | 1) => {
+    const nextNum = Math.max(1, Math.min(3, viewedTier + dir)) as DifficultyTier;
+    if (nextNum === viewedTier) return;
+    selectOrPreviewTier(nextNum, dir > 0 ? 'next' : 'prev');
+  };
 
   return (
-    <div className="safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden bg-[var(--ui-bg)] px-3 py-3 font-mono text-[var(--ui-text)] sm:px-6 sm:py-4">
+    <div className="safe-top safe-bottom absolute inset-0 z-30 flex items-center justify-center overflow-hidden bg-[var(--ui-bg)] px-3 py-2 font-mono text-[var(--ui-text)] sm:px-5 sm:py-2.5">
       {/* Live Hub background scene */}
       <TitleHubScene
         factionId={factionId}
@@ -463,22 +536,25 @@ export function TitleOverlay({
       {/* Uniform centered desktop terminal frame */}
       <section
         aria-label="Crucible Terminal"
-        className="ui-panel relative z-10 flex h-[min(92dvh,800px)] w-full max-w-[1120px] flex-col overflow-hidden"
+        style={currentTab === 'loadout' ? LOADOUT_SCOPE_VARS : undefined}
+        className={`ui-panel relative z-10 flex h-[min(94dvh,880px)] w-full max-w-[1600px] flex-col overflow-hidden ${
+          currentTab === 'loadout' ? 'lo-screen' : ''
+        }`}
       >
         {/* Top Terminal Bar */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b-2 border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-4 py-2.5">
-          {/* Left: Compact Brand Title */}
-          <div className="flex min-w-0 items-center gap-3">
-            <h1 className="ms-header animate-title-glitch shrink-0 text-[18px] tracking-widest uppercase text-[#ECE6D4] sm:text-[20px]">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-3 py-1.5">
+          {/* Left: Brand Title */}
+          <div className="flex min-w-0 items-baseline gap-2.5">
+            <h1 className="ms-header animate-title-glitch shrink-0 text-[24px] leading-none tracking-widest uppercase text-[#ECE6D4]">
               Rampant
             </h1>
-            <span className="hidden truncate font-mono text-[12.5px] uppercase tracking-[0.12em] text-[var(--ui-text-dim)] md:inline">
-              {lockedTab ? activeTabMeta.label : 'The Crucible'}
+            <span className="truncate font-mono text-[16px] font-bold leading-none uppercase tracking-[0.14em] text-[var(--ui-text-dim)]">
+              {currentTab === 'loadout' ? 'Loadout' : activeTabMeta.label}
             </span>
           </div>
 
           {/* Center: Horizontal Tab Bar (hidden when lockedTab is passed) */}
-          {!lockedTab ? (
+          {!lockedTab && (
             <nav
               aria-label="Terminal sections"
               className="order-3 flex w-full items-center justify-center gap-1 sm:order-2 sm:w-auto"
@@ -510,7 +586,7 @@ export function TitleOverlay({
                       aria-selected={isActive}
                       aria-controls={`terminal-panel-${tab.id}`}
                       onClick={() => setActiveTab(tab.id)}
-                      className={`ms-header ui-tab flex h-8 items-center justify-center whitespace-nowrap px-1.5 text-[10.5px] font-bold uppercase tracking-wider sm:px-3.5 sm:text-[12.5px] ${
+                      className={`ms-header ui-tab flex h-8 items-center justify-center whitespace-nowrap px-2 text-[16px] leading-none font-bold uppercase tracking-wider sm:px-2.5 ${
                         isActive ? 'ui-tab-active' : ''
                       }`}
                     >
@@ -530,21 +606,15 @@ export function TitleOverlay({
                 }`}
               />
             </nav>
-          ) : (
-            <div className="order-2 flex items-center gap-2">
-              <span className="ms-header text-sm uppercase tracking-wider text-[var(--ui-text)]">
-                {activeTabMeta.label}
-              </span>
-            </div>
           )}
 
-          {/* Right: Shards + optional Close when lockedTab is set */}
-          <div className="order-2 flex shrink-0 items-center gap-3 sm:order-3">
+          {/* Right: Gold Shards currency + optional Close when lockedTab is set */}
+          <div className="order-2 flex shrink-0 items-center gap-2.5 sm:order-3">
             <div
-              className="flex items-center gap-1.5 font-mono text-[12.5px] font-bold tabular-nums text-[var(--ui-text)]"
+              className="flex h-8 items-center gap-1.5 border border-[#0B1020] bg-[#050811] px-2.5 font-mono text-[16px] font-bold leading-none tabular-nums text-[#f0b429]"
               aria-label={`Banked Shards: ${bankedShards}`}
             >
-              <PixelIcon name="gem" className="h-3.5 w-3.5" style={{ color: 'var(--ui-accent)' }} />
+              <PixelIcon name="gem" className="h-4 w-4" style={{ color: '#f0b429' }} />
               <span>{bankedShards}</span>
             </div>
 
@@ -553,7 +623,7 @@ export function TitleOverlay({
                 type="button"
                 onClick={onClose}
                 aria-label="Close terminal"
-                className="ms-header ui-btn-secondary flex h-8 items-center gap-1.5 px-2.5 text-[12px] font-bold uppercase"
+                className="ms-header ui-btn-secondary flex h-8 items-center gap-2 border px-3 text-[16px] font-bold leading-none uppercase"
               >
                 <span>Close</span>
                 <InputGlyph
@@ -572,15 +642,15 @@ export function TitleOverlay({
           id={`terminal-panel-${currentTab}`}
           role="tabpanel"
           aria-labelledby={lockedTab ? undefined : `terminal-tab-${currentTab}`}
-          className="min-h-0 flex-1 overflow-hidden p-3.5 sm:p-4"
+          className="min-h-0 flex-1 overflow-hidden p-2 sm:p-2.5"
         >
           {currentTab === 'loadout' && (
-            <div className="flex h-full min-h-0 flex-col gap-3">
+            <div className="flex h-full min-h-0 flex-col gap-2">
               {/* Saved Run Resume Strip (Tether Portal only) */}
               {showResumeRun && savedRunSummary && (
-                <div className="ui-panel-inner flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-[var(--ui-warn)] bg-[var(--ui-warn-bg)] px-3.5 py-2.5">
+                <div className="ui-panel-inner flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-[var(--ui-warn)] bg-[var(--ui-warn-bg)] px-3.5 py-2">
                   <div className="min-w-0">
-                    <div className="font-mono text-[13px] font-bold uppercase tracking-wider text-[var(--ui-warn)]">
+                    <div className="font-mono text-[14px] font-bold uppercase tracking-wider text-[var(--ui-warn)]">
                       Active Run Suspended
                     </div>
                     <div className="mt-0.5 truncate font-mono text-[14px] text-[var(--ui-text)]">
@@ -593,135 +663,404 @@ export function TitleOverlay({
                     <button
                       type="button"
                       onClick={onResume}
-                      className="ms-header ui-btn flex h-9 items-center gap-1.5 px-4 text-[13px] font-bold uppercase tracking-wider"
+                      className="ms-header ui-btn flex h-9 items-center gap-1.5 px-4 text-[16px] font-bold leading-none uppercase tracking-wider"
                     >
-                      <PixelIcon name="rotate-cw" className="h-3.5 w-3.5" />
+                      <PixelIcon name="rotate-cw" className="h-4 w-4" />
                       Resume
                     </button>
                     <button
                       type="button"
                       onClick={onAbandon}
-                      className="ms-header ui-btn-danger flex h-9 items-center gap-1.5 px-3 text-[12.5px] font-bold uppercase tracking-wider"
+                      className="ms-header ui-btn-danger flex h-9 items-center gap-1.5 px-3 text-[16px] font-bold leading-none uppercase tracking-wider"
                     >
-                      <PixelIcon name="trash" className="h-3.5 w-3.5" />
+                      <PixelIcon name="trash" className="h-4 w-4" />
                       Abandon
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Desktop Split: Left Class Selector | Right Embedded Weapon Cache */}
-              <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row md:gap-4">
-                {/* Class column */}
+              {/* Desktop Two-Column Split: Left Column (~404px at 1366, ~30%) | Right Embedded Weapon Cache */}
+              <div className="flex min-h-0 flex-1 flex-col gap-2.5 md:flex-row md:gap-3">
+                {/* LEFT COLUMN: 1) Operative Class, 2) Difficulty + Corruption Meter, 3) Protocols */}
                 <aside
-                  aria-label="Class selector"
-                  className="flex shrink-0 flex-col gap-2 md:w-[300px] md:border-r-2 md:border-[var(--ui-outline)] md:pr-4"
+                  aria-label="Operative and run setup"
+                  className="flex min-h-0 shrink-0 flex-col gap-2.5 md:w-[30.1%] md:min-w-[380px] md:border-r md:border-[var(--ui-outline)] md:pr-3"
                 >
-                  <div className="flex items-center justify-between font-mono text-[13px] uppercase tracking-[0.12em] text-[var(--ui-text-dim)]">
-                    <span>Operative Class</span>
-                    <span style={{ color: 'var(--ui-accent)' }}>
-                      {CLASS_CARD_DEFS.find((c) => c.id === classId)?.subtitle}
-                    </span>
-                  </div>
+                  {/* 1. OPERATIVE CLASS: 3 tiles in a row (48px sprite, name, role, star & check) + 2-line description */}
+                  <div className="flex shrink-0 flex-col gap-1.5">
+                    <div className="flex items-center justify-between font-mono text-[14px] font-bold uppercase tracking-[0.12em] text-[var(--ui-text-dim)]">
+                      <span>Operative Class</span>
+                    </div>
 
-                  <div className="-mx-2 grid grid-cols-1 gap-2 px-2 py-2 sm:grid-cols-3 md:grid-cols-1 md:overflow-y-auto">
-                    {CLASS_CARD_DEFS.map((cls) => {
-                      const isSelected = cls.id === classId;
-                      const isMastered = hud?.masteredClasses?.includes(cls.id) ?? false;
-                      const mastery = CLASS_MASTERY_DEFS[cls.id];
-                      const portraitFailed = Boolean(failedPortraits[cls.id]);
-                      return (
-                        <button
-                          key={cls.id}
-                          type="button"
-                          disabled={cls.locked}
-                          aria-pressed={isSelected}
-                          onClick={() => onSelectClass(cls.id)}
-                          className={`ui-card flex items-start gap-2.5 p-2.5 text-left ${
-                            isSelected ? 'ui-card-selected' : ''
-                          }`}
-                        >
-                          <div
-                            className="ui-panel-inner flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden border bg-[var(--ui-bg)]"
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {CLASS_CARD_DEFS.map((cls) => {
+                        const isSelected = cls.id === classId;
+                        const isMastered = hud?.masteredClasses?.includes(cls.id) ?? false;
+                        const mastery = CLASS_MASTERY_DEFS[cls.id];
+                        const portraitFailed = Boolean(failedPortraits[cls.id]);
+                        return (
+                          <button
+                            key={cls.id}
+                            type="button"
+                            disabled={cls.locked}
+                            aria-pressed={isSelected}
+                            onClick={() => onSelectClass(cls.id)}
                             style={{
                               borderColor: isSelected ? 'var(--ui-accent)' : 'var(--ui-panel-edge)',
+                              backgroundColor: isSelected ? '#0f1b2e' : 'var(--ui-panel-soft)',
+                              boxShadow: isSelected
+                                ? 'inset 0 0 0 1px var(--ui-accent), 0 0 0 1px #0B1020'
+                                : '0 0 0 1px #0B1020',
                             }}
+                            className={`relative flex flex-col items-center border px-1 py-1 text-center transition-colors ${
+                              isSelected ? 'ui-card-selected' : ''
+                            }`}
                           >
-                            {portraitFailed ? (
-                              <PixelIcon
-                                name={
-                                  cls.id === 'firewall'
-                                    ? 'shield'
-                                    : cls.id === 'glitch'
-                                    ? 'swords'
-                                    : 'zap'
-                                }
-                                className="h-4.5 w-4.5"
-                                style={{ color: isSelected ? 'var(--ui-accent)' : undefined }}
-                              />
-                            ) : (
-                              <ClassPortraitGraphic
-                                classId={cls.id}
-                                name={cls.name}
-                                skinId={resolveEquippedSkinId(
-                                  cls.id,
-                                  hud?.characterSkinId,
-                                  hud?.selectedSkin,
-                                  hud?.masteredSkins,
-                                  hud?.masteredClasses
-                                )}
-                                onError={() =>
-                                  setFailedPortraits((prev) => ({ ...prev, [cls.id]: true }))
-                                }
-                              />
-                            )}
-                          </div>
-
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="truncate font-mono text-[13.5px] font-bold text-[var(--ui-text)]">
-                                {cls.name}
+                            {isMastered && (
+                              <span
+                                title={`Mastered: ${mastery.bonusLabel} (All Classes)`}
+                                aria-label="Mastered"
+                                className="absolute left-1 top-1 border border-[#0B1020] bg-[#050811] px-1 py-0.5 font-mono text-[12px] font-bold leading-none text-[#f0b429]"
+                              >
+                                ★
                               </span>
-                              <div className="flex shrink-0 items-center gap-1">
-                                {isMastered && (
-                                  <span
-                                    title={`Mastered: ${mastery.bonusLabel} (All Classes)`}
-                                    className="ui-tag px-1 py-0.25 font-mono text-[9.5px] font-bold uppercase tracking-wider"
-                                    style={{
-                                      borderColor: mastery.color,
-                                      color: mastery.color,
-                                      backgroundColor: 'var(--ui-bg)',
-                                    }}
-                                  >
-                                    ★
-                                  </span>
-                                )}
-                                {isSelected && (
-                                  <PixelIcon
-                                    name="check"
-                                    className="h-3.5 w-3.5 shrink-0"
-                                    style={{ color: 'var(--ui-accent)' }}
-                                  />
-                                )}
-                              </div>
+                            )}
+                            {isSelected && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center border border-[#0B1020]"
+                                style={{ backgroundColor: 'var(--ui-accent)' }}
+                              >
+                                <PixelIcon name="check" className="h-3 w-3 text-[#0B1020]" />
+                              </span>
+                            )}
+
+                            <div className="flex h-12 w-12 items-center justify-center">
+                              {portraitFailed ? (
+                                <PixelIcon
+                                  name={
+                                    cls.id === 'firewall'
+                                      ? 'shield'
+                                      : cls.id === 'glitch'
+                                      ? 'swords'
+                                      : 'zap'
+                                  }
+                                  className="h-7 w-7"
+                                  style={{ color: isSelected ? 'var(--ui-accent)' : undefined }}
+                                />
+                              ) : (
+                                <ClassPortraitGraphic
+                                  classId={cls.id}
+                                  name={cls.name}
+                                  skinId={resolveEquippedSkinId(
+                                    cls.id,
+                                    hud?.characterSkinId,
+                                    hud?.selectedSkin,
+                                    hud?.masteredSkins,
+                                    hud?.masteredClasses
+                                  )}
+                                  onError={() =>
+                                    setFailedPortraits((prev) => ({ ...prev, [cls.id]: true }))
+                                  }
+                                />
+                              )}
+                            </div>
+
+                            <div className="mt-0.5 w-full truncate font-mono text-[14px] font-bold leading-tight text-[var(--ui-text)]">
+                              {cls.name}
                             </div>
                             <div
-                              className="font-mono text-[12px]"
+                              className="w-full truncate font-mono text-[12px] leading-tight"
                               style={{ color: isSelected ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
                             >
                               {cls.subtitle}
                             </div>
-                            <p className="mt-1 hidden font-mono text-[12px] leading-snug text-[var(--ui-text-dim)] md:line-clamp-2">
-                              {cls.description}
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+
+                  {/* 2. DIFFICULTY: One large selector + 3-segment Corruption Meter */}
+                  {hud &&
+                    (() => {
+                      const viewedMeta = DIFFICULTY_TIER_META[viewedTier];
+                      const viewedColor = DIFFICULTY_TIER_COLORS[viewedTier];
+                      const isViewedLocked = viewedTier > highestDifficultyUnlocked;
+                      const viewedPct = Math.round((viewedMeta.rewardMult - 1) * 100);
+                      const bullets = DIFFICULTY_DISPLAY_BULLETS[viewedTier];
+                      const slideClass =
+                        tierSlideDir === 'next'
+                          ? 'lo-tier-slide-next'
+                          : tierSlideDir === 'prev'
+                          ? 'lo-tier-slide-prev'
+                          : '';
+
+                      return (
+                        <div className="flex shrink-0 flex-col gap-1.5 border-t border-[var(--ui-outline)] pt-2">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="shrink-0 font-mono text-[14px] font-bold uppercase tracking-[0.12em] text-[var(--ui-text-dim)]">
+                              Difficulty
+                            </span>
+                            <span className="truncate font-mono text-[12px] text-[var(--ui-text-dim)]">
+                              Higher corruption, higher rewards
+                            </span>
+                          </div>
+
+                          {/* Single Large Selector Panel */}
+                          <div
+                            className={`lo-diff-frame lo-diff-frame-tier-${viewedTier}`}
+                            style={{ '--diff-border-color': viewedColor } as CSSProperties}
+                          >
+                            <div
+                              tabIndex={0}
+                              role="group"
+                              aria-label={`Difficulty selector: Corruption ${DIFFICULTY_TIER_ROMAN[viewedTier]} ${viewedMeta.name}`}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowLeft') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  stepViewedTier(-1);
+                                } else if (e.key === 'ArrowRight') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  stepViewedTier(1);
+                                }
+                              }}
+                              className="flex h-[146px] w-full items-stretch bg-[var(--ui-panel-inset)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ui-accent)] lg:h-[158px]"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => stepViewedTier(-1)}
+                                disabled={viewedTier === 1}
+                                aria-label="Previous difficulty tier"
+                                className="flex w-10 shrink-0 items-center justify-center border-r border-[var(--ui-outline)] bg-[#0c1322] font-mono text-[24px] leading-none font-bold text-[var(--ui-text)] transition-colors hover:bg-[#131d32] hover:text-[var(--ui-accent)] disabled:cursor-not-allowed disabled:text-[var(--ui-locked-text)] disabled:opacity-45"
+                              >
+                                &lt;
+                              </button>
+
+                              <div
+                                key={`${viewedTier}-${tierAnimSeq}`}
+                                className={`flex min-w-0 flex-1 flex-col items-center justify-between px-2.5 py-2 text-center ${slideClass} ${
+                                  isViewedLocked ? 'opacity-75' : ''
+                                }`}
+                              >
+                                {/* Top line: CORRUPTION + 24px Roman Numeral + Tier Name */}
+                                <div className="flex flex-wrap items-baseline justify-center gap-2">
+                                  <span className="font-mono text-[14px] font-bold uppercase tracking-wider text-[var(--ui-text-dim)]">
+                                    Corruption
+                                  </span>
+                                  <span
+                                    className="ms-header text-[24px] leading-none"
+                                    style={{ color: viewedColor }}
+                                  >
+                                    {DIFFICULTY_TIER_ROMAN[viewedTier]}
+                                  </span>
+                                  <span
+                                    className="font-mono text-[16px] font-bold leading-none uppercase tracking-wider"
+                                    style={{ color: viewedColor }}
+                                  >
+                                    {viewedMeta.name}
+                                  </span>
+                                  {isViewedLocked && (
+                                    <PixelIcon
+                                      name="lock"
+                                      className="h-3.5 w-3.5 self-center text-[#f0b429]"
+                                    />
+                                  )}
+                                </div>
+
+                                {/* Center: Modifiers List */}
+                                <div className="flex w-full flex-col items-center justify-center gap-0.5">
+                                  {bullets.map((line) => (
+                                    <div
+                                      key={line}
+                                      className="flex max-w-full items-center justify-center gap-1.5 font-mono text-[14px] leading-snug text-[var(--ui-text)]"
+                                    >
+                                      <span
+                                        className="h-1.5 w-1.5 shrink-0"
+                                        style={{ backgroundColor: viewedColor }}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="line-clamp-2">{line}</span>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                {/* Footer: +X% REWARDS or LOCKED · condition */}
+                                {isViewedLocked ? (
+                                  <div className="inline-flex items-center justify-center gap-1.5 font-mono text-[14px] font-bold leading-none uppercase tracking-wide text-[#f0b429]">
+                                    <PixelIcon name="lock" className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Locked · {viewedMeta.unlockCondition}</span>
+                                  </div>
+                                ) : (
+                                  <div
+                                    className="font-mono text-[16px] font-bold leading-none uppercase tracking-wider tabular-nums"
+                                    style={{ color: viewedPct > 0 ? '#f0b429' : '#ece6d4' }}
+                                    title="Applies to Shards, Rep and XP."
+                                  >
+                                    +{viewedPct}% Rewards
+                                  </div>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => stepViewedTier(1)}
+                                disabled={viewedTier === 3}
+                                aria-label="Next difficulty tier"
+                                className="flex w-10 shrink-0 items-center justify-center border-l border-[var(--ui-outline)] bg-[#0c1322] font-mono text-[24px] leading-none font-bold text-[var(--ui-text)] transition-colors hover:bg-[#131d32] hover:text-[var(--ui-accent)] disabled:cursor-not-allowed disabled:text-[var(--ui-locked-text)] disabled:opacity-45"
+                              >
+                                &gt;
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 3-segment CORRUPTION METER directly under panel */}
+                          <div
+                            className="grid h-4 grid-cols-3 gap-1"
+                            role="group"
+                            aria-label="Corruption meter"
+                          >
+                            {([1, 2, 3] as const).map((segTier) => {
+                              const segMeta = DIFFICULTY_TIER_META[segTier];
+                              const segColor = DIFFICULTY_TIER_COLORS[segTier];
+                              const isFilled = segTier <= viewedTier;
+                              const isSegLocked = segTier > highestDifficultyUnlocked;
+                              return (
+                                <button
+                                  key={segTier}
+                                  type="button"
+                                  onClick={() => selectOrPreviewTier(segTier)}
+                                  aria-label={
+                                    isSegLocked
+                                      ? `Preview Corruption ${DIFFICULTY_TIER_ROMAN[segTier]} ${segMeta.name} (Locked: ${segMeta.unlockCondition})`
+                                      : `Select Corruption ${DIFFICULTY_TIER_ROMAN[segTier]} ${segMeta.name}`
+                                  }
+                                  title={
+                                    isSegLocked
+                                      ? `Locked · ${segMeta.unlockCondition}`
+                                      : `Corruption ${DIFFICULTY_TIER_ROMAN[segTier]} · ${segMeta.name}`
+                                  }
+                                  className="relative flex h-full items-center justify-center overflow-hidden border border-[#0B1020] bg-[#050811]"
+                                  style={{
+                                    borderColor:
+                                      segTier === viewedTier ? segColor : 'var(--ui-panel-edge)',
+                                  }}
+                                >
+                                  {isFilled && (
+                                    <span
+                                      key={
+                                        segTier === viewedTier && tierAnimSeq > 0
+                                          ? `fill-${tierAnimSeq}`
+                                          : 'fill-static'
+                                      }
+                                      aria-hidden="true"
+                                      className={`absolute inset-0 flex ${
+                                        segTier === viewedTier && tierAnimSeq > 0
+                                          ? 'lo-meter-fill-step'
+                                          : ''
+                                      } ${isSegLocked ? 'opacity-45' : ''}`}
+                                      style={{ '--seg-color': segColor } as CSSProperties}
+                                    >
+                                      <span
+                                        className="flex-1"
+                                        style={{ backgroundColor: segColor }}
+                                      />
+                                      <span className="lo-dither-edge w-2 shrink-0" />
+                                    </span>
+                                  )}
+                                  {isSegLocked && (
+                                    <span className="relative z-10 flex items-center justify-center bg-[#050811]/85 px-1">
+                                      <PixelIcon
+                                        name="lock"
+                                        className="h-3 w-3 text-[#94a3b8]"
+                                      />
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                  {/* 3. PROTOCOLS: header + hint + toggle rows (scrolls internally if > 3 rows) */}
+                  {hud && (
+                    <div className="flex min-h-0 flex-col gap-1.5 border-t border-[var(--ui-outline)] pt-2">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="shrink-0 font-mono text-[14px] font-bold uppercase tracking-[0.12em] text-[var(--ui-text-dim)]">
+                          Protocols
+                        </span>
+                        <span className="truncate font-mono text-[12px] text-[var(--ui-text-dim)]">
+                          Optional risks for extra rewards
+                        </span>
+                      </div>
+
+                      <div
+                        data-gamepad-scroll="true"
+                        className="ui-pixel-scroll max-h-[184px] space-y-1 overflow-y-auto pr-0.5"
+                      >
+                        {LAIR_MODIFIER_DEFS.map((mod) => {
+                          const active = (hud.selectedLairModifiers ?? []).includes(mod.id);
+                          return (
+                            <button
+                              key={mod.id}
+                              type="button"
+                              disabled={!onToggleLairModifier}
+                              aria-pressed={active}
+                              onClick={() => onToggleLairModifier?.(mod.id)}
+                              style={{
+                                borderColor: active ? '#f0b429' : 'var(--ui-panel-edge)',
+                                backgroundColor: active ? '#211907' : 'var(--ui-panel-inset)',
+                                boxShadow: '0 0 0 1px #0B1020',
+                              }}
+                              className={`flex w-full items-center gap-2 border px-2 py-1 text-left transition-colors ${
+                                active
+                                  ? 'text-[var(--ui-text)]'
+                                  : 'text-[var(--ui-text-dim)] opacity-85 hover:opacity-100'
+                              }`}
+                            >
+                              {/* Checkbox */}
+                              <span
+                                aria-hidden="true"
+                                className="flex h-4 w-4 shrink-0 items-center justify-center border"
+                                style={{
+                                  borderColor: active ? '#f0b429' : 'var(--ui-panel-edge)',
+                                  backgroundColor: active ? '#f0b429' : '#050811',
+                                }}
+                              >
+                                {active && <PixelIcon name="check" className="h-3 w-3 text-[#0B1020]" />}
+                              </span>
+
+                              {/* Name + 1-line description */}
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate font-mono text-[16px] font-bold leading-tight text-[var(--ui-text)]">
+                                  {mod.name}
+                                </span>
+                                <span className="block font-mono text-[12px] leading-snug text-[var(--ui-text-dim)]">
+                                  {mod.description}
+                                </span>
+                              </span>
+
+                              {/* Right-aligned +10% */}
+                              <span
+                                className="shrink-0 font-mono text-[14px] font-bold tabular-nums"
+                                style={{ color: active ? '#f0b429' : 'var(--ui-text-dim)' }}
+                              >
+                                {mod.bonusLabel}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </aside>
 
-                {/* Weapon Cache column */}
+                {/* RIGHT COLUMN: Weapon Cache */}
                 <div className="min-h-0 min-w-0 flex-1">
                   {hud && onSelectFaction && onSelectGameMode && onPickWeapon && onRerollWeapons ? (
                     <WeaponCacheScreen
@@ -757,99 +1096,6 @@ export function TitleOverlay({
                   )}
                 </div>
               </div>
-
-              {/* Compact Difficulty Tier (1 / 2 / 3) + Protocol Toggle Strip right above Deploy */}
-              {hud && !showResumeRun && (
-                <div
-                  aria-label="Run difficulty and protocols"
-                  className="ui-panel-inner flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[var(--ui-text-dim)]">
-                      Tier
-                    </span>
-                    {([1, 2, 3] as const).map((tier) => {
-                      const meta = DIFFICULTY_TIER_META[tier];
-                      const highest = hud.highestDifficultyUnlocked ?? 1;
-                      const unlocked = tier <= highest;
-                      const selected = (hud.selectedDifficultyTier ?? 1) === tier;
-                      return (
-                        <button
-                          key={tier}
-                          type="button"
-                          disabled={!unlocked || !onSelectDifficultyTier}
-                          aria-pressed={selected}
-                          onClick={() => unlocked && onSelectDifficultyTier?.(tier)}
-                          title={
-                            unlocked
-                              ? `${meta.name} (${meta.bonusLabel} Shards/Rep/XP): ${meta.summary}`
-                              : `Locked — ${meta.unlockCondition}`
-                          }
-                          className={`flex h-7 items-center gap-1.5 border px-2 font-mono text-[11px] font-bold uppercase tracking-wide transition ${
-                            selected
-                              ? 'border-[var(--ui-accent)] bg-[var(--ui-bg)] text-[var(--ui-accent)]'
-                              : unlocked
-                              ? 'border-[var(--ui-outline)] bg-[var(--ui-bg)] text-[var(--ui-text)] hover:border-[var(--ui-accent)]'
-                              : 'cursor-not-allowed border-[var(--ui-outline)] bg-[var(--ui-bg)] text-[var(--ui-text-dim)] opacity-50'
-                          }`}
-                        >
-                          <span>{meta.shortLabel}</span>
-                          <span className="text-[10px] font-normal text-[var(--ui-text-dim)]">
-                            {unlocked ? meta.bonusLabel : meta.unlockCondition}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[var(--ui-text-dim)]">
-                      Protocols
-                    </span>
-                    {LAIR_MODIFIER_DEFS.map((mod) => {
-                      const active = (hud.selectedLairModifiers ?? []).includes(mod.id);
-                      return (
-                        <button
-                          key={mod.id}
-                          type="button"
-                          disabled={!onToggleLairModifier}
-                          aria-pressed={active}
-                          onClick={() => onToggleLairModifier?.(mod.id)}
-                          title={`${mod.name} (${mod.bonusLabel} Shards/Rep): ${mod.description}`}
-                          className={`flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-bold uppercase tracking-wide transition ${
-                            active
-                              ? 'border-[var(--ui-warn)] bg-[var(--ui-warn-bg)] text-[var(--ui-warn)]'
-                              : 'border-[var(--ui-outline)] bg-[var(--ui-bg)] text-[var(--ui-text-dim)] hover:border-[var(--ui-text)] hover:text-[var(--ui-text)]'
-                          }`}
-                        >
-                          <span>{mod.shortLabel}</span>
-                          <span className="text-[10px] opacity-85">{mod.bonusLabel}</span>
-                        </button>
-                      );
-                    })}
-                    {(() => {
-                      const tierMult =
-                        DIFFICULTY_TIER_META[hud.selectedDifficultyTier ?? 1].rewardMult;
-                      const modBonus = (hud.selectedLairModifiers?.length ?? 0) * 0.1;
-                      const totalMult = Math.round((tierMult + modBonus) * 100) / 100;
-                      if (totalMult <= 1) return null;
-                      return (
-                        <span
-                          className="ui-tag px-1.5 py-0.5 font-mono text-[10.5px] font-bold tabular-nums"
-                          style={{
-                            borderColor: 'var(--ui-accent)',
-                            color: 'var(--ui-accent)',
-                            backgroundColor: 'var(--ui-bg)',
-                          }}
-                          title="Active exfil Shards & Rep multiplier"
-                        >
-                          {totalMult.toFixed(2).replace(/\.00$/, '')}x
-                        </span>
-                      );
-                    })()}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -952,11 +1198,11 @@ export function TitleOverlay({
             ))}
         </div>
 
-        {/* Anchored Terminal Footer: Lore Log + Primary DEPLOY Action */}
-        <footer className="flex shrink-0 items-center justify-between gap-4 border-t-2 border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-4 py-2.5">
+        {/* Anchored Terminal Footer: Lore Log left | Rewards + Cost + Brass/Teal DEPLOY right */}
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-3 py-1.5">
           <p
             aria-live="off"
-            className="min-w-0 flex-1 truncate font-mono text-[13px] text-[var(--ui-text-dim)]"
+            className="min-w-0 flex-1 truncate font-mono text-[14px] text-[var(--ui-text-dim)]"
           >
             <span className="mr-1.5" style={{ color: 'var(--ui-accent)' }} aria-hidden="true">
               &gt;
@@ -964,7 +1210,7 @@ export function TitleOverlay({
             <span>{visibleLog}</span>
             {!logState.reduced && (
               <span
-                className="ms-terminal-cursor ml-0.5 inline-block h-[10px] w-[5px] align-[-1px]"
+                className="ms-terminal-cursor ml-1 inline-block h-[12px] w-[6px] align-[-1px]"
                 style={{ backgroundColor: 'var(--ui-accent)' }}
                 aria-hidden="true"
               />
@@ -973,11 +1219,37 @@ export function TitleOverlay({
 
           {(showResumeRun || showDeployButton) && (
             <div className="flex shrink-0 items-center gap-2.5">
+              {hud && !showResumeRun && (
+                <span
+                  className="hidden h-10 items-center border border-[#0B1020] bg-[#050811] px-2.5 font-mono text-[16px] font-bold leading-none uppercase tracking-wider tabular-nums sm:inline-flex"
+                  style={{ color: rewardBonusPct > 0 ? '#f0b429' : '#ece6d4' }}
+                  title="Applies to Shards, Rep and XP."
+                >
+                  Rewards +{rewardBonusPct}%
+                </span>
+              )}
+
+              {!showResumeRun && showDeployButton && (
+                <span
+                  className="hidden h-10 items-center gap-1.5 border border-[#0B1020] bg-[#050811] px-2.5 font-mono text-[16px] font-bold leading-none uppercase tabular-nums sm:inline-flex"
+                  style={{ color: showLoadoutCost > 0 ? '#f0b429' : '#ece6d4' }}
+                  aria-label={`Loadout Cost: ${showLoadoutCost} Shards`}
+                >
+                  <span>Cost</span>
+                  <PixelIcon
+                    name="gem"
+                    className="h-4 w-4"
+                    style={{ color: showLoadoutCost > 0 ? '#f0b429' : '#ece6d4' }}
+                  />
+                  <span>{showLoadoutCost}</span>
+                </span>
+              )}
+
               {showResumeRun ? (
                 <button
                   type="button"
                   onClick={onResume}
-                  className="ms-header ui-btn flex h-10 min-w-[164px] items-center justify-center gap-2 px-5 text-[13px] font-bold uppercase tracking-wider"
+                  className="ms-header ui-btn flex h-10 min-w-[164px] items-center justify-center gap-2 px-4 text-[16px] font-bold leading-none uppercase tracking-wider"
                 >
                   <PixelIcon name="rotate-cw" className="h-4 w-4" />
                   <span>Resume Run</span>
@@ -986,16 +1258,24 @@ export function TitleOverlay({
                 <button
                   type="button"
                   onClick={handlePrimaryDeploy}
-                  className="ms-header ui-btn flex h-10 min-w-[164px] items-center justify-center gap-2 px-5 text-[13px] font-bold uppercase tracking-wider"
+                  style={{
+                    backgroundColor: '#c9a24a',
+                    color: '#0B1020',
+                    borderColor: '#3fe0e0',
+                    boxShadow:
+                      'inset 0 1px 0 #e8c670, inset 0 -1px 0 #8a6d29, 0 0 0 1px #0B1020',
+                  }}
+                  className="ms-header flex h-10 min-w-[164px] items-center justify-center gap-2 border px-4 text-[16px] font-bold leading-none uppercase tracking-wider transition hover:brightness-110 active:translate-y-[1px]"
                 >
                   <PixelIcon name="play" className="h-4 w-4" />
                   <span>Deploy</span>
-                  {showLoadoutCost > 0 && (
-                    <span className="ui-tag ml-0.5 inline-flex items-center gap-1 bg-[var(--ui-bg)] px-1.5 py-0.5 font-mono text-[12.5px] font-bold tabular-nums text-[var(--ui-text)]">
-                      <PixelIcon name="gem" className="h-3 w-3" />
-                      {showLoadoutCost}
-                    </span>
-                  )}
+                  <InputGlyph
+                    keyboard="↵"
+                    gamepad="A"
+                    gamepadConnected={gamepadConnected}
+                    size="sm"
+                    inverted
+                  />
                 </button>
               )}
             </div>

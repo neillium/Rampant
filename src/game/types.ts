@@ -51,7 +51,7 @@ export const DIFFICULTY_TIER_META: Record<
     shortLabel: 'T1',
     rewardMult: 1.0,
     bonusLabel: '1.0x',
-    summary: 'Baseline Lair threat & standard anomalies',
+    summary: 'Baseline enemies · Standard anomalies · +0% rewards',
     unlockCondition: 'Unlocked',
   },
   2: {
@@ -60,7 +60,7 @@ export const DIFFICULTY_TIER_META: Record<
     shortLabel: 'T2',
     rewardMult: 1.25,
     bonusLabel: '1.25x',
-    summary: '~1.3x mobs · Room 1 & stronger anomalies',
+    summary: 'More enemies · Anomalies from Room 1 · +25% rewards',
     unlockCondition: 'Clear Lair 3',
   },
   3: {
@@ -69,7 +69,7 @@ export const DIFFICULTY_TIER_META: Record<
     shortLabel: 'T3',
     rewardMult: 1.5,
     bonusLabel: '1.5x',
-    summary: '~1.55x mobs · Elite waves & heavy anomalies',
+    summary: 'Elite waves · Heavy anomalies · +50% rewards',
     unlockCondition: 'Clear T2 Lair 3',
   },
 };
@@ -405,6 +405,14 @@ export interface HudUpgradeLevels {
   totemCooldown: number;
 }
 
+export interface RewardCardItem {
+  id: number;
+  icon: 'gem' | 'package' | 'zap' | 'shield' | 'sparkles' | 'award';
+  name: string;
+  color: string;
+  detail: string;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   room: number;
@@ -446,6 +454,8 @@ export interface HudSnapshot {
   earthShieldMax: number;
   bannerText: string | null;
   bannerSub: string | null;
+  activeRewardCard?: RewardCardItem | null;
+  rewardCardOpacity?: number;
   perks: AcquiredPerk[];
   weapon: EquippedWeapon | null;
   weaponChoices: EquippedWeapon[];
@@ -660,6 +670,12 @@ export interface SavedShardDropState {
   life: number;
   bob: number;
   kind?: 'shard' | 'hp';
+  z?: number;
+  vz?: number;
+  spawnDelay?: number;
+  popped?: boolean;
+  bounceCount?: number;
+  isChestDrop?: boolean;
 }
 
 export interface SavedOverclockBuffState {

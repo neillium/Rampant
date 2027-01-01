@@ -136,8 +136,10 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
   const lowGravKey = hasLowGrav ? hud.lowGravityRoomKey ?? 'lowg' : '';
   const lowGravExpanded = useTransientReveal(lowGravKey, hasLowGrav);
 
-  const hasPillRow =
-    hasPurge || hasOverclock || hasAnomaly || hasBossOverclock || hasContract || hasLowGrav;
+  const hasBossPurgeIcon = showBossBar && (hasPurge || hasBossOverclock);
+  const hasPillRow = showBossBar
+    ? false
+    : hasPurge || hasOverclock || hasAnomaly || hasLowGrav || hasContract;
 
   useLayoutEffect(() => {
     if (!onHeightChange) return;
@@ -166,7 +168,7 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
       window.removeEventListener('orientationchange', measure);
       vv?.removeEventListener('resize', measure);
     };
-  }, [onHeightChange, showBossBar, hasPillRow, hasContract, purgeExpanded, overclockExpanded, anomalyExpanded, contractExpanded, hasLowGrav, lowGravExpanded]);
+  }, [onHeightChange, showBossBar, hasBossPurgeIcon, hasPillRow, hasContract, purgeExpanded, overclockExpanded, anomalyExpanded, contractExpanded, hasLowGrav, lowGravExpanded]);
 
   const bossPct = showBossBar
     ? Math.max(0, Math.min(100, (hud.bossHp / Math.max(1, hud.bossMaxHp)) * 100))
@@ -192,10 +194,53 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
             {showBossBar ? (
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[13px] font-semibold">
-                  <span className="ms-header px-text-shadow truncate text-[12.5px] tracking-wide text-[#FF3B5C]">
-                    Act {hud.act} · {hud.bossName ?? 'Void Sovereign'}
-                    {hud.bossEnraged ? ' · Enraged' : ''}
-                  </span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="ms-header px-text-shadow truncate text-[12.5px] tracking-wide text-[#FF3B5C]">
+                      Act {hud.act} · {hud.bossName ?? 'Void Sovereign'}
+                      {hud.bossEnraged ? ' · Enraged' : ''}
+                    </span>
+                    {hasBossPurgeIcon && (
+                      <div
+                        title={
+                          hud.bossPurgeOverclock
+                            ? 'BOSS PURGE OVERCLOCK'
+                            : hud.sectorPurgeActive
+                            ? purgeTier >= 3
+                              ? `PURGE TIER ${purgeTier}+ ACTIVE`
+                              : purgeTier === 2
+                              ? 'PURGE TIER 2 ACTIVE'
+                              : 'SECTOR PURGE ACTIVE'
+                            : hud.sectorPurgeTimeLeft !== null && hud.sectorPurgeTimeLeft !== undefined
+                            ? `Sector Purge in ${formatPurgeTime(hud.sectorPurgeTimeLeft)}`
+                            : 'PURGE'
+                        }
+                        className={`inline-flex h-[18px] shrink-0 items-center gap-1 rounded-none border bg-[#090E1A] px-1 font-mono text-[10px] font-bold tabular-nums shadow-[1px_1px_0_#0B1020] ${
+                          hud.bossPurgeOverclock || hud.sectorPurgeActive
+                            ? 'animate-hud-alert-step border-[#FF3B5C] text-[#FF3B5C]'
+                            : hud.sectorPurgeTimeLeft !== null &&
+                              hud.sectorPurgeTimeLeft !== undefined &&
+                              hud.sectorPurgeTimeLeft <= 30
+                            ? 'border-[#F59E0B] text-[#FDE68A]'
+                            : 'border-[#334155] text-[#ECE6D4]'
+                        }`}
+                      >
+                        <PixelIcon name="flame" className="px-pixelated h-2.5 w-2.5" />
+                        <span>
+                          {hud.bossPurgeOverclock
+                            ? '!'
+                            : hud.sectorPurgeActive
+                            ? purgeTier >= 3
+                              ? `T${purgeTier}+`
+                              : purgeTier === 2
+                              ? 'T2'
+                              : '0:00'
+                            : hud.sectorPurgeTimeLeft !== null && hud.sectorPurgeTimeLeft !== undefined
+                            ? formatPurgeTime(hud.sectorPurgeTimeLeft)
+                            : ''}
+                        </span>
+                      </div>
+                    )}
+                  </div>
                   <span className="shrink-0 font-mono tabular-nums text-[#ECE6D4]">
                     {hud.bossHp}/{hud.bossMaxHp}
                   </span>
@@ -238,47 +283,49 @@ export function HudBar({ hud, muted, onToggleMute, onPause, onHeightChange }: Hu
 
           {/* Right: Stash hover tab/pill + gamepad icon + Mute + Pause */}
           <div className="flex shrink-0 items-center gap-1.5">
-            {/* Shards / unsecured stash — small hover tab + transient 3s reveal on change */}
-            <div
-              className="relative flex items-center"
-              onMouseEnter={() => setStashHovered(true)}
-              onMouseLeave={() => setStashHovered(false)}
-              onFocus={() => setStashHovered(true)}
-              onBlur={() => setStashHovered(false)}
-            >
-              {showStashPill && (
-                <div
-                  role="status"
-                  aria-label={`At-risk stash: ${hud.shards} unbanked shards${
-                    hud.unsecuredCount > 0 ? ` and ${hud.unsecuredCount} unsecured perks` : ''
-                  }`}
-                  className="animate-hud-step-reveal mr-1 flex h-[32px] items-center gap-1.5 rounded-none border border-[#0B1020] bg-[#090E1A] px-2 font-mono text-[12px] font-bold tabular-nums shadow-[1px_1px_0_#0B1020]"
-                >
-                  <span className="flex items-center gap-1" style={{ color: stashColor }}>
-                    <PixelIcon name="gem" className="px-pixelated h-3 w-3" />
-                    {hud.shards}
-                  </span>
-                  {hud.unsecuredCount > 0 && (
-                    <span className="flex items-center gap-0.5 text-[#F59E0B]">
-                      <PixelIcon name="lock" className="px-pixelated h-3 w-3" />
-                      {hud.unsecuredCount}
-                    </span>
-                  )}
-                </div>
-              )}
-              <button
-                type="button"
-                aria-label={`Stash: ${hud.shards} shards${hud.unsecuredCount > 0 ? `, ${hud.unsecuredCount} unsecured` : ''}`}
-                title={`At-risk stash: ${hud.shards} unbanked Shards${hud.unsecuredCount > 0 ? ` · ${hud.unsecuredCount} unsecured perks` : ''}`}
-                className="px-btn hud-slot-frame flex h-8 w-8 items-center justify-center rounded-none border bg-[#090E1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
-                style={{
-                  borderColor: showStashPill ? stashColor : '#1E293B',
-                  color: stashColor,
-                }}
+            {/* Shards / unsecured stash — small hover tab + transient 3s reveal on change (hidden while boss alive) */}
+            {!showBossBar && (
+              <div
+                className="relative flex items-center"
+                onMouseEnter={() => setStashHovered(true)}
+                onMouseLeave={() => setStashHovered(false)}
+                onFocus={() => setStashHovered(true)}
+                onBlur={() => setStashHovered(false)}
               >
-                <PixelIcon name="package" className="px-pixelated h-6 w-6" />
-              </button>
-            </div>
+                {showStashPill && (
+                  <div
+                    role="status"
+                    aria-label={`At-risk stash: ${hud.shards} unbanked shards${
+                      hud.unsecuredCount > 0 ? ` and ${hud.unsecuredCount} unsecured perks` : ''
+                    }`}
+                    className="animate-hud-step-reveal mr-1 flex h-[32px] items-center gap-1.5 rounded-none border border-[#0B1020] bg-[#090E1A] px-2 font-mono text-[12px] font-bold tabular-nums shadow-[1px_1px_0_#0B1020]"
+                  >
+                    <span className="flex items-center gap-1" style={{ color: stashColor }}>
+                      <PixelIcon name="gem" className="px-pixelated h-3 w-3" />
+                      {hud.shards}
+                    </span>
+                    {hud.unsecuredCount > 0 && (
+                      <span className="flex items-center gap-0.5 text-[#F59E0B]">
+                        <PixelIcon name="lock" className="px-pixelated h-3 w-3" />
+                        {hud.unsecuredCount}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  aria-label={`Stash: ${hud.shards} shards${hud.unsecuredCount > 0 ? `, ${hud.unsecuredCount} unsecured` : ''}`}
+                  title={`At-risk stash: ${hud.shards} unbanked Shards${hud.unsecuredCount > 0 ? ` · ${hud.unsecuredCount} unsecured perks` : ''}`}
+                  className="px-btn hud-slot-frame flex h-8 w-8 items-center justify-center rounded-none border bg-[#090E1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fx-primary)]"
+                  style={{
+                    borderColor: showStashPill ? stashColor : '#1E293B',
+                    color: stashColor,
+                  }}
+                >
+                  <PixelIcon name="package" className="px-pixelated h-6 w-6" />
+                </button>
+              </div>
+            )}
 
             {hud.gamepadConnected && (
               <div

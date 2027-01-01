@@ -2,6 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getSkinMap } from '../game/characterSkins';
 import type { ClassId } from '../game/classes';
 import {
+  FIREWALL_BODY_ANCHOR_X,
+  FIREWALL_GROUND_OFFSET_PX,
+  getFirewallPoseFrame,
+  loadFirewallSprites,
+} from '../game/firewallSprites';
+import {
+  getGlitchPoseFrame,
+  GLITCH_BODY_ANCHOR_X,
+  GLITCH_GROUND_OFFSET_PX,
+  GLITCH_SUPER_ANCHOR_X,
+  loadGlitchSprites,
+} from '../game/glitchSprites';
+import {
   getConduitCastFrame,
   getHeroPoseBundle,
   getHeroSprites,
@@ -9,6 +22,8 @@ import {
   loadHeroSprites,
 } from '../game/heroSprites';
 import { sound } from '../game/sound';
+import { useGamepadAdvance } from '../hooks/useGamepadAdvance';
+import { InputGlyph } from './InputGlyph';
 
 interface TetherReturnSequenceProps {
   kind: 'extract' | 'desync';
@@ -603,7 +618,123 @@ function drawSalvagePod(
   ctx.restore();
 }
 
-/** Fallback pixel silhouette used only if the Conduit sprite hasn't finished decoding. */
+type ExitClassId = Exclude<ClassId, 'compiler'>;
+
+interface ResolvedExitPoses {
+  idle: HTMLCanvasElement | null;
+  recall: HTMLCanvasElement | null;
+  ghostA: HTMLCanvasElement | null;
+  ghostB: HTMLCanvasElement | null;
+  flash: HTMLCanvasElement | null;
+  idleAnchorX: number;
+  recallAnchorX: number;
+  groundOffsetPx: number;
+}
+
+interface TintCacheEntry {
+  cyan: HTMLCanvasElement;
+  magenta: HTMLCanvasElement;
+}
+
+function getCachedTints(
+  cache: WeakMap<HTMLCanvasElement, TintCacheEntry>,
+  src: HTMLCanvasElement | null
+): TintCacheEntry | null {
+  if (!src) return null;
+  let entry = cache.get(src);
+  if (!entry) {
+    entry = {
+      cyan: makeTintCanvas(src, PAL.cyan),
+      magenta: makeTintCanvas(src, PAL.magenta),
+    };
+    cache.set(src, entry);
+  }
+  return entry;
+}
+
+/**
+ * Per-class exit sprite resolver table (conduit, firewall, glitch).
+ * Compiler is suppressed and safely falls back to conduit.
+ */
+const CLASS_EXIT_POSES: Record<
+  ExitClassId,
+  (
+    skinId: string | null,
+    tSec: number,
+    tintCache: WeakMap<HTMLCanvasElement, TintCacheEntry>
+  ) => ResolvedExitPoses
+> = {
+  conduit: (skinId, _tSec, tintCache) => {
+    const sprites = getHeroSprites();
+    const activeSkin = skinId && getSkinMap('conduit', skinId) ? skinId : null;
+    const skinnedIdle = activeSkin
+      ? getHeroPoseBundle('rifle', 'front', activeSkin).sprite
+      : null;
+    const skinnedCast = activeSkin
+      ? getConduitCastFrame('front', 0.5, 1, activeSkin)?.bundle.sprite ?? null
+      : null;
+    const idle = skinnedIdle ?? sprites.idle ?? sprites.poses.rifle?.sprite ?? null;
+    const recall = skinnedCast ?? sprites.cast ?? idle;
+    const tints = getCachedTints(tintCache, idle);
+    return {
+      idle,
+      recall,
+      ghostA: sprites.idleDashGhost ?? tints?.cyan ?? null,
+      ghostB: tints?.magenta ?? null,
+      flash: sprites.idleFlash ?? null,
+      idleAnchorX: HERO_VIEW_BODY_ANCHOR_X.front,
+      recallAnchorX: HERO_VIEW_BODY_ANCHOR_X.front,
+      groundOffsetPx: 2,
+    };
+  },
+  firewall: (skinId, tSec, tintCache) => {
+    const activeSkin = skinId && getSkinMap('firewall', skinId) ? skinId : null;
+    const idleIdx = Math.floor(tSec / 0.78) % 2;
+    const idleBundle = getFirewallPoseFrame('idle', idleIdx, activeSkin);
+    const shieldIdx = tSec >= 1.15 ? 1 : 0;
+    const recallBundle = getFirewallPoseFrame('shield-up', shieldIdx, activeSkin);
+    const idle = idleBundle.sprite ?? null;
+    const recall = recallBundle.sprite ?? idle;
+    const tints = getCachedTints(tintCache, idle);
+    return {
+      idle,
+      recall,
+      ghostA: idleBundle.dashGhost ?? tints?.cyan ?? null,
+      ghostB: tints?.magenta ?? null,
+      flash: idleBundle.flash ?? null,
+      idleAnchorX: FIREWALL_BODY_ANCHOR_X,
+      recallAnchorX: FIREWALL_BODY_ANCHOR_X,
+      groundOffsetPx: FIREWALL_GROUND_OFFSET_PX,
+    };
+  },
+  glitch: (skinId, tSec, tintCache) => {
+    const activeSkin = skinId && getSkinMap('glitch', skinId) ? skinId : null;
+    const idleIdx = Math.floor(tSec / 0.75) % 2;
+    const idleBundle = getGlitchPoseFrame('idle', idleIdx, activeSkin);
+    const superIdx = Math.min(2, Math.floor(Math.max(0, tSec - 0.7) / 0.35));
+    const recallBundle = getGlitchPoseFrame('system-crash', superIdx, activeSkin);
+    const idle = idleBundle.sprite ?? null;
+    const recall = recallBundle.sprite ?? idle;
+    const idleTints = getCachedTints(tintCache, idle);
+    return {
+      idle,
+      recall,
+      ghostA: idleTints?.cyan ?? idleBundle.dashGhost ?? null,
+      ghostB: idleTints?.magenta ?? null,
+      flash: idleBundle.flash ?? null,
+      idleAnchorX: GLITCH_BODY_ANCHOR_X,
+      recallAnchorX: recallBundle.sprite ? GLITCH_SUPER_ANCHOR_X : GLITCH_BODY_ANCHOR_X,
+      groundOffsetPx: GLITCH_GROUND_OFFSET_PX,
+    };
+  },
+};
+
+function resolveExitClassId(classId: ClassId): ExitClassId {
+  if (classId === 'firewall' || classId === 'glitch') return classId;
+  return 'conduit';
+}
+
+/** Fallback pixel silhouette used only if the class sprite hasn't finished decoding. */
 function drawFallbackHero(ctx: CanvasRenderingContext2D, cx: number, footY: number, color: string): void {
   const x = Math.round(cx);
   const y = Math.round(footY);
@@ -614,22 +745,23 @@ function drawFallbackHero(ctx: CanvasRenderingContext2D, cx: number, footY: numb
   pxRect(ctx, x + 1, y - 10, 4, 9, PAL.panel);
 }
 
-/** Renders the real in-game 44x32 Conduit pixel sprite aligned cleanly at (cx, footY). */
+/** Renders an in-game class pixel sprite aligned cleanly at (cx, footY). */
 function drawHeroSprite(
   ctx: CanvasRenderingContext2D,
   sprite: HTMLCanvasElement | null,
   cx: number,
   footY: number,
   dissolveFrac = 0,
-  fallbackColor: string = PAL.cyan
+  fallbackColor: string = PAL.cyan,
+  anchorX: number = HERO_VIEW_BODY_ANCHOR_X.front,
+  groundOffsetPx = 2
 ): void {
   if (!sprite) {
     drawFallbackHero(ctx, cx, footY, fallbackColor);
     return;
   }
-  // Anchor using HERO_VIEW_BODY_ANCHOR_X.front (18) so body centers accurately
-  const drawX = Math.round(cx - HERO_VIEW_BODY_ANCHOR_X.front);
-  const drawY = Math.round(footY - sprite.height + 2);
+  const drawX = Math.round(cx - anchorX);
+  const drawY = Math.round(footY - sprite.height + groundOffsetPx);
 
   ctx.save();
   if (dissolveFrac > 0.01) {
@@ -647,7 +779,7 @@ function drawHeroSprite(
   ctx.restore();
 }
 
-/** Draws a horizontally slice-glitched Conduit sprite for Desync Fracture. */
+/** Draws a horizontally slice-glitched class sprite for Desync Fracture. */
 function drawGlitchedHero(
   ctx: CanvasRenderingContext2D,
   sprite: HTMLCanvasElement | null,
@@ -657,14 +789,16 @@ function drawGlitchedHero(
   cx: number,
   footY: number,
   timeSec: number,
-  intensity: number
+  intensity: number,
+  anchorX: number = HERO_VIEW_BODY_ANCHOR_X.front,
+  groundOffsetPx = 2
 ): void {
   if (!sprite) {
     drawFallbackHero(ctx, cx, footY, PAL.redBright);
     return;
   }
-  const baseX = Math.round(cx - HERO_VIEW_BODY_ANCHOR_X.front);
-  const baseY = Math.round(footY - sprite.height + 2);
+  const baseX = Math.round(cx - anchorX);
+  const baseY = Math.round(footY - sprite.height + groundOffsetPx);
   const split = Math.round(2 + intensity * 4 + Math.sin(timeSec * 85) * 2);
 
   // Chromatic ghost copies (integer offsets)
@@ -720,8 +854,15 @@ export function TetherReturnSequence({
   }, []);
 
   useEffect(() => {
-    loadHeroSprites();
-  }, []);
+    const exitClass = resolveExitClassId(classId);
+    if (exitClass === 'firewall') {
+      loadFirewallSprites();
+    } else if (exitClass === 'glitch') {
+      loadGlitchSprites();
+    } else {
+      loadHeroSprites();
+    }
+  }, [classId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -733,6 +874,8 @@ export function TetherReturnSequence({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [finishNow]);
+
+  const { gamepadActive } = useGamepadAdvance(finishNow, true, { allowB: true });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -752,8 +895,8 @@ export function TetherReturnSequence({
     }
     bctx.imageSmoothingEnabled = false;
 
-    let cachedSrc: HTMLCanvasElement | null = null;
-    let magentaGhost: HTMLCanvasElement | null = null;
+    const tintCache = new WeakMap<HTMLCanvasElement, TintCacheEntry>();
+    const exitClass = resolveExitClassId(classId);
 
     const resize = () => {
       const vw = Math.max(320, window.innerWidth);
@@ -788,33 +931,25 @@ export function TetherReturnSequence({
       const cx = Math.round(w * 0.5);
       const floorY = Math.round(h * 0.69);
 
-      const sprites = getHeroSprites();
-      const activeConduitSkin =
-        classId === 'conduit' && skinId && getSkinMap('conduit', skinId) ? skinId : null;
-      const skinnedIdle = activeConduitSkin
-        ? getHeroPoseBundle('rifle', 'front', activeConduitSkin).sprite
-        : null;
-      const skinnedCast = activeConduitSkin
-        ? getConduitCastFrame('front', 0.5, 1, activeConduitSkin)?.bundle.sprite ?? null
-        : null;
-      const idleSprite = skinnedIdle ?? sprites.idle ?? sprites.poses.rifle?.sprite ?? null;
-      const castSprite = skinnedCast ?? sprites.cast ?? idleSprite;
-      const cyanGhost = sprites.idleDashGhost ?? null;
-      const redGhost = sprites.idleFlash ?? null;
-      if (idleSprite && idleSprite !== cachedSrc) {
-        cachedSrc = idleSprite;
-        magentaGhost = makeTintCanvas(idleSprite, PAL.magenta);
-      }
+      const exitPoses = CLASS_EXIT_POSES[exitClass](skinId, tSec, tintCache);
+      const idleSprite = exitPoses.idle;
+      const recallSprite = exitPoses.recall;
+      const cyanGhost = exitPoses.ghostA;
+      const magentaGhost = exitPoses.ghostB;
+      const redGhost = exitPoses.flash;
+      const idleAnchorX = exitPoses.idleAnchorX;
+      const recallAnchorX = exitPoses.recallAnchorX;
+      const groundOffsetPx = exitPoses.groundOffsetPx;
 
       bctx.clearRect(0, 0, w, h);
 
       if (reducedMotion) {
         drawBlindSpotHub(bctx, w, h, floorY, tSec, seeds.dust, kind === 'extract');
         if (kind === 'extract') {
-          drawHeroSprite(bctx, idleSprite, cx - 10, floorY, 0, PAL.cyan);
+          drawHeroSprite(bctx, idleSprite, cx - 10, floorY, 0, PAL.cyan, idleAnchorX, groundOffsetPx);
           drawSalvagePod(bctx, cx + 22, floorY, { flare: true });
         } else {
-          drawHeroSprite(bctx, idleSprite, cx - 10, floorY, 0, PAL.amber);
+          drawHeroSprite(bctx, idleSprite, cx - 10, floorY, 0, PAL.amber, idleAnchorX, groundOffsetPx);
           drawSalvagePod(bctx, cx + 22, floorY, { hollow: true });
         }
       } else if (kind === 'extract') {
@@ -860,8 +995,50 @@ export function TetherReturnSequence({
           const liftY = Math.round(liftP * (h * 0.22));
           const dissolve = tSec < 0.85 ? 0 : clamp01((tSec - 0.85) / 0.82);
 
-          const heroSprite = tSec >= 0.7 ? castSprite : idleSprite;
-          drawHeroSprite(bctx, heroSprite, cx - 10, floorY - liftY, dissolve, PAL.cyan);
+          const useRecallPose = tSec >= 0.7;
+          const heroSprite = useRecallPose ? recallSprite : idleSprite;
+          const heroAnchorX = useRecallPose ? recallAnchorX : idleAnchorX;
+          if (exitClass === 'glitch' && useRecallPose && heroSprite) {
+            const poseTints = getCachedTints(tintCache, heroSprite);
+            const drift = Math.round(2 + Math.sin(tSec * 28));
+            bctx.save();
+            bctx.globalAlpha = 0.42;
+            if (poseTints?.cyan) {
+              drawHeroSprite(
+                bctx,
+                poseTints.cyan,
+                cx - 10 - drift,
+                floorY - liftY,
+                dissolve,
+                PAL.cyan,
+                heroAnchorX,
+                groundOffsetPx
+              );
+            }
+            if (poseTints?.magenta) {
+              drawHeroSprite(
+                bctx,
+                poseTints.magenta,
+                cx - 10 + drift,
+                floorY - liftY,
+                dissolve,
+                PAL.magenta,
+                heroAnchorX,
+                groundOffsetPx
+              );
+            }
+            bctx.restore();
+          }
+          drawHeroSprite(
+            bctx,
+            heroSprite,
+            cx - 10,
+            floorY - liftY,
+            dissolve,
+            PAL.cyan,
+            heroAnchorX,
+            groundOffsetPx
+          );
           drawSalvagePod(bctx, cx + 22, floorY - liftY, {
             dissolveFrac: dissolve,
             flare: anchorFlare > 0.3,
@@ -937,7 +1114,16 @@ export function TetherReturnSequence({
           }
 
           const materialize = clamp01((tSec - 2.3) / 0.25);
-          drawHeroSprite(bctx, idleSprite, cx - 10, floorY - Math.max(0, settleY), 1 - materialize, PAL.cyan);
+          drawHeroSprite(
+            bctx,
+            idleSprite,
+            cx - 10,
+            floorY - Math.max(0, settleY),
+            1 - materialize,
+            PAL.cyan,
+            idleAnchorX,
+            groundOffsetPx
+          );
           drawSalvagePod(bctx, cx + 22, floorY - Math.max(0, settleY), {
             dissolveFrac: 1 - materialize,
             flare: arrP < 0.75,
@@ -1037,7 +1223,9 @@ export function TetherReturnSequence({
             heroX,
             heroY,
             tSec,
-            tSec < 0.5 ? 1.1 : 0.75
+            tSec < 0.5 ? 1.1 : 0.75,
+            idleAnchorX,
+            groundOffsetPx
           );
         } else if (tSec < 1.75) {
           // Beat 3: Harsh corrupted rip tunnel
@@ -1075,9 +1263,30 @@ export function TetherReturnSequence({
           const flicker = tSec < 2.0 && Math.sin(tSec * 85) > 0.55;
 
           if (flicker) {
-            drawGlitchedHero(bctx, idleSprite, cyanGhost, magentaGhost, redGhost, cx - 10, floorY - yOff, tSec, 0.7);
+            drawGlitchedHero(
+              bctx,
+              idleSprite,
+              cyanGhost,
+              magentaGhost,
+              redGhost,
+              cx - 10,
+              floorY - yOff,
+              tSec,
+              0.7,
+              idleAnchorX,
+              groundOffsetPx
+            );
           } else {
-            drawHeroSprite(bctx, idleSprite, cx - 10, floorY - yOff, 0, PAL.amber);
+            drawHeroSprite(
+              bctx,
+              idleSprite,
+              cx - 10,
+              floorY - yOff,
+              0,
+              PAL.amber,
+              idleAnchorX,
+              groundOffsetPx
+            );
           }
 
           // Empty dashed red outline where salvage pod should be
@@ -1202,8 +1411,14 @@ export function TetherReturnSequence({
             style={{ width: `${stamp.pct}%`, backgroundColor: stamp.accent }}
           />
         </div>
-        <span className="font-mono text-[12px] tracking-wide text-[#ECE6D4]/55">
-          Click or press Space to skip
+        <span className="inline-flex items-center gap-1.5 font-mono text-[12px] tracking-wide text-[#ECE6D4]/55">
+          {gamepadActive ? (
+            <>
+              Press <InputGlyph keyboard="SPC" gamepad="A" gamepadConnected size="xs" /> to skip
+            </>
+          ) : (
+            'Click or press Space to skip'
+          )}
         </span>
       </div>
     </div>

@@ -5,6 +5,7 @@ class SoundEngine {
   private muted = false;
   private lastShotAt = 0;
   private lastHitAt = 0;
+  private lastConduitArcPulseAt = 0;
   private lastSynergyProcAt: Partial<Record<SynergyId, number>> = {};
 
   public unlock(): void {
@@ -311,6 +312,162 @@ class SoundEngine {
     nGain.connect(ctx.destination);
     noise.start(now);
     noise.stop(now + dur + 0.01);
+  }
+
+  /**
+   * Conduit Resonance dash-release pulse sound (debounced to 80ms).
+   * Low whump + rising electric zip + pip-scaled resolve chime (+ crackle tail at pip 3).
+   */
+  public playConduitArcPulse(pips: 1 | 2 | 3): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastConduitArcPulseAt < 0.08) return;
+    this.lastConduitArcPulseAt = now;
+
+    // 1. Low "whump": triangle 120Hz -> 40Hz over 0.2s, gain 0.16 + 0.03 * pips
+    const whump = ctx.createOscillator();
+    const wGain = ctx.createGain();
+    whump.type = 'triangle';
+    whump.frequency.setValueAtTime(120, now);
+    whump.frequency.exponentialRampToValueAtTime(40, now + 0.2);
+    wGain.gain.setValueAtTime(0.16 + 0.03 * pips, now);
+    wGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+    whump.connect(wGain);
+    wGain.connect(ctx.destination);
+    whump.start(now);
+    whump.stop(now + 0.22);
+
+    // 2. Rising electric "zip": sawtooth through bandpass 600Hz -> 3200Hz over 0.14s
+    const zip = ctx.createOscillator();
+    const zBpf = ctx.createBiquadFilter();
+    const zGain = ctx.createGain();
+    zip.type = 'sawtooth';
+    zip.frequency.setValueAtTime(220, now);
+    zip.frequency.exponentialRampToValueAtTime(760, now + 0.14);
+    zBpf.type = 'bandpass';
+    zBpf.frequency.setValueAtTime(600, now);
+    zBpf.frequency.exponentialRampToValueAtTime(3200, now + 0.14);
+    zBpf.Q.value = 2.4;
+    zGain.gain.setValueAtTime(0.001, now);
+    zGain.gain.linearRampToValueAtTime(0.085, now + 0.015);
+    zGain.gain.exponentialRampToValueAtTime(0.001, now + 0.145);
+    zip.connect(zBpf);
+    zBpf.connect(zGain);
+    zGain.connect(ctx.destination);
+    zip.start(now);
+    zip.stop(now + 0.15);
+
+    // 3. Bright resolve chime: 659Hz (pip 1), 784Hz (pip 2), 3-note arp 523/784/1047 (pip 3)
+    const notes = pips === 1 ? [659] : pips === 2 ? [784] : [523, 784, 1047];
+    const step = 0.045;
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * step;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(pips === 3 ? 0.1 : 0.11, t0 + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + (pips === 3 ? 0.2 : 0.24));
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + (pips === 3 ? 0.22 : 0.26));
+    });
+
+    // 4. Pip 3 short noise crackle tail (0.18s)
+    if (pips === 3) {
+      const dur = 0.18;
+      const tailStart = now + 0.06;
+      const bufferSize = Math.floor(ctx.sampleRate * dur);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.85);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const bpf = ctx.createBiquadFilter();
+      bpf.type = 'bandpass';
+      bpf.frequency.setValueAtTime(2400, tailStart);
+      bpf.frequency.exponentialRampToValueAtTime(900, tailStart + dur);
+      bpf.Q.value = 1.8;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.11, tailStart);
+      nGain.gain.exponentialRampToValueAtTime(0.001, tailStart + dur);
+      noise.connect(bpf);
+      bpf.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(tailStart);
+      noise.stop(tailStart + dur + 0.01);
+    }
+  }
+
+  /**
+   * Layered audio cue for Conduit Resonance Overload Super (totalPips >= 1).
+   * Layered on top of playSuperBlast; scaled by min(totalPips, 6) / 6.
+   */
+  public playConduitOverload(totalPips: number): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const scale = Math.min(Math.max(1, totalPips), 6) / 6;
+    const now = ctx.currentTime;
+
+    // 1. Instant 0.12s downward "snap" (1800Hz -> 300Hz) at t = 0
+    const snapDur = 0.12;
+    const snapSize = Math.floor(ctx.sampleRate * snapDur);
+    const snapBuf = ctx.createBuffer(1, snapSize, ctx.sampleRate);
+    const snapData = snapBuf.getChannelData(0);
+    for (let i = 0; i < snapSize; i++) {
+      snapData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / snapSize, 1.45);
+    }
+    const snap = ctx.createBufferSource();
+    snap.buffer = snapBuf;
+    const snapBpf = ctx.createBiquadFilter();
+    snapBpf.type = 'bandpass';
+    snapBpf.frequency.setValueAtTime(1800, now);
+    snapBpf.frequency.exponentialRampToValueAtTime(300, now + snapDur);
+    snapBpf.Q.value = 1.6;
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.18 * scale, now);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + snapDur);
+    snap.connect(snapBpf);
+    snapBpf.connect(snapGain);
+    snapGain.connect(ctx.destination);
+    snap.start(now);
+    snap.stop(now + snapDur + 0.01);
+
+    // 2. Sub boom at t = 0.04: sine 70Hz -> 28Hz over 0.6s, gain 0.2 * scale
+    const boomStart = now + 0.04;
+    const boom = ctx.createOscillator();
+    const boomGain = ctx.createGain();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(70, boomStart);
+    boom.frequency.exponentialRampToValueAtTime(28, boomStart + 0.6);
+    boomGain.gain.setValueAtTime(0.2 * scale, boomStart);
+    boomGain.gain.exponentialRampToValueAtTime(0.001, boomStart + 0.62);
+    boom.connect(boomGain);
+    boomGain.connect(ctx.destination);
+    boom.start(boomStart);
+    boom.stop(boomStart + 0.64);
+
+    // 3. Rising 3-note brass-gold chord (392 / 523 / 784 Hz), stacked 40ms apart, triangle, 0.5s decay
+    const chord = [392, 523, 784];
+    chord.forEach((freq, idx) => {
+      const t0 = boomStart + idx * 0.04;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.095 * scale, t0 + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.5);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.52);
+    });
   }
 
   private lastMoltenImpactAt = 0;
@@ -976,6 +1133,113 @@ class SoundEngine {
       gain.connect(ctx.destination);
       osc.start(now + i * 0.055);
       osc.stop(now + i * 0.055 + 0.28);
+    });
+  }
+
+  private popTickActiveVoices = 0;
+  private popTickNextTime = 0;
+
+  /** Soft chest-orb first-bounce tick: pickup sound at 40% volume, staggered 30ms, max 4 voices. */
+  public playOrbPopTick(): void {
+    if (this.popTickActiveVoices >= 4) return;
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const startAt = Math.max(now, this.popTickNextTime);
+    this.popTickNextTime = startAt + 0.03;
+    this.popTickActiveVoices += 1;
+
+    const notes = [523.25, 659.25, 1046.5];
+    notes.forEach((n, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t0 = startAt + i * 0.055;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n, t0);
+      gain.gain.setValueAtTime(0.08 * 0.4, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.26);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      if (i === notes.length - 1) {
+        osc.onended = () => {
+          this.popTickActiveVoices = Math.max(0, this.popTickActiveVoices - 1);
+        };
+      }
+      osc.start(t0);
+      osc.stop(t0 + 0.28);
+    });
+  }
+
+  /**
+   * Orphaned Stabilizer cheat-death time-stop audio:
+   *  - t=0 (lead frame): sine 220Hz -> 30Hz over 0.2s through lowpass 2400Hz -> 200Hz
+   *  - t=0.2s (freeze end): 2kHz square clock-tick (12ms) + sub boom (80 -> 32Hz, 0.5s)
+   *    + rising glass-chime triad (523/784/1047Hz, 0.6s decay)
+   */
+  public playStasisFreeze(freezeSec = 0.2): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Lead-frame time-stop drop
+    const dropOsc = ctx.createOscillator();
+    const dropFilter = ctx.createBiquadFilter();
+    const dropGain = ctx.createGain();
+    dropOsc.type = 'sine';
+    dropOsc.frequency.setValueAtTime(220, now);
+    dropOsc.frequency.exponentialRampToValueAtTime(30, now + 0.2);
+    dropFilter.type = 'lowpass';
+    dropFilter.frequency.setValueAtTime(2400, now);
+    dropFilter.frequency.exponentialRampToValueAtTime(200, now + 0.2);
+    dropGain.gain.setValueAtTime(0.22, now);
+    dropGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    dropOsc.connect(dropFilter);
+    dropFilter.connect(dropGain);
+    dropGain.connect(ctx.destination);
+    dropOsc.start(now);
+    dropOsc.stop(now + 0.24);
+
+    // Freeze-end cues
+    const rel = now + Math.max(0.05, freezeSec);
+
+    // Bright clock-tick (square, 2kHz, 12ms)
+    const tickOsc = ctx.createOscillator();
+    const tickGain = ctx.createGain();
+    tickOsc.type = 'square';
+    tickOsc.frequency.setValueAtTime(2000, rel);
+    tickGain.gain.setValueAtTime(0.1, rel);
+    tickGain.gain.exponentialRampToValueAtTime(0.001, rel + 0.012);
+    tickOsc.connect(tickGain);
+    tickGain.connect(ctx.destination);
+    tickOsc.start(rel);
+    tickOsc.stop(rel + 0.015);
+
+    // Sub boom (sine 80Hz -> 32Hz, 0.5s, gain 0.2)
+    const boomOsc = ctx.createOscillator();
+    const boomGain = ctx.createGain();
+    boomOsc.type = 'sine';
+    boomOsc.frequency.setValueAtTime(80, rel);
+    boomOsc.frequency.exponentialRampToValueAtTime(32, rel + 0.5);
+    boomGain.gain.setValueAtTime(0.2, rel);
+    boomGain.gain.exponentialRampToValueAtTime(0.001, rel + 0.52);
+    boomOsc.connect(boomGain);
+    boomGain.connect(ctx.destination);
+    boomOsc.start(rel);
+    boomOsc.stop(rel + 0.54);
+
+    // Rising glass-chime triad (523 / 784 / 1047 Hz, 0.6s decay)
+    [523, 784, 1047].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const t0 = rel + i * 0.035;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.08, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.6);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.62);
     });
   }
 

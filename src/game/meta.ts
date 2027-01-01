@@ -189,7 +189,7 @@ function normalizeClassMasteryAchievements(val: unknown): Partial<Record<ClassId
       for (const [achId, countVal] of Object.entries(classRec as Record<string, unknown>)) {
         const num = Number(countVal);
         if (Number.isFinite(num) && num > 0) {
-          innerOut[achId] = Math.floor(num);
+          innerOut[achId] = Math.round(num * 10) / 10;
         }
       }
       out[cid] = innerOut;

@@ -263,7 +263,7 @@ export function CharacterScreenOverlay({
 
             <div className="flex flex-col gap-3">
               {defs.map((ach) => {
-                const current = achievementsProgress[ach.id] ?? 0;
+                const current = Math.min(ach.target, achievementsProgress[ach.id] ?? 0);
                 const completed = current >= ach.target;
                 const pct = Math.min(100, Math.round((current / ach.target) * 100));
 

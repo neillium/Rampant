@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CHARACTER_SKINS, getSkinDef, isSkinClassId } from '../game/characterSkins';
-import type { GameEngine } from '../game/engine';
+import type { GameEngine, RunTelemetry } from '../game/engine';
 import { getFactionRank } from '../game/factions';
 import { PERK_TIER_META, rarityToPerkTier } from '../game/perkLevels';
 import type { LairIndex } from '../game/sectorMap';
@@ -21,12 +21,142 @@ const RARITY_OPTIONS: ReadonlyArray<{ rarity: Rarity; label: string; color: stri
   { rarity: 'legendary', label: 'Exotic', color: PERK_TIER_META.exotic.color },
 ];
 
+function formatTelemetryMarkdown(t: RunTelemetry): string {
+  const totalDamageDealt =
+    t.damageDealtBySource.weapon +
+    t.damageDealtBySource.ability +
+    t.damageDealtBySource.super +
+    t.damageDealtBySource.statusOrHazard;
+  const totalHealed =
+    t.healingDone.burst + t.healingDone.periodic + t.healingDone.other;
+  const periodicOrOther = t.healingDone.periodic + t.healingDone.other;
+  const totalKills = Object.values(t.killsByRoomOrBoss).reduce((acc, n) => acc + n, 0);
+
+  const lines: string[] = [
+    `## Rampant Combat Telemetry (${t.classId.toUpperCase()})`,
+    `- **Class:** \`${t.classId}\` | **Weapon:** \`${t.weaponId ?? 'none'}\` | **Starting Perk:** \`${t.startingPerkBaseId ?? 'none'}\``,
+    `- **Started:** ${t.startedAt}`,
+    '',
+    '### Ability & Kit Usage',
+    `- Supers Used: **${t.supersUsed}**`,
+    `- Vents / Cash-Ins: **${t.ventsOrCashIns}**`,
+    `- Totems Placed: **${t.totemsPlaced}** | Barricades Placed: **${t.barricadesPlaced}** | Decoys Dropped: **${t.decoysDropped}**`,
+    '',
+    '### Damage Dealt by Source',
+    `- Total: **${Math.round(totalDamageDealt)}** (Weapon: ${Math.round(t.damageDealtBySource.weapon)}, Ability: ${Math.round(t.damageDealtBySource.ability)}, Super: ${Math.round(t.damageDealtBySource.super)}, Status/Hazard: ${Math.round(t.damageDealtBySource.statusOrHazard)})`,
+    '',
+    '### Defense, Sustain & Purge',
+    `- Shield Absorbed: **${Math.round(t.shieldAbsorbedDamage)}** | Brace Mitigated: **${Math.round(t.braceMitigatedDamage)}**`,
+    `- Healing Done: **${Math.round(totalHealed)}** (Burst: ${Math.round(t.healingDone.burst)}, Periodic/Other: ${Math.round(periodicOrOther)} [Periodic: ${Math.round(t.healingDone.periodic)}, Other: ${Math.round(t.healingDone.other)}])`,
+    `- Damage Taken: **${Math.round(t.damageTaken)}**`,
+    `- Purge Combat Time: **${t.purgeSecondsInCombat.toFixed(1)}s**`,
+    '',
+    `### Kills by Room / Boss (Total: ${totalKills})`,
+  ];
+
+  const roomEntries = Object.entries(t.killsByRoomOrBoss);
+  if (roomEntries.length === 0) {
+    lines.push('- _None recorded_');
+  } else {
+    for (const [roomKey, count] of roomEntries) {
+      lines.push(`- ${roomKey}: ${count}`);
+    }
+  }
+
+  const masteryKeys = Array.from(
+    new Set([
+      ...Object.keys(t.startingMasteryCounts),
+      ...Object.keys(t.currentMasteryCounts ?? {}),
+    ])
+  );
+  if (masteryKeys.length > 0) {
+    lines.push('', '### Mastery Snapshot (Start -> Current)');
+    for (const key of masteryKeys) {
+      const startVal = t.startingMasteryCounts[key] ?? 0;
+      const curVal = t.currentMasteryCounts?.[key] ?? startVal;
+      lines.push(`- \`${key}\`: ${startVal} -> ${curVal} (+${Math.max(0, curVal - startVal)})`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function DevSandboxPanel({ engine, hud, onClose }: DevSandboxPanelProps) {
   const [godMode, setGodMode] = useState<boolean>(() => engine.devGetGodMode());
   const [highTierDraft, setHighTierDraft] = useState<boolean>(true);
   const [targetLair, setTargetLair] = useState<LairIndex>(1);
+  const [copiedMode, setCopiedMode] = useState<'json' | 'summary' | null>(null);
+  const [, setTelemetryTick] = useState(0);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const id = window.setInterval(() => {
+      setTelemetryTick((t) => (t + 1) % 1000000);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, []);
 
   if (!import.meta.env.DEV) return null;
+
+  const telemetry = engine.devGetRunTelemetry();
+  const totalHealed = telemetry
+    ? Math.round(
+        telemetry.healingDone.burst +
+          telemetry.healingDone.periodic +
+          telemetry.healingDone.other
+      )
+    : 0;
+
+  const triggerCopyFeedback = (mode: 'json' | 'summary') => {
+    setCopiedMode(mode);
+    window.setTimeout(() => {
+      setCopiedMode((cur) => (cur === mode ? null : cur));
+    }, 1500);
+  };
+
+  const handleCopyJson = async () => {
+    const latest = engine.devGetRunTelemetry();
+    if (!latest) return;
+    const ok = await copyTextToClipboard(JSON.stringify(latest, null, 2));
+    if (ok) triggerCopyFeedback('json');
+  };
+
+  const handleCopySummary = async () => {
+    const latest = engine.devGetRunTelemetry();
+    if (!latest) return;
+    const ok = await copyTextToClipboard(formatTelemetryMarkdown(latest));
+    if (ok) triggerCopyFeedback('summary');
+  };
+
+  const handleResetTelemetry = () => {
+    engine.devResetRunTelemetry();
+    setCopiedMode(null);
+    setTelemetryTick((t) => t + 1);
+  };
 
   const inRun =
     hud.phase === 'playing' ||
@@ -288,6 +418,68 @@ export function DevSandboxPanel({ engine, hud, onClose }: DevSandboxPanelProps) 
           </section>
         );
       })()}
+
+      {/* 5. Combat Log (dev-only) */}
+      {telemetry && (
+        <section className="mt-2.5 space-y-1.5 border-t border-slate-800 pt-2">
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400">
+            <span>Combat Log</span>
+            <span className="truncate font-semibold text-cyan-200">
+              {telemetry.classId}
+              {telemetry.weaponId ? ` · ${telemetry.weaponId}` : ''}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[10px]">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Supers</span>
+              <span className="font-bold tabular-nums text-slate-100">{telemetry.supersUsed}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Vents</span>
+              <span className="font-bold tabular-nums text-slate-100">{telemetry.ventsOrCashIns}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Shield Abs</span>
+              <span className="font-bold tabular-nums text-cyan-300">
+                {Math.round(telemetry.shieldAbsorbedDamage)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Healed</span>
+              <span className="font-bold tabular-nums text-emerald-300">{totalHealed}</span>
+            </div>
+            <div className="col-span-2 flex items-center justify-between border-t border-slate-800/70 pt-0.5">
+              <span className="text-slate-400">Damage Taken</span>
+              <span className="font-bold tabular-nums text-rose-300">
+                {Math.round(telemetry.damageTaken)}
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={handleCopyJson}
+              className="border border-cyan-500/60 bg-cyan-950/40 px-1.5 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-900/50"
+            >
+              {copiedMode === 'json' ? 'Copied' : 'Copy JSON'}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopySummary}
+              className="border border-emerald-500/60 bg-emerald-950/40 px-1.5 py-1 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-900/50"
+            >
+              {copiedMode === 'summary' ? 'Copied' : 'Copy Summary'}
+            </button>
+            <button
+              type="button"
+              onClick={handleResetTelemetry}
+              className="border border-slate-600 bg-slate-800/70 px-1.5 py-1 text-[10px] font-semibold text-slate-300 hover:border-slate-400"
+            >
+              Reset Log
+            </button>
+          </div>
+        </section>
+      )}
     </aside>
   );
 }
