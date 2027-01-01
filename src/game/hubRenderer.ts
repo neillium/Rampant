@@ -7,6 +7,47 @@ import {
 } from './doorSprites';
 import { drawMendersBench, drawMendersCradle } from './mendersRoom';
 import { getCorruptedTerminalSprite } from './setPieceSprites';
+import {
+  getBaseRingCanvas,
+  getSegmentCanvas,
+  getLampSprite,
+  getScaledEmitterPlateSprite,
+  getCapDiamondCanvas,
+  renderTetherLightPillarColumn,
+  TETHER_TEAL_PALETTE,
+  type TetherAnchorPalette,
+} from './tetherAnchorSprites';
+
+import tetherShardUrl from '../assets/images/tether_shard_245061cf.png';
+
+let cachedTetherShardImg: HTMLImageElement | null = null;
+
+function getTetherShardImage(): HTMLImageElement {
+  if (!cachedTetherShardImg) {
+    const img = new Image();
+    img.src = tetherShardUrl;
+    cachedTetherShardImg = img;
+  }
+  return cachedTetherShardImg;
+}
+
+const ORANGE_PALETTE: TetherAnchorPalette = {
+  id: 'orange',
+  light: '#FDBA74',
+  mid: '#C2410C',
+  ivory: '#ECFFFD',
+  lampCoreActive: '#ECFFFD',
+  labelText: '#ffedd5',
+};
+
+const PURPLE_PALETTE: TetherAnchorPalette = {
+  id: 'purple',
+  light: '#D8B4FE',
+  mid: '#7E22CE',
+  ivory: '#ECFFFD',
+  lampCoreActive: '#ECFFFD',
+  labelText: '#f3e8ff',
+};
 
 const OUTLINE_DARK = '#0B1020';
 const PANEL_BG = '#060a12';
@@ -109,6 +150,196 @@ function opr(
  * Drawn strictly on the 2px art-pixel grid (zero blur, zero gradients, zero alpha, zero red).
  * Base dais matches the 124x80 collider; gate wings & coil towers overhang above it.
  */
+/**
+ * Renders the Mother Tether base on the floor under the player:
+ * - Outer ring: radius 70, steel, with 48 tick marks
+ * - Main ring: radius 56, thick, with 12 segments
+ * - Etched code ring: radius 35
+ * - Center: brass octagon emitter, radius 18
+ * - Four brass lamps on diagonals, 36 out on each axis
+ * - Three brass diamond nodes at radius 66 (west teal, south orange, east purple)
+ */
+export function drawMotherTetherBase(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number,
+  chargeFrame: number | null = null
+): void {
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.shadowBlur = 0;
+
+  const scale = 2; // 2x pixel art scale matching hub ARENA_ART_PIXEL_SIZE
+  const cx = item.cx;
+  const cy = item.cy;
+
+  const rOuter = 70;
+  const rMain = 56;
+  const rNode = 66;
+
+  // 1. Outer ring: radius 70, steel
+  const outerRingCanvas = getBaseRingCanvas(rOuter);
+  if (outerRingCanvas) {
+    const ow = outerRingCanvas.width * scale;
+    const oh = outerRingCanvas.height * scale;
+    ctx.drawImage(outerRingCanvas, Math.round(cx - ow * 0.5), Math.round(cy - oh * 0.5), ow, oh);
+  }
+
+  // 48 tick marks on the outer ring rim
+  ctx.fillStyle = '#7A8BC0';
+  for (let i = 0; i < 48; i++) {
+    const ang = (i / 48) * Math.PI * 2;
+    const tx = Math.round(cx + Math.cos(ang) * (rOuter - 1) * scale);
+    const ty = Math.round(cy + Math.sin(ang) * (rOuter - 1) * scale);
+    ctx.fillRect(tx, ty, scale, scale);
+  }
+
+  // 2. Main ring: radius 56, thick, with 12 segments
+  const mainRingCanvas = getBaseRingCanvas(rMain);
+  if (mainRingCanvas) {
+    const mw = mainRingCanvas.width * scale;
+    const mh = mainRingCanvas.height * scale;
+    ctx.drawImage(mainRingCanvas, Math.round(cx - mw * 0.5), Math.round(cy - mh * 0.5), mw, mh);
+  }
+
+  // Segments: Idle = dim, Nearby = light one by one, Interact = all 12 lit
+  const isCharging = chargeFrame !== null;
+  const litCount = isCharging ? 12 : isActive ? Math.min(12, Math.floor((time * 4) % 13)) : 0;
+
+  const ringDrawW = (rMain * 2 + 2) * scale;
+  const ringDrawX = Math.round(cx - ringDrawW * 0.5);
+  const ringDrawY = Math.round(cy - ringDrawW * 0.5);
+
+  for (let i = 0; i < litCount; i++) {
+    const seg = getSegmentCanvas(rMain, i, 'full', TETHER_TEAL_PALETTE);
+    if (seg) {
+      ctx.drawImage(seg, ringDrawX, ringDrawY, ringDrawW, ringDrawW);
+    }
+  }
+
+  // 3. Etched code ring: radius 35
+  const ETCHED_CODE_BITS = 0b101101001101011010011011;
+  const ETCHED_CODE_SLOTS = 24;
+  ctx.fillStyle = '#3A4670';
+  for (let s = 0; s < ETCHED_CODE_SLOTS; s++) {
+    const ang = (s / ETCHED_CODE_SLOTS) * Math.PI * 2;
+    const bitOn = ((ETCHED_CODE_BITS >>> s) & 1) === 1;
+    const ex = Math.round(cx + Math.cos(ang) * 35 * scale);
+    const ey = Math.round(cy + Math.sin(ang) * 35 * scale);
+    ctx.fillRect(ex, ey, scale, scale);
+    if (bitOn) {
+      const ex2 = Math.round(cx + Math.cos(ang) * 34 * scale);
+      const ey2 = Math.round(cy + Math.sin(ang) * 34 * scale);
+      ctx.fillRect(ex2, ey2, scale, scale);
+    }
+  }
+
+  // 4. Center: brass octagon emitter, radius 18 (diameter 36 art px)
+  const emitterSprite = getScaledEmitterPlateSprite(36);
+  if (emitterSprite) {
+    const ew = emitterSprite.width * scale;
+    const eh = emitterSprite.height * scale;
+    ctx.drawImage(emitterSprite, Math.round(cx - ew * 0.5), Math.round(cy - eh * 0.5), ew, eh);
+  }
+
+  // 5. Four brass lamps on diagonals, 36 out on each axis
+  const lampSprite = getLampSprite(isActive || isCharging ? 'bright' : 'warm', TETHER_TEAL_PALETTE);
+  if (lampSprite) {
+    const lw = lampSprite.width * scale;
+    const lh = lampSprite.height * scale;
+    const d36 = Math.round(36 * scale);
+    const lampOffsets: readonly (readonly [number, number])[] = [
+      [d36, d36],
+      [-d36, d36],
+      [d36, -d36],
+      [-d36, -d36],
+    ];
+    for (const [lx, ly] of lampOffsets) {
+      ctx.drawImage(lampSprite, Math.round(cx + lx - lw * 0.5), Math.round(cy + ly - lh * 0.5), lw, lh);
+    }
+  }
+
+  // 6. Three brass diamond nodes at radius 66: west teal, south orange, east purple
+  const nodeDist = rNode * scale;
+  const westDiamond = getCapDiamondCanvas(TETHER_TEAL_PALETTE);
+  const southDiamond = getCapDiamondCanvas(ORANGE_PALETTE);
+  const eastDiamond = getCapDiamondCanvas(PURPLE_PALETTE);
+
+  const drawNode = (img: HTMLCanvasElement | null, nx: number, ny: number) => {
+    if (!img) return;
+    const dw = img.width * scale;
+    const dh = img.height * scale;
+    ctx.drawImage(img, Math.round(nx - dw * 0.5), Math.round(ny - dh * 0.5), dw, dh);
+  };
+
+  drawNode(westDiamond, cx - nodeDist, cy);    // West teal (Menders)
+  drawNode(southDiamond, cx, cy + nodeDist);    // South orange (Harvest)
+  drawNode(eastDiamond, cx + nodeDist, cy);     // East purple (Chorus-Bound)
+
+  ctx.restore();
+}
+
+/**
+ * Renders the Mother Tether Light Pillar and floating Core Shard over the player:
+ * - Floating Core Shard bobbing 2px over emitter
+ * - Light Pillar rising from emitter
+ */
+export function drawMotherTetherPillarAndShard(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  isActive: boolean,
+  time: number,
+  chargeFrame: number | null = null
+): void {
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.shadowBlur = 0;
+
+  const scale = 2;
+  const cx = item.cx;
+  const cy = item.cy;
+
+  const isCharging = chargeFrame !== null;
+  const nearby = isActive || isCharging;
+
+  // Floating Core Shard (tether_shard.png) bobbing 2px above emitter
+  const shardImg = getTetherShardImage();
+  if (shardImg.complete && shardImg.naturalWidth > 0) {
+    const bobOffset = Math.round(Math.sin(time * ((Math.PI * 2) / 3.0)) * 2);
+    const shardW = shardImg.width * scale;
+    const shardH = shardImg.height * scale;
+    const shardX = Math.round(cx - shardW * 0.5);
+    const shardY = Math.round(cy - 28 * scale + bobOffset);
+
+    ctx.drawImage(shardImg, shardX, shardY, shardW, shardH);
+
+    // Soft cyan glow / flare
+    if (nearby) {
+      ctx.globalAlpha = isCharging ? 0.85 : 0.35 + Math.sin(time * 6) * 0.15;
+      ctx.fillStyle = '#3FE0E0';
+      ctx.fillRect(cx - 3 * scale, shardY + 6 * scale, 6 * scale, 8 * scale);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Light pillar: Idle = short faint (~36 tall), Nearby = ~70 tall, Interact = ~104 tall and 34 wide
+  const pillarHeight = isCharging ? 104 : nearby ? 68 : 36;
+  const pillarBaseY = cy - 4 * scale;
+
+  renderTetherLightPillarColumn(ctx, {
+    cx,
+    baseY: pillarBaseY,
+    heightArt: pillarHeight,
+    bandCount: isCharging ? 3 : nearby ? 2 : 1,
+    worldTime: time,
+    artPx: scale,
+    beamHalfWArt: 17, // 34 wide in art px
+  });
+
+  ctx.restore();
+}
+
 export function drawTetherPortal(
   ctx: CanvasRenderingContext2D,
   item: HubInteractableInstance,
@@ -116,391 +347,7 @@ export function drawTetherPortal(
   time: number,
   chargeFrame: number | null = null
 ): void {
-  const ox = snap(item.rect.x / P) * P;
-  const oy = snap(item.rect.y / P) * P;
-
-  const pulse4 = Math.floor(time * 4) % 4;
-  const spark2 = Math.floor(time * 6) % 2;
-  const crystal2 = Math.floor(time * 2.5) % 2;
-  const spire2 = Math.floor(time * 3) % 2;
-  const isCharging = chargeFrame !== null;
-
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  ctx.shadowBlur = 0;
-
-  // ---- 1. PORTAL RING BACKDROP VOID (strictly inside ring opening, no outer dark halo) ----
-  const ringCx = 31;
-  const ringCy = 10;
-  const rx = 18;
-  const ry = 12;
-  for (let dy = -ry; dy <= ry; dy++) {
-    if (ringCy + dy > 22) continue;
-    for (let dx = -rx; dx <= rx; dx++) {
-      const norm = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
-      if (norm <= 0.94) {
-        const isDither = ((dx + dy) & 1) === 0 && norm > 0.62;
-        pr(
-          ctx,
-          ox,
-          oy,
-          ringCx + dx,
-          ringCy + dy,
-          1,
-          1,
-          isDither ? PANEL_BG : PORTAL_PAL.void
-        );
-      }
-    }
-  }
-
-  // ---- 2. HEAVY FLOOR DAIS (matches 62x40 art-px collider, ay = 24..39) ----
-  // Outer steel step & bevel (lightened 1 step, crisp rim/shade)
-  opr(ctx, ox, oy, -1, 31, 64, 9, PORTAL_PAL.gun);
-  pr(ctx, ox, oy, -1, 31, 64, 1, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, -1, 31, 1, 9, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 62, 31, 1, 9, PORTAL_PAL.gunDark);
-  opr(ctx, ox, oy, 1, 25, 60, 12, PAD_PLATE);
-  pr(ctx, ox, oy, 2, 26, 58, 2, METAL_MID);
-  pr(ctx, ox, oy, 2, 28, 58, 7, PORTAL_PAL.gun);
-  // 1px bright top+left rim & dark bottom+right shade on dais deck
-  pr(ctx, ox, oy, 1, 25, 60, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 1, 25, 1, 12, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 1, 36, 60, 1, PANEL_BG);
-  pr(ctx, ox, oy, 60, 25, 1, 12, PANEL_BG);
-
-  // Welded mismatched repair patch plates on the dais deck
-  opr(ctx, ox, oy, 11, 27, 13, 6, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 11, 27, 13, 1, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 11, 27, 1, 6, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 11, 32, 13, 1, PORTAL_PAL.gunDark);
-  pr(ctx, ox, oy, 12, 28, 1, 1, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 22, 31, 1, 1, PORTAL_PAL.copperHi);
-  opr(ctx, ox, oy, 38, 27, 11, 6, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 38, 27, 11, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 38, 27, 1, 6, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 38, 32, 11, 1, PORTAL_PAL.gunDark);
-  pr(ctx, ox, oy, 47, 31, 1, 1, PORTAL_PAL.brass);
-
-  // Diagonal yellow/black hazard stripes on front apron lips (flanking center PWR notch)
-  for (let hx = 1; hx < 61; hx++) {
-    if (hx >= 25 && hx <= 36) continue;
-    const stripe = ((hx + 2) >> 1) & 1;
-    pr(ctx, ox, oy, hx, 36, 1, 2, stripe === 0 ? PORTAL_PAL.yellow : OUTLINE_DARK);
-    pr(ctx, ox, oy, hx, 38, 1, 1, stripe === 0 ? PORTAL_PAL.ochreDark : PORTAL_PAL.gunDark);
-  }
-
-  // Central front PWR cable socket notch (aligns directly with floor PWR port below)
-  opr(ctx, ox, oy, 26, 33, 10, 7, PORTAL_PAL.void);
-  pr(ctx, ox, oy, 27, 34, 8, 2, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 27, 34, 8, 1, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 28, 36, 3, 3, PORTAL_PAL.bronzeMain);
-  pr(ctx, ox, oy, 31, 36, 3, 3, PORTAL_PAL.copperMain);
-
-  // Hydraulic clamps locking dais corners
-  const drawFrontClamp = (cx: number) => {
-    opr(ctx, ox, oy, cx, 31, 6, 8, PORTAL_PAL.gunLight);
-    pr(ctx, ox, oy, cx, 31, 6, 1, PORTAL_PAL.gunBright);
-    pr(ctx, ox, oy, cx, 31, 1, 8, PORTAL_PAL.gunTrim);
-    pr(ctx, ox, oy, cx + 5, 31, 1, 8, PORTAL_PAL.gunDark);
-    pr(ctx, ox, oy, cx + 1, 32, 4, 2, PORTAL_PAL.gunTrim);
-    pr(ctx, ox, oy, cx + 2, 34, 2, 3, PORTAL_PAL.gunBright);
-    pr(ctx, ox, oy, cx + 1, 37, 4, 1, PORTAL_PAL.brassLight);
-  };
-  drawFrontClamp(2);
-  drawFrontClamp(54);
-
-  // ---- 3. LEFT WING: HARVEST HEAVY ENGINEERING & REPAIRS ----
-  // Diagonal lean-to iron scaffolding strut propping the outer left shoulder
-  for (let s = 0; s < 10; s++) {
-    const sx = -4 + Math.floor(s * 0.5);
-    const sy = 16 + s * 2;
-    opr(ctx, ox, oy, sx, sy, 2, 2, PORTAL_PAL.gunTrim);
-    pr(ctx, ox, oy, sx, sy, 1, 1, PORTAL_PAL.gunBright);
-  }
-  pr(ctx, ox, oy, -4, 34, 4, 2, PORTAL_PAL.gun);
-
-  // Bulky Harvest left pylon body (brighter gunmetal + 1px top/left rim)
-  opr(ctx, ox, oy, 0, -9, 14, 39, PORTAL_PAL.gun);
-  pr(ctx, ox, oy, 1, -8, 12, 37, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 2, -7, 3, 35, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 0, -9, 14, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 0, -9, 1, 39, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 13, -9, 1, 39, PORTAL_PAL.gunDark);
-  pr(ctx, ox, oy, 0, 29, 14, 1, PORTAL_PAL.gunDark);
-
-  // Harvest welded orange armor plate + rust shadow + crisp rim
-  opr(ctx, ox, oy, 1, 1, 11, 13, PORTAL_PAL.harvestOrange);
-  pr(ctx, ox, oy, 1, 11, 11, 3, PORTAL_PAL.rustDark);
-  pr(ctx, ox, oy, 1, 1, 11, 1, PORTAL_PAL.yellow);
-  pr(ctx, ox, oy, 1, 1, 1, 12, PORTAL_PAL.yellow);
-  pr(ctx, ox, oy, 2, 2, 4, 1, PORTAL_PAL.brassLight);
-  // Mismatched rivets
-  pr(ctx, ox, oy, 2, 4, 1, 1, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 10, 3, 1, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 3, 12, 1, 1, PORTAL_PAL.brass);
-
-  // Hazard stripe plate on lower Harvest pylon
-  opr(ctx, ox, oy, 2, 16, 10, 6, PORTAL_PAL.gun);
-  pr(ctx, ox, oy, 2, 16, 10, 1, PORTAL_PAL.gunTrim);
-  for (let hx = 3; hx < 11; hx++) {
-    const stripe = (hx >> 1) & 1;
-    pr(ctx, ox, oy, hx, 17, 1, 4, stripe === 0 ? PORTAL_PAL.yellow : OUTLINE_DARK);
-  }
-
-  // Heavy hydraulic clamp arm gripping the left ring frame
-  opr(ctx, ox, oy, 10, 6, 7, 7, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 10, 6, 7, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 10, 6, 1, 7, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 10, 12, 7, 1, PORTAL_PAL.gunDark);
-  pr(ctx, ox, oy, 11, 7, 3, 5, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 14, 8, 3, 3, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 13, 6, 1, 7, PORTAL_PAL.brassLight);
-
-  // Ratchet strap + lashed copper/bronze cable bundle on outer left flank
-  opr(ctx, ox, oy, -3, 6, 5, 11, PORTAL_PAL.bronzeMain);
-  pr(ctx, ox, oy, -2, 7, 2, 9, PORTAL_PAL.copperHi);
-  pr(ctx, ox, oy, 0, 7, 1, 9, PORTAL_PAL.bronzeMain);
-  pr(ctx, ox, oy, -3, 9, 6, 2, PORTAL_PAL.yellow); // ratchet strap
-  pr(ctx, ox, oy, -1, 9, 2, 2, PORTAL_PAL.gunBright); // buckle
-
-  // Tall Left Coil Tower (Harvest heavy copper/steel stack)
-  opr(ctx, ox, oy, 2, -20, 7, 12, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 2, -20, 7, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 2, -20, 1, 12, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 8, -20, 1, 12, PORTAL_PAL.gunDark);
-  pr(ctx, ox, oy, 3, -19, 5, 2, PORTAL_PAL.copperHi);
-  pr(ctx, ox, oy, 3, -16, 5, 2, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 3, -13, 5, 2, PORTAL_PAL.copperHi);
-  pr(ctx, ox, oy, 4, -22, 3, 2, isCharging && chargeFrame === 0 ? IVORY : item.color);
-
-  // ---- 4. RIGHT WING: MENDERS CRADLES + CHORUS-BOUND COILS & DATA-SPIRE ----
-  // Sleeker Menders/steel pylon body patched with brass/rim light
-  opr(ctx, ox, oy, 48, -9, 13, 39, METAL_MID);
-  pr(ctx, ox, oy, 49, -8, 11, 37, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 48, -9, 13, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 48, -9, 1, 39, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 59, -8, 2, 37, METAL_DARK);
-  pr(ctx, ox, oy, 48, 29, 13, 1, METAL_DARK);
-  // Patched repair plate + brass strap
-  opr(ctx, ox, oy, 49, 19, 10, 7, PORTAL_PAL.gun);
-  pr(ctx, ox, oy, 49, 19, 10, 1, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 50, 20, 2, 1, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 56, 24, 2, 1, PORTAL_PAL.copperHi);
-
-  // Menders delicate brass cradles holding faceted teal crystals (brighter brass + ivory corner)
-  const drawBrassCrystalCradle = (cx: number, cy: number, phaseShift: number) => {
-    opr(ctx, ox, oy, cx, cy, 8, 9, PORTAL_PAL.brass);
-    pr(ctx, ox, oy, cx, cy, 8, 1, PORTAL_PAL.brassLight);
-    pr(ctx, ox, oy, cx, cy, 1, 9, PORTAL_PAL.brassLight);
-    pr(ctx, ox, oy, cx + 7, cy, 1, 9, PORTAL_PAL.brassDark);
-    pr(ctx, ox, oy, cx, cy + 8, 8, 1, PORTAL_PAL.brassDark);
-    pr(ctx, ox, oy, cx + 1, cy + 1, 6, 2, PORTAL_PAL.brassLight);
-    pr(ctx, ox, oy, cx + 1, cy + 6, 6, 2, PORTAL_PAL.brassLight);
-    const lit = (crystal2 + phaseShift) % 2 === 0 || isCharging;
-    pr(ctx, ox, oy, cx + 2, cy + 1, 4, 6, PORTAL_PAL.menderDim);
-    pr(ctx, ox, oy, cx + 3, cy + 2, 2, 4, lit ? PORTAL_PAL.menderIce : PORTAL_PAL.mender);
-    pr(ctx, ox, oy, cx + 3, cy + 2, 1, 2, IVORY);
-  };
-  drawBrassCrystalCradle(51, 8, 0);
-  drawBrassCrystalCradle(51, 20, 1);
-
-  // Chorus-Bound induction coils mounted on upper-right shoulder (brighter violet-silver + rim)
-  opr(ctx, ox, oy, 49, -8, 10, 13, PORTAL_PAL.chorusMid);
-  pr(ctx, ox, oy, 49, -8, 10, 1, PORTAL_PAL.chorusSilver);
-  pr(ctx, ox, oy, 49, -8, 1, 13, PORTAL_PAL.chorusLilac);
-  pr(ctx, ox, oy, 58, -8, 1, 13, PORTAL_PAL.chorusDeep);
-  pr(ctx, ox, oy, 49, 4, 10, 1, PORTAL_PAL.chorusDeep);
-  pr(ctx, ox, oy, 50, -7, 8, 3, PORTAL_PAL.chorusDark);
-  pr(ctx, ox, oy, 50, -5, 8, 1, PORTAL_PAL.chorusLilac);
-  pr(ctx, ox, oy, 50, -2, 8, 2, PORTAL_PAL.chorusViolet);
-  pr(ctx, ox, oy, 50, 1, 8, 2, PORTAL_PAL.chorusMagenta);
-  // Inner clamp holding right side of ring
-  opr(ctx, ox, oy, 46, 7, 5, 6, PORTAL_PAL.brass);
-  pr(ctx, ox, oy, 46, 7, 5, 1, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 46, 7, 1, 6, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 46, 12, 5, 1, PORTAL_PAL.brassDark);
-  pr(ctx, ox, oy, 47, 9, 2, 2, item.color);
-
-  // Lashed violet/silver Chorus data-spire + outer scaffolding brace
-  opr(ctx, ox, oy, 60, -16, 4, 21, PORTAL_PAL.chorusMid);
-  pr(ctx, ox, oy, 60, -16, 1, 21, PORTAL_PAL.chorusSilver);
-  pr(ctx, ox, oy, 63, -16, 1, 21, PORTAL_PAL.chorusDeep);
-  pr(ctx, ox, oy, 61, -18, 2, 2, PORTAL_PAL.chorusLilac);
-  pr(ctx, ox, oy, 61, -14, 2, 17, PORTAL_PAL.chorusDark);
-  pr(ctx, ox, oy, 61, -15, 2, 3, spire2 === 0 || isCharging ? PORTAL_PAL.chorusMagenta : PORTAL_PAL.chorusSilver);
-  pr(ctx, ox, oy, 61, -8, 2, 2, spire2 === 1 ? PORTAL_PAL.chorusLilac : PORTAL_PAL.chorusIndigo);
-  // Horizontal steel lashing straps holding spire onto right wing
-  pr(ctx, ox, oy, 58, -10, 7, 2, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 58, 0, 7, 2, PORTAL_PAL.copperHi);
-  // Outer scaffolding diagonal brace
-  for (let s = 0; s < 8; s++) {
-    const bx = 64 - Math.floor(s * 0.5);
-    const by = 18 + s * 2;
-    opr(ctx, ox, oy, bx, by, 2, 2, PORTAL_PAL.gunTrim);
-    pr(ctx, ox, oy, bx, by, 1, 1, PORTAL_PAL.gunBright);
-  }
-
-  // Tall Right Coil Tower (Chorus-Bound indigo/silver stack)
-  opr(ctx, ox, oy, 52, -20, 7, 12, PORTAL_PAL.chorusMid);
-  pr(ctx, ox, oy, 52, -20, 7, 1, PORTAL_PAL.chorusSilver);
-  pr(ctx, ox, oy, 52, -20, 1, 12, PORTAL_PAL.chorusSilver);
-  pr(ctx, ox, oy, 58, -20, 1, 12, PORTAL_PAL.chorusDeep);
-  pr(ctx, ox, oy, 53, -19, 5, 2, PORTAL_PAL.chorusLilac);
-  pr(ctx, ox, oy, 53, -16, 5, 2, PORTAL_PAL.chorusSilver);
-  pr(ctx, ox, oy, 53, -13, 5, 2, PORTAL_PAL.chorusViolet);
-  pr(ctx, ox, oy, 54, -22, 3, 2, isCharging && chargeFrame === 0 ? IVORY : PORTAL_PAL.menderIce);
-
-  // ---- 5. TOP COBBLED OVERHANG GANTRY & LASHED CABLES ----
-  // Left heavier welded beam + right scaffolding truss (lightened + crisp top/left rim)
-  opr(ctx, ox, oy, 9, -15, 25, 8, PORTAL_PAL.gun);
-  pr(ctx, ox, oy, 10, -14, 23, 2, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 9, -15, 25, 1, PORTAL_PAL.gunBright);
-  pr(ctx, ox, oy, 9, -15, 1, 8, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 9, -8, 25, 1, PORTAL_PAL.gunDark);
-  opr(ctx, ox, oy, 33, -14, 19, 6, METAL_MID);
-  pr(ctx, ox, oy, 34, -13, 17, 2, PORTAL_PAL.gunTrim);
-  pr(ctx, ox, oy, 33, -14, 19, 1, PORTAL_PAL.chorusSilver);
-  pr(ctx, ox, oy, 33, -9, 19, 1, METAL_DARK);
-  // Truss cutouts on right beam
-  pr(ctx, ox, oy, 36, -12, 3, 3, PORTAL_PAL.void);
-  pr(ctx, ox, oy, 42, -12, 3, 3, PORTAL_PAL.void);
-  pr(ctx, ox, oy, 47, -12, 3, 3, PORTAL_PAL.void);
-  // Mismatched copper/brass splice plate joining center seam
-  opr(ctx, ox, oy, 26, -16, 10, 9, PORTAL_PAL.gunLight);
-  pr(ctx, ox, oy, 26, -16, 10, 1, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 26, -16, 1, 9, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 26, -8, 10, 1, PORTAL_PAL.brassDark);
-  pr(ctx, ox, oy, 27, -15, 8, 2, PORTAL_PAL.copperHi);
-  pr(ctx, ox, oy, 28, -11, 6, 2, item.color);
-  pr(ctx, ox, oy, 27, -9, 1, 1, PORTAL_PAL.brassLight);
-  pr(ctx, ox, oy, 34, -9, 1, 1, PORTAL_PAL.brassLight);
-  // Lashed cable bundles running under the gantry
-  pr(ctx, ox, oy, 11, -9, 14, 2, PORTAL_PAL.bronzeMain);
-  pr(ctx, ox, oy, 13, -7, 11, 1, PORTAL_PAL.copperMain);
-  pr(ctx, ox, oy, 36, -8, 13, 2, PORTAL_PAL.chorusIndigo);
-  pr(ctx, ox, oy, 15, -10, 2, 4, PORTAL_PAL.yellow); // strap tie
-  pr(ctx, ox, oy, 41, -9, 2, 3, PORTAL_PAL.brassLight); // brass tie
-
-  // ---- 6. 2-FRAME STEPPED ARC SPARKS BETWEEN COIL TOWERS ----
-  const arcColor = isCharging
-    ? chargeFrame === 1
-      ? IVORY
-      : PORTAL_PAL.menderIce
-    : spark2 === 0
-    ? item.color
-    : PORTAL_PAL.menderIce;
-  const arcYBase = spark2 === 0 ? -21 : -19;
-  const arcPts: Array<[number, number, number]> =
-    spark2 === 0
-      ? [
-          [7, -21, 5],
-          [12, -22, 6],
-          [18, -20, 6],
-          [24, -22, 7],
-          [31, -20, 6],
-          [37, -21, 6],
-          [43, -22, 5],
-          [48, -21, 5],
-        ]
-      : [
-          [7, -20, 4],
-          [11, -19, 6],
-          [17, -21, 5],
-          [22, -19, 7],
-          [29, -21, 6],
-          [35, -19, 7],
-          [42, -20, 6],
-          [48, -19, 5],
-        ];
-  for (let i = 0; i < arcPts.length; i++) {
-    const [sx, sy, sw] = arcPts[i];
-    pr(ctx, ox, oy, sx, sy, sw, 1, arcColor);
-    if (i % 2 === spark2) {
-      pr(ctx, ox, oy, sx + 2, sy - 1, 1, 1, IVORY);
-    }
-  }
-  // Electrode corona pips
-  pr(ctx, ox, oy, 4, arcYBase, 2, 2, IVORY);
-  pr(ctx, ox, oy, 55, arcYBase, 2, 2, IVORY);
-
-  // ---- 7. STEPPED PORTAL RING WITH >=16 DISCRETE PIXEL NODES (20 NODES) ----
-  const ringSteps = 44;
-  for (let i = 0; i < ringSteps; i++) {
-    const ang = (i / ringSteps) * Math.PI * 2;
-    const rxPos = Math.round(ringCx + Math.cos(ang) * rx);
-    const ryPos = Math.round(ringCy + Math.sin(ang) * ry);
-    pr(ctx, ox, oy, rxPos - 1, ryPos - 1, 3, 3, OUTLINE_DARK);
-  }
-  for (let i = 0; i < ringSteps; i++) {
-    const ang = (i / ringSteps) * Math.PI * 2;
-    const rxPos = Math.round(ringCx + Math.cos(ang) * rx);
-    const ryPos = Math.round(ringCy + Math.sin(ang) * ry);
-    pr(ctx, ox, oy, rxPos - 1, ryPos - 1, 2, 2, PORTAL_PAL.menderDim);
-    pr(ctx, ox, oy, rxPos, ryPos, 1, 1, item.color);
-  }
-
-  // 20 discrete glowing emitter nodes around the ring perimeter
-  const nodeCount = 20;
-  for (let i = 0; i < nodeCount; i++) {
-    const ang = (i / nodeCount) * Math.PI * 2;
-    const nx = Math.round(ringCx + Math.cos(ang) * rx);
-    const ny = Math.round(ringCy + Math.sin(ang) * ry);
-    let nodeCol: string = item.color;
-    if (isCharging) {
-      if (chargeFrame === 0) nodeCol = IVORY;
-      else if (chargeFrame === 1) {
-        nodeCol = i % 3 === 0 ? PORTAL_PAL.chorusMagenta : i % 3 === 1 ? PORTAL_PAL.yellow : PORTAL_PAL.menderIce;
-      } else {
-        nodeCol = PORTAL_PAL.menderIce;
-      }
-    } else {
-      const chase = (i + pulse4) % 4 === 0;
-      nodeCol = chase ? IVORY : i % 2 === 0 ? PORTAL_PAL.menderIce : item.color;
-    }
-    pr(ctx, ox, oy, nx - 1, ny - 1, 2, 2, OUTLINE_DARK);
-    pr(ctx, ox, oy, nx, ny, 2, 2, nodeCol);
-  }
-
-  // ---- 8. BIGGER CORE WITH 4-FRAME STEPPED PULSE + 3-FRAME ENTRY CHARGE-UP ----
-  if (isCharging && chargeFrame === 0) {
-    // Frame 0: sharp capacitor snap + horizontal static flicker lines
-    pr(ctx, ox, oy, ringCx - 10, ringCy - 3, 20, 1, PORTAL_PAL.menderIce);
-    pr(ctx, ox, oy, ringCx - 8, ringCy + 3, 16, 1, item.color);
-    pr(ctx, ox, oy, ringCx - 2, ringCy - 4, 5, 8, IVORY);
-    pr(ctx, ox, oy, ringCx - 5, ringCy - 1, 11, 2, IVORY);
-  } else if (isCharging && chargeFrame === 1) {
-    // Frame 1: wide energized flare across core
-    pr(ctx, ox, oy, ringCx - 9, ringCy - 4, 18, 8, PORTAL_PAL.menderDim);
-    pr(ctx, ox, oy, ringCx - 7, ringCy - 3, 14, 6, item.color);
-    pr(ctx, ox, oy, ringCx - 4, ringCy - 2, 8, 4, PORTAL_PAL.menderIce);
-    pr(ctx, ox, oy, ringCx - 2, ringCy - 1, 4, 2, IVORY);
-  } else if (isCharging && chargeFrame === 2) {
-    // Frame 2: bright locked-in flash
-    pr(ctx, ox, oy, ringCx - 6, ringCy - 4, 12, 8, item.color);
-    pr(ctx, ox, oy, ringCx - 4, ringCy - 3, 8, 6, PORTAL_PAL.menderIce);
-    pr(ctx, ox, oy, ringCx - 2, ringCy - 2, 4, 4, IVORY);
-  } else {
-    // Steady 4-frame stepped pulse (brightest anchor in the room)
-    const radii: ReadonlyArray<[number, number]> = [
-      [5, 3],
-      [7, 4],
-      [9, 5],
-      [6, 4],
-    ];
-    const [crx, cry] = radii[pulse4];
-    pr(ctx, ox, oy, ringCx - crx, ringCy - cry + 1, crx * 2, cry * 2 - 2, PORTAL_PAL.menderDim);
-    pr(ctx, ox, oy, ringCx - crx + 2, ringCy - cry, crx * 2 - 4, cry * 2, PORTAL_PAL.menderDim);
-    pr(ctx, ox, oy, ringCx - crx + 2, ringCy - cry + 1, crx * 2 - 4, cry * 2 - 2, item.color);
-    pr(ctx, ox, oy, ringCx - 3, ringCy - 2, 6, 4, PORTAL_PAL.menderIce);
-    pr(ctx, ox, oy, ringCx - 2, ringCy - 1, 4, 2, isActive || pulse4 === 2 ? IVORY : PORTAL_PAL.menderIce);
-    pr(ctx, ox, oy, ringCx - 1, ringCy - 2, 2, 4, IVORY);
-  }
-
-  if (isActive) {
-    drawActiveOutline(ctx, ox - 10, oy - 44, 144, 128, item.color, PORTAL_PAL.menderIce);
-  }
-  ctx.restore();
+  drawMotherTetherBase(ctx, item, isActive, time, chargeFrame);
 }
 
 /**

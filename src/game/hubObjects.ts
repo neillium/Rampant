@@ -270,6 +270,20 @@ export function getActiveHubRoomArena(hubArena: ArenaRect, roomId: HubRoomId): A
   return roomId === 'menders' ? getMendersRoomArena(hubArena) : hubArena;
 }
 
+export const TETHER_PORTAL_ART_W = 240;
+export const TETHER_PORTAL_ART_H = 135;
+export const TETHER_PORTAL_SCALE = 2; // Matches Blind Spot Hub ARENA_ART_PIXEL_SIZE = 2
+export const TETHER_PORTAL_WALL_Y_ART = 34; // Sprite Y aligned with north floor/wall seam
+
+export function getTetherPortalOrigin(arena: ArenaRect): { x: number; y: number } {
+  const cxRoom = Math.round(arena.x) + Math.round(Math.round(arena.w) / 2);
+  const ay = Math.round(arena.y);
+  return {
+    x: cxRoom - Math.round((TETHER_PORTAL_ART_W * TETHER_PORTAL_SCALE) / 2),
+    y: ay - TETHER_PORTAL_WALL_Y_ART * TETHER_PORTAL_SCALE,
+  };
+}
+
 /**
  * Computes pixel-snapped Hub object rectangles and positions inside the given arena room.
  */
@@ -282,21 +296,22 @@ export function buildHubLayout(arena: ArenaRect): HubInteractableInstance[] {
   const cxRoom = ax + Math.round(aw / 2);
   const cyRoom = ay + Math.round(ah / 2);
 
-  // Enlarged centerpiece dais near top-center (~1.8x previous 68x44 footprint on 2px art grid)
-  const portalW = 124;
-  const portalH = 80;
+  // Centerpiece mounted on north wall (upper ring arch overlaps north wall above `ay`;
+  // collider covers ring stonework & threshold down to y=106 art px, leaving front steps walkable)
+  const portalW = 100 * TETHER_PORTAL_SCALE; // 200 CSS px
+  const portalH = (100 - TETHER_PORTAL_WALL_Y_ART) * TETHER_PORTAL_SCALE; // 132 CSS px (art y=34..100, leaving steps walkable)
   const portalRect: HubRect = {
     x: cxRoom - Math.round(portalW / 2),
-    y: ay + 34,
+    y: ay,
     w: portalW,
     h: portalH,
   };
 
-  // Symmetrical upper-third flanking stations (only nudge outward if overlapping portal on ultra-narrow rooms)
+  // Symmetrical upper-third flanking stations (clear outer winches at +/-156 CSS px)
   const stationW = 46;
   const stationH = 34;
   const baseSideOffset = Math.max(96, Math.min(Math.round(aw * 0.27), 240));
-  const minSafeOffset = Math.round(portalW / 2) + Math.round(stationW / 2) + 16;
+  const minSafeOffset = 78 * TETHER_PORTAL_SCALE + Math.round(stationW / 2) + 18;
   const sideOffset = Math.max(baseSideOffset, minSafeOffset);
   const stationY = ay + Math.max(82, Math.round(ah * 0.24));
 

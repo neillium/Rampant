@@ -298,7 +298,7 @@ function getGroundGlowCanvas(rArt: number, pal: TetherAnchorPalette): HTMLCanvas
 }
 
 // ==================== BAKED 2: THICKENED 6px RING + ETCHED BINARY CODE RING ====================
-function getBaseRingCanvas(rArt: number): HTMLCanvasElement | null {
+export function getBaseRingCanvas(rArt: number): HTMLCanvasElement | null {
   const key = `base_ring_v3|${rArt}`;
   const cached = spriteCache.get(key);
   if (cached) return cached;
@@ -375,7 +375,7 @@ function getBaseRingCanvas(rArt: number): HTMLCanvasElement | null {
 }
 
 // ==================== BAKED 3: 12 INDIVIDUAL RING SEGMENTS (FULL / HALF) ====================
-function getSegmentCanvas(
+export function getSegmentCanvas(
   rArt: number,
   segIndex: number,
   state: 'full' | 'half',
@@ -427,7 +427,7 @@ function getSegmentCanvas(
 }
 
 // ==================== BAKED 4: DIAGONAL BRASS LAMPS (5x5 ART PX) ====================
-function getLampSprite(
+export function getLampSprite(
   mode: 'warm' | 'bright' | 'purge',
   pal: TetherAnchorPalette
 ): HTMLCanvasElement | null {
@@ -560,7 +560,7 @@ function getGemSprite(
   return canvas;
 }
 
-function getScaledEmitterPlateSprite(sizeArt: number): HTMLCanvasElement | null {
+export function getScaledEmitterPlateSprite(sizeArt: number): HTMLCanvasElement | null {
   const s = Math.max(13, Math.round(sizeArt) | 1);
   if (s === 13) return getEmitterPlateSprite();
   const key = `emitter_plate_v3_s${s}`;
@@ -775,7 +775,7 @@ function getCodeGlyphCanvas(ch: string, pal: TetherAnchorPalette): HTMLCanvasEle
 }
 
 // ==================== BAKED 8: HOVERING BRASS DIAMOND CAP (9x9 ART PX) ====================
-function getCapDiamondCanvas(pal: TetherAnchorPalette): HTMLCanvasElement | null {
+export function getCapDiamondCanvas(pal: TetherAnchorPalette): HTMLCanvasElement | null {
   const key = `cap_diamond_v3|${pal.id}`;
   const cached = spriteCache.get(key);
   if (cached) return cached;
@@ -872,6 +872,92 @@ function drawPixelLabelPlate(
     }
     gxCursor += 4 * artPx;
   }
+}
+
+// ==================== REUSABLE LIGHT PILLAR COLUMN HELPER ====================
+export interface RenderLightPillarColumnParams {
+  cx: number;
+  baseY: number;
+  heightArt: number;
+  bandCount: 1 | 2 | 3;
+  worldTime: number;
+  artPx: number;
+  reducedMotion?: boolean;
+  beamHalfWArt?: number;
+  palette?: TetherAnchorPalette;
+}
+
+/**
+ * Renders the existing Tether Anchor vertical Light Pillar column (Bayer-dithered beam bands,
+ * rising 3x5 code glyphs, and stepped ivory sparks) rising upward from `baseY`.
+ */
+export function renderTetherLightPillarColumn(
+  ctx: CanvasRenderingContext2D,
+  params: RenderLightPillarColumnParams
+): void {
+  const {
+    cx,
+    baseY,
+    heightArt,
+    bandCount,
+    worldTime,
+    artPx,
+    reducedMotion = false,
+    beamHalfWArt = BEAM_HALF_W_ART,
+    palette = TETHER_TEAL_PALETTE,
+  } = params;
+
+  const px = Math.max(1, Math.floor(artPx));
+  const cell = Math.max(1, Math.round(TETHER_ANCHOR_VISUAL_CONFIG.ditherCell));
+  const hArt = Math.max(8, Math.round(heightArt / cell) * cell);
+  const snapCx = Math.round(cx / px) * px;
+  const snapBaseY = Math.round(baseY / px) * px;
+  const beamTopY = snapBaseY - hArt * px;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.shadowBlur = 0;
+
+  const colCanvas = getColumnBandCanvas(palette, bandCount, hArt, beamHalfWArt);
+  if (colCanvas) {
+    const cw = colCanvas.width * px;
+    const ch = colCanvas.height * px;
+    ctx.drawImage(colCanvas, Math.round(snapCx - cw * 0.5), beamTopY, cw, ch);
+  }
+
+  const travelArt = Math.max(6, hArt - 8);
+  const glyphCount = bandCount >= 3 ? 5 : bandCount === 2 ? 4 : 3;
+  const hopTick = reducedMotion ? 0 : Math.floor(worldTime * 4);
+  const lanes: readonly number[] = [-5, 2, -2, 3, -6];
+  ctx.globalAlpha = bandCount >= 3 ? 0.88 : 0.75;
+  for (let i = 0; i < glyphCount; i++) {
+    const stepShift = (hopTick + i * 3) % Math.max(3, Math.floor(travelArt / 3));
+    const charIdx = (i * 3 + (reducedMotion ? 0 : Math.floor((hopTick + i) / 3))) % CODE_STREAM_CHARS.length;
+    const glyphCanvas = getCodeGlyphCanvas(CODE_STREAM_CHARS[charIdx], palette);
+    if (!glyphCanvas) continue;
+    const yOffsetArt = 3 + ((stepShift * 3) % travelArt);
+    const gx = snapCx + lanes[i % lanes.length] * px;
+    const gy = snapBaseY - (yOffsetArt + glyphCanvas.height) * px;
+    ctx.drawImage(glyphCanvas, gx, gy, glyphCanvas.width * px, glyphCanvas.height * px);
+  }
+  ctx.globalAlpha = 1;
+
+  if (!reducedMotion && hArt >= 14) {
+    const sparkSize = px * 2;
+    const baseStep = Math.floor(worldTime * 4);
+    const sparkCount = bandCount >= 2 ? 4 : 2;
+    for (let i = 0; i < sparkCount; i++) {
+      const s = (baseStep + i * 2) % 6;
+      const sy = Math.round((snapBaseY - (4 + (s / 6) * Math.max(6, hArt - 8)) * px) / px) * px;
+      const side = i % 2 === 0 ? -1 : 1;
+      const distArt = 5 + ((i * 2 + s) % 4);
+      const sx = snapCx + (side * distArt - 1) * px;
+      ctx.fillStyle = palette.ivory;
+      ctx.fillRect(sx, sy, sparkSize, sparkSize);
+    }
+  }
+
+  ctx.restore();
 }
 
 // ==================== PUBLIC RENDER ENTRYPOINT ====================

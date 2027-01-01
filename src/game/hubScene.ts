@@ -66,6 +66,8 @@ import {
   drawLockers,
   drawMendersBenchItem,
   drawMendersCradleItem,
+  drawMotherTetherBase,
+  drawMotherTetherPillarAndShard,
   drawTetherPortal,
   drawUpgradesTerminal,
 } from './hubRenderer';
@@ -1065,6 +1067,16 @@ export function renderHubScene(
     // Re-assert nearest-neighbor after renderHubEnvironmentBase's ctx.restore()
     ctx.imageSmoothingEnabled = false;
 
+    // Render Mother Tether base under the player and props
+    const portalItemForBase = state.items.find((i) => i.id === 'tether_portal');
+    if (portalItemForBase && state.roomId === 'hub') {
+      const chargeFrame =
+        state.portalChargeTimer > 0
+          ? Math.min(2, Math.floor((0.24 - state.portalChargeTimer) / 0.08))
+          : null;
+      drawMotherTetherBase(ctx, portalItemForBase, portalItemForBase.id === activeId, state.worldTime, chargeFrame);
+    }
+
     for (let i = 0; i < env.props.length; i++) {
       const prop = env.props[i];
       if (prop.underEntities) continue;
@@ -1107,11 +1119,7 @@ export function renderHubScene(
       const isActive = item.id === activeId;
       switch (item.kind) {
         case 'tether_portal': {
-          const chargeFrame =
-            state.portalChargeTimer > 0
-              ? Math.min(2, Math.floor((0.24 - state.portalChargeTimer) / 0.08))
-              : null;
-          drawTetherPortal(ctx, item, isActive, state.worldTime, chargeFrame);
+          // Base drawn under player; pillar & shard drawn over player.
           break;
         }
         case 'collections':
@@ -1139,6 +1147,16 @@ export function renderHubScene(
     } else if (entry.kind === 'player') {
       drawHubPlayerSprite(ctx, state, classId, devLegSeamDebug, skinId);
     }
+  }
+
+  // Render Mother Tether pillar and Core Shard over the player and props
+  const portalItemForPillar = state.items.find((i) => i.id === 'tether_portal');
+  if (portalItemForPillar && state.roomId === 'hub') {
+    const chargeFrame =
+      state.portalChargeTimer > 0
+        ? Math.min(2, Math.floor((0.24 - state.portalChargeTimer) / 0.08))
+        : null;
+    drawMotherTetherPillarAndShard(ctx, portalItemForPillar, portalItemForPillar.id === activeId, state.worldTime, chargeFrame);
   }
 
   // 4. Ambient particles (Hub corners OR Menders subtle light shafts & drifting dust motes)

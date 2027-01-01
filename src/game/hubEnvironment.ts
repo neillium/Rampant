@@ -2475,40 +2475,26 @@ function bakeDecalsAndCables(
   // 6. THIN MEANDERING FLOOR CABLES (under-floor plate dives + solid-color floor grates)
   const cables: HubCablePath[] = [];
   if (portal) {
-    const pBot = toLocal(portal.cx, portal.rect.y + portal.rect.h);
-    const portTopY = pBot.y - 1;
-    const portExitY = portTopY + 8;
-    const splitY = Math.max(portExitY + 14, laneY - 16);
+    const artBottomCenterX = Math.round((portal.rect.x + Math.round(portal.rect.w / 2) - arena.x) / PX);
+    const artBottomCenterY = Math.round((portal.rect.y + portal.rect.h - arena.y) / PX);
+    const artDrawX = artBottomCenterX - 120;
+    const artDrawY = artBottomCenterY - 127;
+
+    const bottomSocket = { x: artDrawX + 120, y: artDrawY + 121 };
+    const leftSocket = { x: artDrawX + 58, y: artDrawY + 104 };
+    const rightSocket = { x: artDrawX + 182, y: artDrawY + 104 };
+
+    const splitY = Math.max(bottomSocket.y + 14, laneY - 16);
 
     const allCovers: CableCoverRect[] = [];
 
-    // Trunk: Portal PWR port -> subtle east jog -> central splitter plate
-    const trunkSpan = splitY - portExitY;
-    const jogStart = portExitY + Math.min(8, Math.max(3, Math.floor(trunkSpan * 0.25)));
-    const jogEnd = splitY - Math.min(10, Math.max(4, Math.floor(trunkSpan * 0.28)));
-    const trunkJogX = pBot.x + 8;
+    // Center trunk: Middle junction (splitY) straight up into bottom socket
     const trunkWaypoints: Array<{ x: number; y: number }> = [
-      { x: pBot.x, y: portExitY },
-      { x: pBot.x, y: jogStart },
-      { x: trunkJogX, y: jogStart },
-      { x: trunkJogX, y: jogEnd },
-      { x: pBot.x, y: jogEnd },
-      { x: pBot.x, y: splitY },
+      { x: bottomSocket.x, y: splitY },
+      { x: bottomSocket.x, y: bottomSocket.y },
     ];
-    if (trunkSpan >= 34) {
-      allCovers.push({
-        x: trunkJogX - 8,
-        y: jogStart + 4,
-        w: 16,
-        h: Math.min(20, Math.max(10, jogEnd - jogStart - 8)),
-        kind: 'plate',
-        horiz: false,
-        cableAxis: trunkJogX,
-        variant: 0,
-      });
-    }
 
-    // WEST BRANCH (Menders): north S-bend + slack coil + floor grate + plate dive -> teal JB
+    // WEST BRANCH (Menders): left socket down to existing west (Menders) pipe / box
     let westWaypoints: Array<{ x: number; y: number }> = [];
     let westBox: { x: number; y: number } | null = null;
     if (westDoor) {
@@ -2516,48 +2502,28 @@ function bakeDecalsAndCables(
       const boxX = wd.x + 5;
       const boxY = Math.round(wd.y - 12);
       westBox = { x: boxX, y: boxY };
-      const span = pBot.x - boxX;
-      const upperY = splitY - 14;
-      const jogUpX = Math.round(pBot.x - span * 0.16);
-      const jogDnX = Math.round(boxX + span * 0.24);
       westWaypoints = [
-        { x: pBot.x - 5, y: splitY },
-        { x: jogUpX, y: splitY },
-        { x: jogUpX, y: upperY },
-        { x: jogDnX, y: upperY },
-        { x: jogDnX, y: boxY },
-        { x: boxX + 4, y: boxY },
+        { x: leftSocket.x, y: leftSocket.y },
+        { x: leftSocket.x, y: leftSocket.y + 10 },
+        { x: boxX + 14, y: leftSocket.y + 10 },
+        { x: boxX + 14, y: boxY },
+        { x: boxX, y: boxY },
       ];
-      if (span >= 110) {
-        const grateW = Math.min(34, Math.round(span * 0.17));
-        const plateW = Math.min(44, Math.round(span * 0.2));
-        const grateX = Math.round(jogUpX - grateW - 14);
-        const plateX = Math.round(jogDnX + 12);
-        if (grateX > plateX + plateW + 10) {
-          allCovers.push({
-            x: grateX,
-            y: upperY - 7,
-            w: grateW,
-            h: 14,
-            kind: 'grate',
-            horiz: true,
-            cableAxis: upperY,
-          });
-          allCovers.push({
-            x: plateX,
-            y: upperY - 8,
-            w: plateW,
-            h: 16,
-            kind: 'plate',
-            horiz: true,
-            cableAxis: upperY,
-            variant: 1,
-          });
-        }
+      const span = leftSocket.x - boxX;
+      if (span >= 50) {
+        allCovers.push({
+          x: boxX + 18,
+          y: leftSocket.y + 3,
+          w: Math.min(32, span - 24),
+          h: 14,
+          kind: 'grate',
+          horiz: true,
+          cableAxis: leftSocket.y + 10,
+        });
       }
     }
 
-    // EAST BRANCH (Chorus-Bound): south Z-detour below door label + plate dive + floor grate -> purple JB
+    // EAST BRANCH (Chorus-Bound): right socket down to existing east (Chorus-Bound) pipe / box
     let eastWaypoints: Array<{ x: number; y: number }> = [];
     let eastBox: { x: number; y: number } | null = null;
     if (eastDoor) {
@@ -2565,48 +2531,28 @@ function bakeDecalsAndCables(
       const boxX = ed.x - 5;
       const boxY = Math.round(ed.y - 12);
       eastBox = { x: boxX, y: boxY };
-      const span = boxX - pBot.x;
-      const lowerY = Math.round(ed.y + 15);
-      const jogDnX = Math.round(pBot.x + span * 0.18);
-      const jogUpX = Math.round(boxX - span * 0.16);
       eastWaypoints = [
-        { x: pBot.x + 5, y: splitY },
-        { x: jogDnX, y: splitY },
-        { x: jogDnX, y: lowerY },
-        { x: jogUpX, y: lowerY },
-        { x: jogUpX, y: boxY },
-        { x: boxX - 4, y: boxY },
+        { x: rightSocket.x, y: rightSocket.y },
+        { x: rightSocket.x, y: rightSocket.y + 10 },
+        { x: boxX - 14, y: rightSocket.y + 10 },
+        { x: boxX - 14, y: boxY },
+        { x: boxX, y: boxY },
       ];
-      if (span >= 110) {
-        const plateW = Math.min(46, Math.round(span * 0.21));
-        const grateW = Math.min(36, Math.round(span * 0.17));
-        const plateX = Math.round(jogDnX + 12);
-        const grateX = Math.round(jogUpX - grateW - 14);
-        if (grateX > plateX + plateW + 10) {
-          allCovers.push({
-            x: plateX,
-            y: lowerY - 8,
-            w: plateW,
-            h: 16,
-            kind: 'plate',
-            horiz: true,
-            cableAxis: lowerY,
-            variant: 0,
-          });
-          allCovers.push({
-            x: grateX,
-            y: lowerY - 7,
-            w: grateW,
-            h: 14,
-            kind: 'grate',
-            horiz: true,
-            cableAxis: lowerY,
-          });
-        }
+      const span = boxX - rightSocket.x;
+      if (span >= 50) {
+        allCovers.push({
+          x: rightSocket.x + 12,
+          y: rightSocket.y + 3,
+          w: Math.min(32, span - 24),
+          h: 14,
+          kind: 'grate',
+          horiz: true,
+          cableAxis: rightSocket.y + 10,
+        });
       }
     }
 
-    // SOUTH BRANCH (Harvest): asymmetric east-then-west sweep + grate + plate dive -> orange JB
+    // SOUTH BRANCH (Harvest)
     let southWaypoints: Array<{ x: number; y: number }> = [];
     let southBox: { x: number; y: number } | null = null;
     if (southDoor) {
@@ -2614,60 +2560,27 @@ function bakeDecalsAndCables(
       const boxX = sd.x - 16;
       const boxY = sd.y - 4;
       southBox = { x: boxX, y: boxY };
-      const eastX = pBot.x + 16;
       const turnY = Math.max(splitY + 18, sd.y - 22);
-      const dropY = Math.min(turnY - 12, splitY + 12);
       southWaypoints = [
-        { x: pBot.x, y: splitY + 4 },
-        { x: pBot.x, y: dropY },
-        { x: eastX, y: dropY },
-        { x: eastX, y: turnY },
-        { x: boxX, y: turnY },
+        { x: bottomSocket.x, y: splitY + 4 },
+        { x: bottomSocket.x, y: turnY - 10 },
+        { x: boxX, y: turnY - 10 },
         { x: boxX, y: boxY - 4 },
       ];
-      const vertSpan = turnY - dropY;
-      if (vertSpan >= 44) {
-        const grateH = Math.min(26, Math.round(vertSpan * 0.42));
-        allCovers.push({
-          x: eastX - 7,
-          y: dropY + Math.round((vertSpan - grateH) * 0.45),
-          w: 14,
-          h: grateH,
-          kind: 'grate',
-          horiz: false,
-          cableAxis: eastX,
-        });
-      }
-      if (eastX - boxX >= 28) {
-        const plateW = Math.min(24, Math.round((eastX - boxX) * 0.62));
-        allCovers.push({
-          x: Math.round((boxX + eastX - plateW) * 0.5),
-          y: turnY - 7,
-          w: plateW,
-          h: 14,
-          kind: 'plate',
-          horiz: true,
-          cableAxis: turnY,
-          variant: 1,
-        });
-      }
     }
 
     // Draw all thin surface cable runs first
     drawThinManhattanCablePath(ctx, trunkWaypoints, allCovers, 0);
     if (westWaypoints.length > 0) {
       drawThinManhattanCablePath(ctx, westWaypoints, allCovers, 2);
-      const loopPt = westWaypoints[3];
-      drawSlackLoop(ctx, loopPt.x + 8, loopPt.y, false);
+      drawSlackLoop(ctx, westWaypoints[2].x, westWaypoints[2].y, false);
     }
     if (eastWaypoints.length > 0) {
       drawThinManhattanCablePath(ctx, eastWaypoints, allCovers, 3);
-      const loopPt = eastWaypoints[4];
-      drawSlackLoop(ctx, loopPt.x - 8, loopPt.y, true);
+      drawSlackLoop(ctx, eastWaypoints[2].x, eastWaypoints[2].y, true);
     }
     if (southWaypoints.length > 0) {
       drawThinManhattanCablePath(ctx, southWaypoints, allCovers, 5);
-      drawSlackLoop(ctx, southWaypoints[4].x + 6, southWaypoints[4].y, true);
     }
 
     // Draw opaque plate dives & solid recessed floor grates OVER the cables
@@ -2684,8 +2597,7 @@ function bakeDecalsAndCables(
     if (westBox) drawCableJunctionBox(ctx, westBox.x, westBox.y, C.mender, 'right');
     if (eastBox) drawCableJunctionBox(ctx, eastBox.x, eastBox.y, C.chorusViolet, 'left');
     if (southBox) drawCableJunctionBox(ctx, southBox.x, southBox.y, C.harvestDoor, 'top');
-    drawCentralSplitterPlate(ctx, pBot.x, splitY);
-    drawPortalPowerPort(ctx, pBot.x, portTopY);
+    drawCentralSplitterPlate(ctx, bottomSocket.x, splitY);
 
     // Precompute visibility-tagged pulse paths (door -> splitter -> portal PWR port)
     const trunkUpPts = sampleOrthoPoints([...trunkWaypoints].reverse(), 2);
