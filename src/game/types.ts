@@ -20,6 +20,7 @@ export type TutorialPromptStep =
   | 'r1_super'
   | 'r2_crate'
   | 'r3_terminal'
+  | 'door_open'
   | 'r4_entry'
   | 'r4_extract'
   | 'r4_purge';

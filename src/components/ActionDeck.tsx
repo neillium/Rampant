@@ -113,7 +113,7 @@ function Keycap({
 }
 
 /**
- * Bounded 640x276 pixel-style Super-Ready glow (320x138 grid rendered at 2x integer scale).
+ * Bounded 440x144 pixel-style Super-Ready glow (220x72 grid rendered at 2x integer scale).
  * Pure stepped concentric bands with Bayer/checkerboard ordered-dither SVG patterns.
  * No gradients, no blur, no box-shadow glow. Brightest band capped at 35% opacity.
  */
@@ -137,14 +137,14 @@ function SuperReadyPixelGlow({
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute bottom-0 left-1/2 z-10 h-[276px] w-[640px] max-w-[96vw] -translate-x-1/2 overflow-hidden select-none ${glowAnimClass}`}
+      className={`pointer-events-none absolute bottom-0 left-1/2 z-10 h-[144px] w-[440px] max-w-[96vw] -translate-x-1/2 overflow-hidden select-none ${glowAnimClass}`}
     >
       <svg
-        width="640"
-        height="276"
-        viewBox="0 0 320 138"
+        width="440"
+        height="144"
+        viewBox="0 0 220 72"
         shapeRendering="crispEdges"
-        className="px-pixelated absolute bottom-0 left-1/2 block h-[276px] w-[640px] max-w-none -translate-x-1/2"
+        className="px-pixelated absolute bottom-0 left-1/2 block h-[144px] w-[440px] max-w-none -translate-x-1/2"
         style={{ imageRendering: 'pixelated' }}
       >
         <defs>
@@ -176,33 +176,33 @@ function SuperReadyPixelGlow({
         {/* Outer bands 5 & 4: lit only during the 2-second strong reveal phase */}
         {showStrong && (
           <>
-            <ellipse cx="160" cy="138" rx="156" ry="132" fill={`url(#${patternIdPrefix}-06)`} opacity="0.24" />
-            <ellipse cx="160" cy="138" rx="136" ry="114" fill={`url(#${patternIdPrefix}-12)`} opacity="0.28" />
+            <ellipse cx="110" cy="72" rx="108" ry="68" fill={`url(#${patternIdPrefix}-06)`} opacity="0.24" />
+            <ellipse cx="110" cy="72" rx="96" ry="62" fill={`url(#${patternIdPrefix}-12)`} opacity="0.28" />
           </>
         )}
 
-        {/* Inner steady bands 3, 2, 1 (sit cleanly above the ~114px cluster; capped <= 0.35) */}
+        {/* Inner steady bands 3, 2, 1 (frame the ~112px ActionDeck horizontally; capped <= 0.35) */}
         <ellipse
-          cx="160"
-          cy="138"
-          rx="116"
-          ry="98"
+          cx="110"
+          cy="72"
+          rx="84"
+          ry="56"
           fill={`url(#${patternIdPrefix}-25)`}
           opacity={showStrong ? 0.30 : 0.24}
         />
         <ellipse
-          cx="160"
-          cy="138"
-          rx="92"
-          ry="78"
+          cx="110"
+          cy="72"
+          rx="64"
+          ry="48"
           fill={`url(#${patternIdPrefix}-50)`}
           opacity={showStrong ? 0.33 : 0.28}
         />
         <ellipse
-          cx="160"
-          cy="138"
-          rx="68"
-          ry="60"
+          cx="110"
+          cy="72"
+          rx="44"
+          ry="38"
           fill={`url(#${patternIdPrefix}-75)`}
           opacity={showStrong ? 0.35 : 0.32}
         />

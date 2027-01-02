@@ -1,4 +1,5 @@
 import type { FactionId } from '../game/factions';
+import { AURA_MESSAGES } from '../game/purgeStatic';
 
 /**
  * Central configuration for the high-fidelity 960×540 Title Hub scene.
@@ -1712,12 +1713,6 @@ export function drawBootReveal(
   ctx.drawImage(bootOverlayCanvas, 0, 0);
 }
 
-export const AURA_TITLE_TRANSMISSIONS: readonly string[] = [
-  'ATMOSPHERIC CHECK: [NO DATA]. ARE YOU STILL BREATHING?',
-  'KEEPER-04, YOUR SHIFT ENDED 412,000 CYCLES AGO.',
-  'THERMAL SINK OVERFLOW. DO NOT CRY. I AM HOLDING THE SKY UP.',
-  'CALIBRATING TIDE... ERROR: NO OCEAN DETECTED. SUBSTITUTING GRAVITY.',
-  'FORGIVE ME, I FORGOT HOW BRIGHT IT WAS. PLEASE WEAR A COAT.',
-];
+export const AURA_TITLE_TRANSMISSIONS: readonly string[] = AURA_MESSAGES;
 
 export const GLITCH_CHARS = '#\\/|?*%_';

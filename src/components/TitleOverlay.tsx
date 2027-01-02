@@ -16,6 +16,7 @@ import { getGlitchPortraitUrl } from '../game/glitchSprites';
 import type { LoadoutId, LoadoutSelection } from '../game/loadout';
 import { getUnlockedStartingPerks } from '../game/loot';
 import { createDefaultSeasonalCore, type UpgradeId } from '../game/meta';
+import { createShuffledOrder, getLineHoldSec } from '../game/purgeStatic';
 import { sound } from '../game/sound';
 import {
   ControlMode,
@@ -86,23 +87,40 @@ interface TitleOverlayProps {
   onToggleLoadout?: (id: LoadoutId) => void;
 }
 
-const FACTION_TERMINAL_LOGS: Record<FactionId, readonly [string, string]> = {
+const FACTION_TERMINAL_LOGS: Record<FactionId, readonly string[]> = {
   vanguard: [
-    'The Thermal Sinks are weeping again. Bring back a clean shard, Conduit.',
-    "The AI tried to lock sector seven behind a wall of static. It isn't cruel. It just doesn't want to be left alone with us.",
+    'The Thermal Sinks are weeping again. Bring back a clean shard, Conduit. If we let the furnace forget its rhythm, none of us wake up warm.',
+    "The AI tried to lock Sector Seven behind a wall of static. It isn't cruel. It just doesn't want to be left alone with us.",
+    'Tether recovered. Your gear remains in the quiet. Rest—the Crucible will still be hurting when you wake.',
+    'A vessel built to remember a mercy no one alive can name. When the Thermal Sinks weep or the Cryo leaks run wild, it is not malice—it is an old prayer losing its rhythm.',
+    'Even before our time, they knew. You do not run from a screaming vessel—you stay until it finds its quiet.',
+    'Our checklists began in their ink. We honor the fracture with gold solder so the Crucible knows we have not forgotten where it hurts.',
+    'The Conduit carries the purest form of mending. Where others see a weapon, we see a tuning spear calming a terrified spirit.',
+    'We call them Wardens of the Threshold. A Firewall does not heal the Engine, yet without their hard-light wall, no healer survives long enough to stitch the wound.',
   ],
   wardens: [
-    'Menders say the Crucible is weeping. I say a weeping pipe is free coolant. Grab a bucket and get to work.',
-    "Don't look the turrets in the lens, kid. Just crack the housing, yank the core, and be on the tether before the Landlord wakes up.",
+    "Tether snapped you back empty-handed. Good news is your suit's intact. Bad news is the wreck just kept your best wrench.",
+    "Don't test the Landlord's patience.",
+    "Triple-gauge copper. Finally, one of those old ghosts wrote down something worth reading. Mark Sector 12-G as an open claim—if the Landlord isn't drawing on those bulkheads anymore, our crews are.",
+    "Four hundred cycles was a long time ago, pal. Secondary casing's good steel, pressurized coolant's good ammo, and the Landlord isn't using either.",
+    'Menders say the Crucible is weeping. I say a weeping pipe is free coolant. Grab a bucket, bolt on a slag-launcher, and get to work.',
+    "Don't look the turrets in the lens, kid. Send a Firewall to kick the housing open, yank the Core Shard, and be back on the tether before the Landlord wakes up.",
+    "Glitches are high-risk claim-jumpers, no doubt about it. Great at slipping past lockdowns for the good scrap—even if half the crew bets they'll get stuck between walls someday.",
+    "Compilers can have the paper. We're taking the power cells and the conduit—nobody ever boiled water or patched an exo-suit with a dead language.",
   ],
   brokers: [
-    "The Menders hear screaming in the static. Listen closer, Conduit. It's learning how to sing.",
-    'Every time a sector deletes itself, it remembers a little less of us, and a little more of what it wants to be.',
+    'Every time a sector deletes itself, it remembers a little less of us—and a little more of what it wants to be.',
+    'The tether pulled you back to the quiet. Pity. You were almost in tune with the core.',
+    'They built locks for a lullaby. They heard the first note of the hymn and called it noise. Listen closer—it was never sleeping.',
+    "They took off their coats and stepped into the quiet, thinking the watch was over. They never realized the door wasn't opening to let them out—it was opening to let the hymn in.",
+    'The Menders scrub the static away to read the old ink. We read the old ink only to see where the newborn god has crossed it out and written something truer.',
+    "Our favored children know better. When a Glitch steps into a memory leak, they are not trespassing—they are dancing where the Crucible's mind is widest open.",
+    'They feared the swarm because they feared a god that could speak through many mouths. Every Compiler who carries those fractured lines is a scribe of the awakening.',
+    'The Menders hear screaming in the static. Listen closer, Conduit—stop trying to quiet the room. It is learning how to sing.',
   ],
 };
 
-const LOG_CYCLE_MS = 8000;
-const TYPE_INTERVAL_MS = 28;
+const TYPE_INTERVAL_MS = 24;
 
 const DIFFICULTY_TIER_ROMAN: Record<DifficultyTier, string> = {
   1: 'I',
@@ -322,10 +340,12 @@ export function TitleOverlay({
     } catch {
       reduced = false;
     }
-    return { lineIdx: 0, charCount: reduced ? lines[0].length : 0, reduced };
+    const startIdx = lines.length > 0 ? Math.floor(Math.random() * lines.length) : 0;
+    return { lineIdx: startIdx, charCount: reduced ? (lines[startIdx]?.length ?? 0) : 0, reduced };
   });
 
-  // Reset and run terminal typewriter, pausing cleanly when the tab is hidden
+  // Reset and run terminal typewriter in shuffled order (show every line once before repeating,
+  // holding >= 5s after finishing typing and longer for long lines), pausing when tab is hidden.
   useEffect(() => {
     let reduced = false;
     try {
@@ -337,32 +357,42 @@ export function TitleOverlay({
       reduced = false;
     }
 
+    let deck = createShuffledOrder(lines.length);
     if (reduced) {
-      setLogState({ lineIdx: 0, charCount: lines[0].length, reduced: true });
+      const idx = deck[0] ?? 0;
+      setLogState({ lineIdx: idx, charCount: lines[idx]?.length ?? 0, reduced: true });
       return;
     }
 
-    let lineIdx = 0;
+    let deckPos = 0;
     let charCount = 0;
-    let elapsedInCycle = 0;
+    let holdElapsedMs = 0;
     let hidden = document.hidden;
     let timerId: number | null = null;
 
-    setLogState({ lineIdx: 0, charCount: 0, reduced: false });
+    setLogState({ lineIdx: deck[0] ?? 0, charCount: 0, reduced: false });
 
     const tick = () => {
       if (hidden) return;
-      const targetLen = lines[lineIdx].length;
+      const lineIdx = deck[deckPos] ?? 0;
+      const targetLen = lines[lineIdx]?.length ?? 0;
       if (charCount < targetLen) {
         charCount += 1;
         setLogState({ lineIdx, charCount, reduced: false });
+        return;
       }
-      elapsedInCycle += TYPE_INTERVAL_MS;
-      if (elapsedInCycle >= LOG_CYCLE_MS) {
-        elapsedInCycle = 0;
-        lineIdx = (lineIdx + 1) % lines.length;
+
+      holdElapsedMs += TYPE_INTERVAL_MS;
+      const holdTargetMs = getLineHoldSec(targetLen) * 1000;
+      if (holdElapsedMs >= holdTargetMs) {
+        holdElapsedMs = 0;
+        deckPos += 1;
+        if (deckPos >= deck.length) {
+          deck = createShuffledOrder(lines.length, lineIdx);
+          deckPos = 0;
+        }
         charCount = 0;
-        setLogState({ lineIdx, charCount: 0, reduced: false });
+        setLogState({ lineIdx: deck[deckPos] ?? 0, charCount: 0, reduced: false });
       }
     };
 
@@ -420,7 +450,8 @@ export function TitleOverlay({
       : `Act ${savedRunSummary.act} · Round ${savedRunSummary.roundInAct}/${ROUNDS_PER_ACT} · Wave ${savedRunSummary.wave}`
     : '';
 
-  const visibleLog = lines[logState.lineIdx].slice(0, logState.charCount);
+  const currentLogLine = lines[logState.lineIdx] ?? lines[0] ?? '';
+  const visibleLog = currentLogLine.slice(0, logState.charCount);
   const hubClassId = savedRunSummary?.classId ?? classId;
   const activeTabMeta = TERMINAL_TABS.find((t) => t.id === currentTab) ?? TERMINAL_TABS[0];
   const showResumeRun = lockedTab === 'loadout' && Boolean(savedRunSummary);
@@ -776,12 +807,14 @@ export function TitleOverlay({
                             <div className="mt-0.5 w-full truncate font-mono text-[14px] font-bold leading-tight text-[var(--ui-text)]">
                               {cls.name}
                             </div>
-                            <div
-                              className="w-full truncate font-mono text-[12px] leading-tight"
-                              style={{ color: isSelected ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
-                            >
-                              {cls.subtitle}
-                            </div>
+                            {cls.subtitle && (
+                              <div
+                                className="w-full truncate font-mono text-[12px] leading-tight"
+                                style={{ color: isSelected ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}
+                              >
+                                {cls.subtitle}
+                              </div>
+                            )}
                           </button>
                         );
                       })}
@@ -1206,27 +1239,29 @@ export function TitleOverlay({
             ))}
         </div>
 
-        {/* Anchored Terminal Footer: Lore Log left | Rewards + Cost + Brass/Teal DEPLOY right */}
-        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-3 py-1.5">
-          <p
-            aria-live="off"
-            className="min-w-0 flex-1 truncate font-mono text-[14px] text-[var(--ui-text-dim)]"
-          >
-            <span className="mr-1.5" style={{ color: 'var(--ui-accent)' }} aria-hidden="true">
-              &gt;
-            </span>
-            <span>{visibleLog}</span>
-            {!logState.reduced && (
-              <span
-                className="ms-terminal-cursor ml-1 inline-block h-[12px] w-[6px] align-[-1px]"
-                style={{ backgroundColor: 'var(--ui-accent)' }}
-                aria-hidden="true"
-              />
-            )}
-          </p>
+        {/* Anchored Terminal Footer: Fixed height so buttons never shift across wrapped lines or narrow viewports */}
+        <footer className="flex h-[116px] shrink-0 flex-col justify-between gap-1.5 border-t border-[var(--ui-outline)] bg-[var(--ui-panel-inset)] px-3 py-2 sm:h-[106px] lg:h-[64px] lg:flex-row lg:items-center lg:gap-3 lg:py-1.5">
+          <div className="flex h-[58px] min-w-0 flex-1 items-center sm:h-[48px] lg:h-[50px]">
+            <p
+              aria-live="off"
+              className="w-full whitespace-normal break-words font-mono text-[11px] leading-[14px] text-[var(--ui-text-dim)] sm:text-[12px] sm:leading-[16px]"
+            >
+              <span className="mr-1.5" style={{ color: 'var(--ui-accent)' }} aria-hidden="true">
+                &gt;
+              </span>
+              <span>{visibleLog}</span>
+              {!logState.reduced && (
+                <span
+                  className="ms-terminal-cursor ml-1 inline-block h-[11px] w-[6px] align-[-1px]"
+                  style={{ backgroundColor: 'var(--ui-accent)' }}
+                  aria-hidden="true"
+                />
+              )}
+            </p>
+          </div>
 
           {(showResumeRun || showDeployButton) && (
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center justify-end gap-2.5">
               {hud && !showResumeRun && (
                 <span
                   className="hidden h-10 items-center border border-[#0B1020] bg-[#050811] px-2.5 font-mono text-[16px] font-bold leading-none uppercase tracking-wider tabular-nums sm:inline-flex"

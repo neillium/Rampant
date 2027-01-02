@@ -14,7 +14,7 @@ export const CLASS_CARD_DEFS: readonly ClassCardDef[] = [
   {
     id: 'conduit',
     name: 'THE CONDUIT',
-    subtitle: 'Space Shaman',
+    subtitle: '',
     description:
       'Area control and sustain. Drops a Harmonic Totem that heals inside its ring and chains arc-lightning. Super: Tempest Overdrive.',
     locked: false,
@@ -22,7 +22,7 @@ export const CLASS_CARD_DEFS: readonly ClassCardDef[] = [
   {
     id: 'firewall',
     name: 'THE FIREWALL',
-    subtitle: 'Breacher',
+    subtitle: '',
     description:
       'Heavy-chassis bulwark. Projects directional Aegis Barricades, Breach Ram shockwave slams, and Lockdown Protocol domes.',
     locked: false,
@@ -30,7 +30,7 @@ export const CLASS_CARD_DEFS: readonly ClassCardDef[] = [
   {
     id: 'glitch',
     name: 'THE GLITCH',
-    subtitle: 'Phase-Runner',
+    subtitle: '',
     description:
       'Fast, high-risk striker. Phases through enemies with Echo Blink-Strikes, drops Swap Protocol decoy mines, chains kills via Chain Leak, and detonates System Crash.',
     locked: false,
@@ -40,7 +40,7 @@ export const CLASS_CARD_DEFS: readonly ClassCardDef[] = [
         {
           id: 'compiler' as const,
           name: 'THE COMPILER',
-          subtitle: 'Archivist',
+          subtitle: '',
           description: 'Glass-cannon summoner with orbiting micro-drones.',
           locked: false,
         },

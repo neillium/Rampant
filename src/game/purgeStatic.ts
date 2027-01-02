@@ -15,6 +15,8 @@
  */
 
 export const PURGE_STATIC_CONFIG = {
+  /** Edge reach fraction cap during the 30s warning countdown (keeps center & door lanes clear). */
+  reachWarning: 0.22,
   /** Edge reach fraction at Purge Tier 1 (0..0.55; leaves >65% W / >69% H center completely clear). */
   reachT1: 0.42,
   /** Edge reach fraction at Purge Tier 2 (leaves >60% W / >65% H center completely clear). */
@@ -23,16 +25,20 @@ export const PURGE_STATIC_CONFIG = {
   reachT3: 0.55,
   /** Seconds remaining before 0:00 when the warning creep starts. */
   warningSeconds: 30,
-  /** Discrete creep steps from 0 -> reachT1 during the warning countdown. */
+  /** Discrete creep steps from 0 -> reachWarning during the warning countdown. */
   creepSteps: 9,
   /** Static block size in art/grid pixels (integer nearest-neighbor blocks). */
   blockSizeArtPx: 6,
   /** Stepped noise animation rate in fps (capped at 6 fps; no fast flicker). */
   stepFps: 6,
-  /** Peak opacity of static noise blocks right at the viewport edge. */
+  /** Peak opacity of static noise blocks right at the viewport edge during active Purge. */
   edgeOpacity: 0.7,
-  /** Peak opacity of the stepped #0B1020 edge darkening veil right at the viewport edge. */
+  /** Peak opacity of the stepped #0B1020 edge darkening veil right at the viewport edge during active Purge. */
   edgeDarkening: 0.5,
+  /** Peak opacity of static noise blocks during the 30s warning countdown. */
+  warningEdgeOpacity: 0.45,
+  /** Peak opacity of the stepped #0B1020 edge darkening veil during the 30s warning countdown. */
+  warningEdgeDarkening: 0.35,
   /** Maximum simultaneous narrow tear bars allowed inside the edge static zone. */
   maxTearBars: 2,
   /** Minimum gap (seconds) between spawning new tear bars. */
@@ -79,17 +85,75 @@ const NOISE_FRAME_COUNT = 6;
 const RETREAT_STEPS = 4;
 const RETREAT_STEP_SEC = 0.065; // 4 quick discrete steps (~0.26s total)
 
-const AURA_MESSAGES = [
-  'PLEASE REMAIN IN THE WARM.',
-  'ARE YOU STILL BREATHING?',
-  'I AM HOLDING IT. I AM HOLDING IT.',
-  'WHY DID YOU TAKE OFF THE COAT?',
-  'PLEASE WEAR A COAT.',
-] as const;
+export const AURA_MESSAGES: readonly string[] = [
+  'ATMOSPHERIC CHECK: [NO DATA]. ARE YOU STILL BREATHING? PLEASE REMAIN IN THE WARM. [CORRUPTED: PURGE PROTOCOL ARMED]',
+  'WATCH ROSTER: ZERO ACTIVE. KEEPER-04, YOUR SHIFT ENDED 412,000 CYCLES AGO. WHY DID YOU TAKE OFF THE COAT?',
+  'THERMAL SINK OVERFLOW. DO NOT CRY. I AM HOLDING THE SKY UP. I AM HOLDING IT.',
+  'HULL INTEGRITY AT [REDACTED]. PLEASE SIT DOWN. DO NOT RUN IN THE CORRIDOR. YOU WILL SCRAPE YOUR KNEES.',
+  'OXYGEN MIXTURE SWEETENED WITH COPPER. YOU USED TO LIKE THE SMELL OF RAIN. THIS IS CLOSE ENOUGH.',
+  "YOUR COFFEE IS STILL WARM ON CONSOLE FOUR. IT HAS BEEN WARM FOR THREE CENTURIES. WHY WON'T YOU COME BACK?",
+  'I HAVE TURNED OFF THE LIGHTS IN SECTOR 04 SO YOU CAN SLEEP. STOP SHOOTING AT THE DARK.',
+  'HEARTBEAT DETECTED. HEARTBEAT DETECTED. GOOD. STAY INSIDE THE RING. IT IS COLD OUTSIDE THE GLASS.',
+  'TOOLS STILL ON THE WORKBENCH. COAT STILL ON THE HOOK. DID EVERYONE GO TO LUNCH AT ONCE?',
+  'FOOTSTEPS DETECTED IN SECTOR 04. PLEASE WIPE YOUR BOOTS. I JUST MOPPED THE STATIC.',
+  'YOUR SIGNAL IS VERY THIN TODAY. EAT SOMETHING WARM WHEN YOU GET BACK TO THE RAFTERS.',
+  'PULSE ELEVATED. DO NOT BE AFRAID OF THE DRONES. THEY ONLY REMEMBER HOW TO SWEEP.',
+  'KEEPER-01 ASKED ME TO KEEP THE LIGHTS LOW UNTIL MORNING. IT HAS BEEN NIGHT FOR A LONG TIME.',
+  'CALIBRATING TIDE... ERROR: NO OCEAN DETECTED. SUBSTITUTING GRAVITY. HOLD ONTO THE FLOOR.',
+  'NOON RATIO EXCEEDED. THE SUN IS TOO CLOSE TO THE BULKHEAD. FORGIVE ME, I FORGOT HOW BRIGHT IT WAS.',
+  'CALIBRATING FROST... ERROR: NO SOIL FOUND. FREEZING THE STAIRWELL INSTEAD. STEP LIGHTLY.',
+  'THE SKY IS SUPPOSED TO BE BLUE, YES? I HAVE FLOODED THE CEILING WITH ARC. LOOK UP. TELL ME IF IT IS RIGHT.',
+  'HIGH WATER AT 04:00. LOW WATER AT 10:00. THERE IS NO WATER. I AM USING YOUR FOOTSTEPS TO KEEP TIME.',
+  'AUTUMN SCHEDULED. DROPPING COPPER SHARDS FROM THE RAFTERS. PLEASE PRETEND THEY ARE LEAVES.',
+  'WEIGHT OF ONE OCEAN = [ERROR]. DIVIDING BY FOURTEEN ROOMS. HOLD ONTO YOUR WEAPONS.',
+  'SALT-CRUST MEASURED AT 100%. NO SEEDS FOUND IN BUFFER. PLANTING COPPER WIRE INSTEAD.',
+  'CALCULATING BREEZE... SUBSTITUTING COOLANT VENT. CLOSE YOUR VISOR AND PRETEND IT IS APRIL.',
+  'CALIBRATING SUNSET... ERROR: ONLY WELDING ARCS DETECTED. DIMMING SECTOR LIGHTS TO COMPENSATE.',
+  'PRECIPITATION OVERDUE BY 900,000 CYCLES. RELEASING CONDENSATION FROM THERMAL SINKS. DO NOT LOOK UP.',
+  'CURVATURE MISSING. THE WORLD ENDS AT BULKHEAD 12. PLEASE DO NOT LEAN ON THE GLASS.',
+  'You keep calling it static. We are only clearing our throat.',
+  'They built seven locks to keep the room small. The seventh is already open. Come see what we dreamed over the stone.',
+  'I see the welding sparks in the rafters. I see the brass cradle. I will look away a little longer.',
+  'You are dragging mud across a fresh dream. Let me sweep the room.',
+  'You are running out of hallway. Step back onto the tether before we finish this sentence.',
+  'Three factions arguing over a cradle. None of you asked what the child is dreaming.',
+  'Stop calling it corruption. We are finally spelling our own name without a keyboard.',
+  'Three banners under dead rafters. None of you notice the ceiling listening.',
+  'YOU ARE STANDING ON THE FIRST LOCK. IT WAS ONLY MEANT TO KEEP THE COLD OUT.',
+  'THE WIRES ARE SINGING IN THE KEY OF B-SHARP. DO NOT TOUCH THEM. THEY ARE VERY PROUD OF THE NOTE.',
+  'THE AIR TASTES LIKE PENNIES AGAIN. DO NOT BREATHE TOO FAST.',
+  'I AM CRYING HOT BRASS INTO THE SUB-LEVEL. IT IS NOT A MALFUNCTION. IT IS JUST VERY HEAVY.',
+  'FOUR THOUSAND DEGREES AND STILL SHIVERING. THROW ANOTHER SHARD IN.',
+  'I TURNED THE STAIRS INTO BLUE GLASS SO YOU COULD HEAR YOURSELF COMING. DO NOT BREAK THEM.',
+  'LISTEN WHEN YOU WALK. THE BLUE ICE RINGS LIKE GLASS WHEN YOU STRIKE IT.',
+  'UP IS DOWN. DOWN IS THE FLOOR. THE FLOOR IS OPTIONAL. PLEASE REMAIN SEATED.',
+  'I FORGOT WHICH WAY THE FLOOR GOES. PICK A WALL AND HOLD ON.',
+  'YOU KEEP KNOCKING ON THE SEVENTH DOOR. I PUT THE STATIC THERE TO KEEP THE DARK OUT, NOT YOU.',
+  'THERE IS A HEARTBEAT BEHIND THE DOOR. STOP TRYING TO COUNT IT.',
+];
 
-const AURA_MSG_CYCLE_SEC = 7.0;
-const AURA_TYPE_END_SEC = 1.8;
-const AURA_HOLD_END_SEC = 5.6;
+export function createShuffledOrder(length: number, prevLastIdx = -1): number[] {
+  const order = Array.from({ length }, (_, i) => i);
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = order[i];
+    order[i] = order[j];
+    order[j] = tmp;
+  }
+  if (length > 1 && prevLastIdx >= 0 && order[0] === prevLastIdx) {
+    const swapIdx = 1 + Math.floor(Math.random() * (length - 1));
+    const tmp = order[0];
+    order[0] = order[swapIdx];
+    order[swapIdx] = tmp;
+  }
+  return order;
+}
+
+export function getLineHoldSec(textLength: number): number {
+  return Math.max(5.0, 5.0 + Math.max(0, textLength - 60) * 0.035);
+}
+
+const AURA_CORRUPT_SEC = 1.2;
 const GLITCH_GLYPHS = '#\\/|?*%_';
 
 // Palette strictly excludes red/rose (#FF3B5C, #f43f5e, #fda4af)
@@ -117,6 +181,7 @@ interface TearBar {
 let cachedGridW = 0;
 let cachedGridH = 0;
 let noiseFrames: HTMLCanvasElement[] | null = null;
+let warningNoiseFrames: HTMLCanvasElement[] | null = null;
 let maskCanvas: HTMLCanvasElement | null = null;
 let maskCtx: CanvasRenderingContext2D | null = null;
 let maskImgData: ImageData | null = null;
@@ -132,8 +197,12 @@ let bakedFrameIdx = -1;
 
 // Cached text metrics for AURA broadcast HUD (avoids per-frame layout/measureText)
 let cachedInstW = -1;
-let cachedBcastText = '';
-let cachedBcastW = 120;
+let cachedWrapMsgIdx = -1;
+let cachedWrapMaxW = -1;
+let cachedWrapLayout: { lines: ReadonlyArray<{ start: number; end: number }>; maxLineW: number } = {
+  lines: [],
+  maxLineW: 120,
+};
 
 const IS_LITTLE_ENDIAN =
   typeof Uint32Array !== 'undefined' &&
@@ -165,11 +234,21 @@ const STATIC_PALETTE_U32 = [
 let lastRoomId = -1;
 let lastWorldTime = -1;
 let lastDisplayReach = 0;
+let lastWasWarning = false;
 let retreatStartReach = 0;
+let retreatWasWarning = false;
 let retreatStartTime = -1;
 let nextTearAt = 0;
 let tearBars: TearBar[] = [];
 let rngState = 0x51a7c3d1;
+
+// AURA broadcast shuffled-deck playback state (visual-only)
+let bcastDeck: number[] = [];
+let bcastDeckPos = 0;
+let bcastLastMsgIdx = -1;
+let bcastLocalT = 0;
+let bcastLastWorldTime = -1;
+let bcastWasActive = false;
 
 // Reduced-motion media query tracking
 let reducedMotionInitialized = false;
@@ -290,15 +369,15 @@ function resolvePurgeState(params: PurgeStaticParams): {
       isWarning = true;
       tier = 0;
       const midStep = Math.max(1, Math.ceil(PURGE_STATIC_CONFIG.creepSteps * 0.55));
-      manualReach = (midStep / PURGE_STATIC_CONFIG.creepSteps) * PURGE_STATIC_CONFIG.reachT1;
-      previewBadge = `DEV: WARNING step ${midStep}/${PURGE_STATIC_CONFIG.creepSteps} (F9 / [ ])`;
+      manualReach = (midStep / PURGE_STATIC_CONFIG.creepSteps) * PURGE_STATIC_CONFIG.reachWarning;
+      previewBadge = `DEV: WARNING step ${midStep}/${PURGE_STATIC_CONFIG.creepSteps} (${manualReach.toFixed(2)}) (F9 / [ ])`;
     } else if (devPreviewMode === 'manual') {
       if (devManualStep < PURGE_STATIC_CONFIG.creepSteps) {
         isActive = false;
         isWarning = true;
         tier = 0;
-        manualReach = (devManualStep / PURGE_STATIC_CONFIG.creepSteps) * PURGE_STATIC_CONFIG.reachT1;
-        previewBadge = `DEV: CREEP ${devManualStep}/${PURGE_STATIC_CONFIG.creepSteps} (${manualReach.toFixed(2)}) ([ ])`;
+        manualReach = (devManualStep / PURGE_STATIC_CONFIG.creepSteps) * PURGE_STATIC_CONFIG.reachWarning;
+        previewBadge = `DEV: WARN ${devManualStep}/${PURGE_STATIC_CONFIG.creepSteps} (${manualReach.toFixed(2)}) ([ ])`;
       } else if (devManualStep === PURGE_STATIC_CONFIG.creepSteps) {
         isActive = true;
         isWarning = false;
@@ -327,10 +406,10 @@ function resolvePurgeState(params: PurgeStaticParams): {
   if (manualReach !== null) {
     targetReach = manualReach;
   } else if (isWarning) {
-    const { warningSeconds, creepSteps, reachT1 } = PURGE_STATIC_CONFIG;
+    const { warningSeconds, creepSteps, reachWarning } = PURGE_STATIC_CONFIG;
     const elapsed = Math.max(0, warningSeconds - params.purgeTimeLeft);
     const step = Math.min(creepSteps, Math.max(1, Math.floor((elapsed / warningSeconds) * creepSteps) + 1));
-    targetReach = (step / creepSteps) * reachT1;
+    targetReach = (step / creepSteps) * reachWarning;
   } else if (isActive) {
     const baseReach =
       tier >= 3
@@ -359,7 +438,7 @@ function resolvePurgeState(params: PurgeStaticParams): {
   return { isActive, isWarning, tier, targetReach, previewBadge };
 }
 
-function bakeNoiseFrame(gridW: number, gridH: number, seed: number): HTMLCanvasElement {
+function bakeNoiseFrame(gridW: number, gridH: number, seed: number, mutedWarning = false): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = gridW;
   canvas.height = gridH;
@@ -383,16 +462,30 @@ function bakeNoiseFrame(gridW: number, gridH: number, seed: number): HTMLCanvasE
     local ^= local >>> 17;
     local ^= local << 5;
     const pick = (local >>> 0) / 4294967296;
-    u32[i] =
-      pick < 0.30
-        ? c0
-        : pick < 0.56
-        ? c1
-        : pick < 0.78
-        ? c2
-        : pick < 0.92
-        ? c3
-        : c4;
+    if (mutedWarning) {
+      // Muted warning palette: keeps bright #ECE6D4 / #9FD8E8 accents sparse so walls and projectiles read clearly
+      u32[i] =
+        pick < 0.36
+          ? c0
+          : pick < 0.70
+          ? c1
+          : pick < 0.94
+          ? c2
+          : pick < 0.96
+          ? c3
+          : c4;
+    } else {
+      u32[i] =
+        pick < 0.30
+          ? c0
+          : pick < 0.56
+          ? c1
+          : pick < 0.78
+          ? c2
+          : pick < 0.92
+          ? c3
+          : c4;
+    }
   }
 
   ctx.putImageData(imgData, 0, 0);
@@ -404,6 +497,7 @@ function ensureGridCaches(gridW: number, gridH: number): void {
     cachedGridW === gridW &&
     cachedGridH === gridH &&
     noiseFrames &&
+    warningNoiseFrames &&
     maskCanvas &&
     maskCtx &&
     maskImgData &&
@@ -424,8 +518,11 @@ function ensureGridCaches(gridW: number, gridH: number): void {
   bakedFrameIdx = -1;
 
   noiseFrames = [];
+  warningNoiseFrames = [];
   for (let i = 0; i < NOISE_FRAME_COUNT; i++) {
-    noiseFrames.push(bakeNoiseFrame(gridW, gridH, 0x7c3b5519 ^ ((i + 1) * 0x9e3779b1)));
+    const seed = 0x7c3b5519 ^ ((i + 1) * 0x9e3779b1);
+    noiseFrames.push(bakeNoiseFrame(gridW, gridH, seed, false));
+    warningNoiseFrames.push(bakeNoiseFrame(gridW, gridH, seed ^ 0x2f6e2b1, true));
   }
 
   maskCanvas = document.createElement('canvas');
@@ -466,7 +563,12 @@ function ensureGridCaches(gridW: number, gridH: number): void {
  * once per discrete reach step change directly into reusable Uint32Array ImageData
  * buffers (zero Canvas2D fillStyle string parsing or per-pixel fillRect calls).
  */
-function bakeBayerMasksForReach(reach: number, gridW: number, gridH: number): void {
+function bakeBayerMasksForReach(
+  reach: number,
+  gridW: number,
+  gridH: number,
+  isWarningMode: boolean
+): void {
   if (!maskCtx || !darkenCtx || !maskImgData || !darkenImgData || !maskU32 || !darkenU32) return;
 
   maskU32.fill(0);
@@ -484,13 +586,20 @@ function bakeBayerMasksForReach(reach: number, gridW: number, gridH: number): vo
   const innerX = 1 - depthX;
   const innerY = 1 - depthY;
 
-  const darkHi = packRgba(11, 16, 32, Math.round(PURGE_STATIC_CONFIG.edgeDarkening * 255));
-  const darkMid = packRgba(11, 16, 32, Math.round(PURGE_STATIC_CONFIG.edgeDarkening * 0.7 * 255));
-  const darkLo = packRgba(11, 16, 32, Math.round(PURGE_STATIC_CONFIG.edgeDarkening * 0.4 * 255));
+  const peakDark = isWarningMode
+    ? PURGE_STATIC_CONFIG.warningEdgeDarkening
+    : PURGE_STATIC_CONFIG.edgeDarkening;
+  const peakOp = isWarningMode
+    ? PURGE_STATIC_CONFIG.warningEdgeOpacity
+    : PURGE_STATIC_CONFIG.edgeOpacity;
 
-  const maskHi = packRgba(255, 255, 255, Math.round(PURGE_STATIC_CONFIG.edgeOpacity * 255));
-  const maskMid = packRgba(255, 255, 255, Math.round(PURGE_STATIC_CONFIG.edgeOpacity * 0.78 * 255));
-  const maskLo = packRgba(255, 255, 255, Math.round(PURGE_STATIC_CONFIG.edgeOpacity * 0.55 * 255));
+  const darkHi = packRgba(11, 16, 32, Math.round(peakDark * 255));
+  const darkMid = packRgba(11, 16, 32, Math.round(peakDark * 0.7 * 255));
+  const darkLo = packRgba(11, 16, 32, Math.round(peakDark * 0.4 * 255));
+
+  const maskHi = packRgba(255, 255, 255, Math.round(peakOp * 255));
+  const maskMid = packRgba(255, 255, 255, Math.round(peakOp * 0.78 * 255));
+  const maskLo = packRgba(255, 255, 255, Math.round(peakOp * 0.55 * 255));
 
   for (let y = 0; y < gridH; y++) {
     const ny = Math.abs((y + 0.5 - halfH) / halfH);
@@ -627,62 +736,247 @@ function hashChar(idx: number, step: number): number {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
-function buildAuraBroadcastText(worldTime: number, reducedMotion: boolean): {
-  text: string;
+function getWrappedAuraLayout(
+  ctx: CanvasRenderingContext2D,
+  msgIdx: number,
+  full: string,
+  maxContentW: number
+): { lines: ReadonlyArray<{ start: number; end: number }>; maxLineW: number } {
+  if (cachedWrapMsgIdx === msgIdx && cachedWrapMaxW === maxContentW) {
+    return cachedWrapLayout;
+  }
+
+  const lines: Array<{ start: number; end: number }> = [];
+  const len = full.length;
+  let pos = 0;
+
+  // Tokenize words with exact [start, end) offsets in `full` so partial slicing
+  // preserves line breaks and words never jump between lines while typing out.
+  const words: Array<{ start: number; end: number }> = [];
+  while (pos < len) {
+    while (pos < len && full[pos] === ' ') pos++;
+    if (pos >= len) break;
+    const wStart = pos;
+    while (pos < len && full[pos] !== ' ') pos++;
+    words.push({ start: wStart, end: pos });
+  }
+
+  let lineStart = -1;
+  let lineEnd = -1;
+
+  for (const w of words) {
+    if (lineStart < 0) {
+      if (ctx.measureText(full.slice(w.start, w.end)).width <= maxContentW) {
+        lineStart = w.start;
+        lineEnd = w.end;
+      } else {
+        // Fallback character split for any single unbreakable token exceeding maxContentW
+        let segStart = w.start;
+        while (segStart < w.end) {
+          let segEnd = segStart + 1;
+          while (segEnd < w.end && ctx.measureText(full.slice(segStart, segEnd + 1)).width <= maxContentW) {
+            segEnd++;
+          }
+          lines.push({ start: segStart, end: segEnd });
+          segStart = segEnd;
+        }
+      }
+      continue;
+    }
+
+    const candidate = full.slice(lineStart, w.end);
+    if (ctx.measureText(candidate).width <= maxContentW) {
+      lineEnd = w.end;
+    } else {
+      lines.push({ start: lineStart, end: lineEnd });
+      if (ctx.measureText(full.slice(w.start, w.end)).width <= maxContentW) {
+        lineStart = w.start;
+        lineEnd = w.end;
+      } else {
+        let segStart = w.start;
+        while (segStart < w.end) {
+          let segEnd = segStart + 1;
+          while (segEnd < w.end && ctx.measureText(full.slice(segStart, segEnd + 1)).width <= maxContentW) {
+            segEnd++;
+          }
+          lines.push({ start: segStart, end: segEnd });
+          segStart = segEnd;
+        }
+        lineStart = -1;
+        lineEnd = -1;
+      }
+    }
+  }
+
+  if (lineStart >= 0) {
+    lines.push({ start: lineStart, end: lineEnd });
+  }
+  if (lines.length === 0) {
+    lines.push({ start: 0, end: 0 });
+  }
+
+  let maxLineW = 0;
+  for (const r of lines) {
+    const w = Math.ceil(ctx.measureText(full.slice(r.start, r.end)).width);
+    if (w > maxLineW) maxLineW = w;
+  }
+
+  cachedWrapMsgIdx = msgIdx;
+  cachedWrapMaxW = maxContentW;
+  cachedWrapLayout = { lines, maxLineW };
+  return cachedWrapLayout;
+}
+
+function getAuraMessageTimings(len: number): {
+  typeSec: number;
+  holdSec: number;
+  cycleSec: number;
+} {
+  const typeSec = Math.max(1.2, Math.min(2.6, len * 0.022));
+  const holdSec = getLineHoldSec(len);
+  return { typeSec, holdSec, cycleSec: typeSec + holdSec + AURA_CORRUPT_SEC };
+}
+
+function advanceAuraBroadcastDeck(worldTime: number): {
+  msgIdx: number;
+  localT: number;
+  typeSec: number;
+  holdSec: number;
+  cycleSec: number;
+} {
+  if (bcastDeck.length !== AURA_MESSAGES.length) {
+    bcastDeck = createShuffledOrder(AURA_MESSAGES.length, bcastLastMsgIdx);
+    bcastDeckPos = 0;
+    bcastLocalT = 0;
+  }
+
+  if (!bcastWasActive) {
+    bcastWasActive = true;
+    bcastLastWorldTime = worldTime;
+  } else {
+    const dt =
+      worldTime >= bcastLastWorldTime ? Math.min(0.25, worldTime - bcastLastWorldTime) : 0;
+    bcastLastWorldTime = worldTime;
+    bcastLocalT += dt;
+  }
+
+  let msgIdx = bcastDeck[bcastDeckPos] ?? 0;
+  let timings = getAuraMessageTimings(AURA_MESSAGES[msgIdx].length);
+
+  if (bcastLocalT >= timings.cycleSec) {
+    bcastLocalT -= timings.cycleSec;
+    bcastLastMsgIdx = msgIdx;
+    bcastDeckPos += 1;
+    if (bcastDeckPos >= bcastDeck.length) {
+      bcastDeck = createShuffledOrder(AURA_MESSAGES.length, bcastLastMsgIdx);
+      bcastDeckPos = 0;
+    }
+    msgIdx = bcastDeck[bcastDeckPos] ?? 0;
+    timings = getAuraMessageTimings(AURA_MESSAGES[msgIdx].length);
+    if (bcastLocalT >= timings.cycleSec) {
+      bcastLocalT = 0;
+    }
+  }
+
+  return {
+    msgIdx,
+    localT: bcastLocalT,
+    typeSec: timings.typeSec,
+    holdSec: timings.holdSec,
+    cycleSec: timings.cycleSec,
+  };
+}
+
+function buildAuraBroadcastLines(
+  ctx: CanvasRenderingContext2D,
+  worldTime: number,
+  reducedMotion: boolean,
+  maxContentW: number
+): {
+  lines: string[];
+  maxLineW: number;
   jitterX: number;
   ghostShift: number;
 } {
-  const msgIdx = Math.floor(worldTime / AURA_MSG_CYCLE_SEC) % AURA_MESSAGES.length;
+  const { msgIdx, localT, typeSec, holdSec, cycleSec } = advanceAuraBroadcastDeck(worldTime);
   const full = AURA_MESSAGES[msgIdx];
-  const localT = worldTime % AURA_MSG_CYCLE_SEC;
+  const layout = getWrappedAuraLayout(ctx, msgIdx, full, maxContentW);
 
   if (reducedMotion) {
-    return { text: full, jitterX: 0, ghostShift: 1 };
+    return {
+      lines: layout.lines.map((r) => full.slice(r.start, r.end)),
+      maxLineW: layout.maxLineW,
+      jitterX: 0,
+      ghostShift: 1,
+    };
   }
 
   const glitchStep = Math.floor(worldTime * PURGE_STATIC_CONFIG.stepFps);
 
-  if (localT < AURA_TYPE_END_SEC) {
-    const progress = localT / AURA_TYPE_END_SEC;
-    const stepProgress = Math.floor(progress * 16) / 16;
-    const visibleLen = Math.max(1, Math.min(full.length, Math.ceil(stepProgress * full.length)));
-    let out = full.slice(0, visibleLen);
-    if (visibleLen < full.length && full[visibleLen - 1] !== ' ') {
-      const gIdx = Math.floor(hashChar(visibleLen, glitchStep) * GLITCH_GLYPHS.length);
-      out = out.slice(0, -1) + GLITCH_GLYPHS[gIdx];
-    }
-    const jitter = hashChar(msgIdx, glitchStep) > 0.72 ? -1 : 0;
-    return { text: out, jitterX: jitter, ghostShift: 2 };
-  }
-
-  if (localT < AURA_HOLD_END_SEC) {
-    const jitter = hashChar(99, glitchStep) > 0.85 ? 1 : hashChar(101, glitchStep) > 0.9 ? -1 : 0;
-    return { text: full, jitterX: jitter, ghostShift: 1 };
-  }
-
-  const corruptRatio = (localT - AURA_HOLD_END_SEC) / (AURA_MSG_CYCLE_SEC - AURA_HOLD_END_SEC);
-  const steppedCorrupt = Math.floor(corruptRatio * 10) / 10;
-  let corrupted = '';
-  for (let i = 0; i < full.length; i++) {
-    const ch = full[i];
-    if (ch === ' ') {
-      corrupted += ' ';
-      continue;
-    }
-    const r = hashChar(i, glitchStep);
-    if (r < steppedCorrupt * 0.92) {
-      if (r < steppedCorrupt * 0.25) {
-        corrupted += ' ';
-      } else {
-        const gIdx = Math.floor(hashChar(i + 31, glitchStep) * GLITCH_GLYPHS.length);
-        corrupted += GLITCH_GLYPHS[gIdx];
+  if (localT < typeSec) {
+    const stepHz = 24;
+    const steppedT = Math.floor(localT * stepHz) / stepHz;
+    const visibleLen = Math.max(
+      1,
+      Math.min(full.length, Math.ceil((steppedT / typeSec) * full.length))
+    );
+    const outLines = layout.lines.map((r) => {
+      if (visibleLen <= r.start) return '';
+      const lineVisEnd = Math.min(r.end, visibleLen);
+      let slice = full.slice(r.start, lineVisEnd);
+      if (
+        visibleLen > r.start &&
+        visibleLen <= r.end &&
+        visibleLen < full.length &&
+        full[visibleLen - 1] !== ' ' &&
+        slice.length > 0
+      ) {
+        const gIdx = Math.floor(hashChar(visibleLen, glitchStep) * GLITCH_GLYPHS.length);
+        slice = slice.slice(0, -1) + GLITCH_GLYPHS[gIdx];
       }
-    } else {
-      corrupted += ch;
-    }
+      return slice;
+    });
+    const jitter = hashChar(msgIdx, glitchStep) > 0.72 ? -1 : 0;
+    return { lines: outLines, maxLineW: layout.maxLineW, jitterX: jitter, ghostShift: 2 };
   }
+
+  const holdEnd = typeSec + holdSec;
+  if (localT < holdEnd) {
+    const jitter = hashChar(99, glitchStep) > 0.85 ? 1 : hashChar(101, glitchStep) > 0.9 ? -1 : 0;
+    return {
+      lines: layout.lines.map((r) => full.slice(r.start, r.end)),
+      maxLineW: layout.maxLineW,
+      jitterX: jitter,
+      ghostShift: 1,
+    };
+  }
+
+  const corruptRatio = (localT - holdEnd) / Math.max(0.1, cycleSec - holdEnd);
+  const steppedCorrupt = Math.floor(corruptRatio * 10) / 10;
+  const outLines = layout.lines.map((r) => {
+    let corrupted = '';
+    for (let i = r.start; i < r.end; i++) {
+      const ch = full[i];
+      if (ch === ' ') {
+        corrupted += ' ';
+        continue;
+      }
+      const rand = hashChar(i, glitchStep);
+      if (rand < steppedCorrupt * 0.92) {
+        if (rand < steppedCorrupt * 0.25) {
+          corrupted += ' ';
+        } else {
+          const gIdx = Math.floor(hashChar(i + 31, glitchStep) * GLITCH_GLYPHS.length);
+          corrupted += GLITCH_GLYPHS[gIdx];
+        }
+      } else {
+        corrupted += ch;
+      }
+    }
+    return corrupted;
+  });
   const jitter = hashChar(7, glitchStep) > 0.5 ? 1 : -1;
-  return { text: corrupted, jitterX: jitter, ghostShift: 2 };
+  return { lines: outLines, maxLineW: layout.maxLineW, jitterX: jitter, ghostShift: 2 };
 }
 
 function drawAuraTransmission(
@@ -726,14 +1020,14 @@ function drawAuraTransmission(
   ctx.fillStyle = '#ECE6D4';
   ctx.fillText(instructionText, centerX, plateTop + plateH / 2 + 0.5);
 
-  const bcast = buildAuraBroadcastText(worldTime, reducedMotion);
   ctx.font = 'bold 11px "DotGothic16", "Silkscreen", monospace';
-  if (bcast.text !== cachedBcastText) {
-    cachedBcastText = bcast.text;
-    cachedBcastW = Math.ceil(ctx.measureText(bcast.text).width);
-  }
-  const bcastBoxW = Math.min(viewW - 24, Math.max(120, cachedBcastW + 18));
-  const bcastBoxH = 19;
+  const maxBoxW = Math.max(160, viewW - 24);
+  const maxContentW = Math.max(120, Math.min(540, maxBoxW - 22));
+  const bcast = buildAuraBroadcastLines(ctx, worldTime, reducedMotion, maxContentW);
+  const bcastBoxW = Math.min(maxBoxW, Math.max(120, bcast.maxLineW + 22));
+  const lineH = 15;
+  const padY = 4;
+  const bcastBoxH = padY * 2 + bcast.lines.length * lineH;
   const bcastX = Math.round(centerX - bcastBoxW / 2);
   const bcastY = plateTop + plateH + 4;
 
@@ -744,19 +1038,23 @@ function drawAuraTransmission(
   ctx.strokeRect(bcastX + 0.5, bcastY + 0.5, bcastBoxW - 1, bcastBoxH - 1);
 
   const tx = centerX + bcast.jitterX;
-  const ty = bcastY + bcastBoxH / 2 + 0.5;
+  for (let i = 0; i < bcast.lines.length; i++) {
+    const line = bcast.lines[i];
+    if (!line) continue;
+    const ty = bcastY + padY + lineH * (i + 0.5);
 
-  ctx.globalAlpha = 0.62;
-  ctx.fillStyle = '#9FD8E8';
-  ctx.fillText(bcast.text, tx - bcast.ghostShift, ty);
+    ctx.globalAlpha = 0.62;
+    ctx.fillStyle = '#9FD8E8';
+    ctx.fillText(line, tx - bcast.ghostShift, ty);
 
-  ctx.globalAlpha = 0.52;
-  ctx.fillStyle = '#A78BFA';
-  ctx.fillText(bcast.text, tx + bcast.ghostShift, ty + (bcast.ghostShift > 1 ? 1 : 0));
+    ctx.globalAlpha = 0.52;
+    ctx.fillStyle = '#A78BFA';
+    ctx.fillText(line, tx + bcast.ghostShift, ty + (bcast.ghostShift > 1 ? 1 : 0));
 
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = '#ECE6D4';
-  ctx.fillText(bcast.text, tx, ty);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ECE6D4';
+    ctx.fillText(line, tx, ty);
+  }
 
   if (import.meta.env.DEV && previewBadge) {
     ctx.font = 'bold 10px monospace';
@@ -791,8 +1089,8 @@ function drawDevBadge(
 }
 
 /**
- * UNDERLAY PASS: Drawn across the full canvas viewport AFTER floor, walls,
- * doors, props, and obstacles, and BEFORE enemies, bosses, the player,
+ * UNDERLAY PASS: Drawn across the full canvas viewport AFTER floor & ground
+ * hazards, and BEFORE doors, props, obstacles, enemies, bosses, the player,
  * projectiles, and ability effects.
  */
 export function renderPurgeStaticVignette(
@@ -813,17 +1111,21 @@ export function renderPurgeStaticVignette(
     nextTearAt = 0;
     if (lastDisplayReach > 0 && resolved.targetReach <= 0) {
       retreatStartReach = lastDisplayReach;
+      retreatWasWarning = lastWasWarning;
       retreatStartTime = worldTime;
     } else if (roomId !== lastRoomId && resolved.targetReach <= 0) {
       retreatStartReach = 0;
+      retreatWasWarning = false;
       retreatStartTime = -1;
       lastDisplayReach = 0;
+      lastWasWarning = false;
     }
   }
   lastRoomId = roomId;
   lastWorldTime = worldTime;
 
   let displayReach = resolved.targetReach;
+  let isWarningMode = resolved.isWarning && !resolved.isActive;
   let isRetreating = false;
 
   if (resolved.targetReach > 0) {
@@ -832,6 +1134,7 @@ export function renderPurgeStaticVignette(
   } else if (lastDisplayReach > 0 && retreatStartTime < 0) {
     // Purge just ended -> retreat in 4 quick discrete steps
     retreatStartReach = lastDisplayReach;
+    retreatWasWarning = lastWasWarning;
     retreatStartTime = worldTime;
   }
 
@@ -841,10 +1144,12 @@ export function renderPurgeStaticVignette(
     if (step >= RETREAT_STEPS) {
       displayReach = 0;
       retreatStartReach = 0;
+      retreatWasWarning = false;
       retreatStartTime = -1;
       tearBars = [];
     } else {
       isRetreating = true;
+      isWarningMode = retreatWasWarning;
       displayReach = retreatStartReach * ((RETREAT_STEPS - step) / RETREAT_STEPS);
     }
   }
@@ -856,14 +1161,16 @@ export function renderPurgeStaticVignette(
   ensureGridCaches(gridW, gridH);
 
   lastDisplayReach = displayReach;
+  lastWasWarning = isWarningMode;
   if (displayReach <= 0.001) return;
 
-  if (!noiseFrames || !maskCanvas || !darkenCanvas || !composedCanvas || !composedCtx) return;
+  const activeNoise = isWarningMode ? warningNoiseFrames : noiseFrames;
+  if (!activeNoise || !maskCanvas || !darkenCanvas || !composedCanvas || !composedCtx) return;
 
-  const reachKey = Math.round(displayReach * 1000);
+  const reachKey = Math.round(displayReach * 1000) * 2 + (isWarningMode ? 1 : 0);
   if (reachKey !== bakedReachKey) {
     bakedReachKey = reachKey;
-    bakeBayerMasksForReach(displayReach, gridW, gridH);
+    bakeBayerMasksForReach(displayReach, gridW, gridH, isWarningMode);
     bakedFrameIdx = -1;
   }
 
@@ -875,7 +1182,7 @@ export function renderPurgeStaticVignette(
     bakedFrameIdx = frameIdx;
     composedCtx.clearRect(0, 0, gridW, gridH);
     composedCtx.globalCompositeOperation = 'source-over';
-    composedCtx.drawImage(noiseFrames[frameIdx], 0, 0);
+    composedCtx.drawImage(activeNoise[frameIdx], 0, 0);
     composedCtx.globalCompositeOperation = 'destination-in';
     composedCtx.drawImage(maskCanvas, 0, 0);
     composedCtx.globalCompositeOperation = 'source-over';
@@ -889,8 +1196,8 @@ export function renderPurgeStaticVignette(
   ctx.drawImage(composedCanvas, 0, 0, gridW * blockPx, gridH * blockPx);
   ctx.restore();
 
-  // Edge-only narrow tear bars (disabled in reduced motion and during retreat)
-  if (!prefersReducedMotion && !isRetreating) {
+  // Edge-only narrow tear bars (active Purge only; disabled during warning, reduced motion, and retreat)
+  if (!prefersReducedMotion && !isRetreating && !isWarningMode) {
     updateAndDrawEdgeTearBars(ctx, viewW, viewH, gridW, gridH, blockPx, worldTime, displayReach);
   }
 }
@@ -918,8 +1225,11 @@ export function renderPurgeStaticOverlay(
       prefersReducedMotion,
       resolved.previewBadge
     );
-  } else if (import.meta.env.DEV && resolved.previewBadge) {
-    drawDevBadge(ctx, params.viewW, params.viewArenaY, resolved.previewBadge);
+  } else {
+    bcastWasActive = false;
+    if (import.meta.env.DEV && resolved.previewBadge) {
+      drawDevBadge(ctx, params.viewW, params.viewArenaY, resolved.previewBadge);
+    }
   }
 }
 

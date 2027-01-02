@@ -40,7 +40,7 @@ const CLASS_KIT_BREAKDOWNS: Record<ActiveClassId, ClassKitBreakdown> = {
   },
   firewall: {
     shortBlurb:
-      'Heavy-chassis breacher. Absorb attacks behind Aegis Barricades, slam packs with Breach Ram, and fire molten rounds.',
+      'Heavy-chassis frontliner. Absorb attacks behind Aegis Barricades, slam packs with Breach Ram, and fire molten rounds.',
     activeName: 'Aegis Barricade',
     activeDesc: 'Hard-light shield wall that blocks projectiles & absorbs melee hits into Kinetic Stacks.',
     superName: 'Lockdown Protocol',
@@ -371,12 +371,14 @@ export function MasteryLockersOverlay({
               <h2 className="ms-header truncate text-base font-bold uppercase tracking-wider text-[var(--ui-text)] sm:text-lg">
                 {cardDef?.name ?? masteryDef.name}
               </h2>
-              <span
-                className="hidden text-xs uppercase tracking-wider sm:inline"
-                style={{ color: masteryDef.color }}
-              >
-                {cardDef?.subtitle}
-              </span>
+              {cardDef?.subtitle && (
+                <span
+                  className="hidden text-xs uppercase tracking-wider sm:inline"
+                  style={{ color: masteryDef.color }}
+                >
+                  {cardDef.subtitle}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -767,14 +769,20 @@ export function MasteryLockersOverlay({
                       : undefined,
                 }}
               >
-                {/* Top row: subtitle + mastered tag */}
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span
-                    className="text-[11px] font-bold uppercase tracking-wider"
-                    style={{ color: masteryDef.color }}
-                  >
-                    {cardDef?.subtitle}
-                  </span>
+                {/* Top row: optional subtitle + mastered tag */}
+                <div
+                  className={`flex w-full items-center gap-2 ${
+                    cardDef?.subtitle ? 'justify-between' : 'justify-end'
+                  }`}
+                >
+                  {cardDef?.subtitle && (
+                    <span
+                      className="text-[11px] font-bold uppercase tracking-wider"
+                      style={{ color: masteryDef.color }}
+                    >
+                      {cardDef.subtitle}
+                    </span>
+                  )}
                   {isMastered ? (
                     <span
                       className="ui-tag px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider"

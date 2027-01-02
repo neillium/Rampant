@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActionDeck } from './components/ActionDeck';
 import { CollectionScreen } from './components/CollectionScreen';
 import { ExtractionOverlay } from './components/ExtractionOverlay';
@@ -501,7 +501,15 @@ export default function App() {
     const menuOrigin = engineRef.current?.getMenuOrigin() ?? 'launch_menu';
     music.setArea(resolveMusicArea(hud, menuOrigin));
     music.setDucked(hud.phase === 'paused');
-  }, [hud.phase, hud.bossKind, hud.bossHp, hud.isExtracting, hud.sectorPurgeActive]);
+  }, [
+    hud.phase,
+    hud.bossKind,
+    hud.bossHp,
+    hud.isExtracting,
+    hud.sectorPurgeActive,
+    hud.isBonusRoom,
+    hud.gameMode,
+  ]);
 
   const handleToggleMute = useCallback(() => {
     sound.unlock();
@@ -889,18 +897,20 @@ export default function App() {
             )
           )}
 
-          {/* Queued compact reward card above bottom HUD (non-blocking, pauses in menus/pause) */}
+          {/* Queued compact reward card: bottom-right inside HUD band on sm+, top-right below top HUD on narrow screens */}
           {hud.phase === 'playing' && hud.activeRewardCard && (hud.rewardCardOpacity ?? 0) > 0 && (
             <div
               aria-live="polite"
-              className="pointer-events-none fixed left-1/2 z-20 -translate-x-1/2 px-3"
-              style={{
-                bottom: `${bottomInset}px`,
-                opacity: hud.rewardCardOpacity ?? 0,
-              }}
+              className="pointer-events-none fixed right-4 top-[var(--reward-top)] z-20 sm:top-auto sm:bottom-3 sm:pb-[env(safe-area-inset-bottom)]"
+              style={
+                {
+                  '--reward-top': `${topInset + 6}px`,
+                  opacity: hud.rewardCardOpacity ?? 0,
+                } as CSSProperties
+              }
             >
               <div
-                className="flex max-w-[320px] items-center gap-2 rounded-none border-2 bg-[#060910] px-2.5 py-1.5 font-mono shadow-[2px_2px_0_#0B1020]"
+                className="flex max-w-[min(320px,calc(100vw-2rem))] items-center gap-2 rounded-none border-2 bg-[#060910] px-2.5 py-1.5 font-mono shadow-[2px_2px_0_#0B1020]"
                 style={{ borderColor: hud.activeRewardCard.color }}
               >
                 <div

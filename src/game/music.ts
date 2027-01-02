@@ -5,6 +5,7 @@ export type MusicArea =
   | 'hub'
   | 'explore'
   | 'anomaly'
+  | 'endless'
   | 'purge'
   | 'boss'
   | 'extraction'
@@ -21,6 +22,22 @@ const COMBAT_TRACK: MusicTrackConfig = {
   baseVolume: 0.46,
 };
 
+export const EXPLORATION_MUSIC_TRACKS: readonly MusicTrackConfig[] = [
+  COMBAT_TRACK,
+  {
+    src: '/assets/aistudio/Anatomy_of_Silence_cd9afeed.mp3',
+    baseVolume: 0.46,
+  },
+  {
+    src: '/assets/aistudio/Beneath_the_Ancient_Skeleton_c5dfc59c.mp3',
+    baseVolume: 0.46,
+  },
+  {
+    src: '/assets/aistudio/The_Obsidian_Vault_f09fa74b.mp3',
+    baseVolume: 0.46,
+  },
+];
+
 export const MUSIC_TRACKS: Partial<Record<MusicArea, MusicTrackConfig>> = {
   title: {
     src: '/assets/aistudio/Abandoned_Sector_d6eaa736.mp3',
@@ -32,6 +49,7 @@ export const MUSIC_TRACKS: Partial<Record<MusicArea, MusicTrackConfig>> = {
   },
   explore: COMBAT_TRACK,
   anomaly: COMBAT_TRACK,
+  endless: COMBAT_TRACK,
   purge: COMBAT_TRACK,
   boss: COMBAT_TRACK,
   extraction: COMBAT_TRACK,
@@ -50,6 +68,8 @@ export function resolveMusicArea(
     | 'bossHp'
     | 'isExtracting'
     | 'sectorPurgeActive'
+    | 'isBonusRoom'
+    | 'gameMode'
   >,
   menuOrigin: 'hub' | 'launch_menu'
 ): MusicArea {
@@ -69,9 +89,27 @@ export function resolveMusicArea(
   if (phase === 'gameover') return 'gameover';
 
   if (hud.bossKind && hud.bossHp > 0) return 'boss';
-  if (hud.isExtracting || phase === 'extraction') return 'extraction';
+  if (hud.isExtracting) return 'extraction';
+  if (hud.isBonusRoom) return 'endless';
+  if (phase === 'extraction') return 'extraction';
   if (hud.sectorPurgeActive) return 'purge';
+  if (hud.gameMode === 'gauntlet') return 'endless';
   return 'explore';
+}
+
+function isPlaylistArea(area: MusicArea | null): boolean {
+  return area === 'explore' || area === 'anomaly' || area === 'endless';
+}
+
+function shuffleTracks(tracks: readonly MusicTrackConfig[]): MusicTrackConfig[] {
+  const copy = [...tracks];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
 }
 
 interface ActiveSlot {
@@ -80,6 +118,7 @@ interface ActiveSlot {
   audio: HTMLAudioElement;
   fadeFactor: number;
   fadeTarget: number;
+  onEnded?: () => void;
 }
 
 class MusicEngine {
@@ -88,6 +127,9 @@ class MusicEngine {
   private fadingOut: ActiveSlot[] = [];
   private rafId: number | null = null;
   private lastTickAt = 0;
+
+  private explorationQueue: MusicTrackConfig[] = [];
+  private lastExplorationSrc: string | null = null;
 
   private masterMuted = false;
   private enabled = true;
@@ -196,19 +238,71 @@ class MusicEngine {
     this.ensureTicking();
   }
 
+  private pickNextExplorationTrack(avoidSrc?: string | null): MusicTrackConfig {
+    if (this.explorationQueue.length === 0) {
+      this.explorationQueue = shuffleTracks(EXPLORATION_MUSIC_TRACKS);
+      const lastAvoid = avoidSrc ?? this.lastExplorationSrc;
+      if (
+        this.explorationQueue.length > 1 &&
+        lastAvoid &&
+        this.explorationQueue[this.explorationQueue.length - 1]?.src === lastAvoid
+      ) {
+        const lastIdx = this.explorationQueue.length - 1;
+        const first = this.explorationQueue[0];
+        this.explorationQueue[0] = this.explorationQueue[lastIdx];
+        this.explorationQueue[lastIdx] = first;
+      }
+    }
+
+    let next = this.explorationQueue.pop()!;
+    if (avoidSrc && next.src === avoidSrc && EXPLORATION_MUSIC_TRACKS.length > 1) {
+      if (this.explorationQueue.length === 0) {
+        this.explorationQueue = shuffleTracks(
+          EXPLORATION_MUSIC_TRACKS.filter((t) => t.src !== avoidSrc)
+        );
+      }
+      const alt = this.explorationQueue.pop();
+      if (alt) {
+        this.explorationQueue.unshift(next);
+        next = alt;
+      }
+    }
+
+    this.lastExplorationSrc = next.src;
+    return next;
+  }
+
+  private resolveTrackForArea(area: MusicArea): MusicTrackConfig | undefined {
+    if (isPlaylistArea(area)) {
+      return this.pickNextExplorationTrack(this.active?.src ?? null);
+    }
+    return MUSIC_TRACKS[area];
+  }
+
+  private hasTrackForArea(area: MusicArea | null): boolean {
+    if (!area) return false;
+    return isPlaylistArea(area) || Boolean(MUSIC_TRACKS[area]);
+  }
+
   public setArea(area: MusicArea): void {
     if (this.currentArea === area) return;
     this.currentArea = area;
-    const track = MUSIC_TRACKS[area];
+    const track = this.resolveTrackForArea(area);
 
     if (!track) {
       this.fadeOutActive();
       return;
     }
 
+    this.activateTrack(track, !isPlaylistArea(area));
+  }
+
+  private activateTrack(track: MusicTrackConfig, shouldLoop: boolean): void {
     if (this.active && this.active.src === track.src) {
       this.active.baseVolume = track.baseVolume ?? 0.5;
       this.active.fadeTarget = 1;
+      this.active.audio.loop = shouldLoop;
+      this.bindEndedHandler(this.active, shouldLoop);
       if (this.shouldPlayAudio() && this.active.audio.paused) {
         this.tryPlay(this.active);
       }
@@ -223,6 +317,8 @@ class MusicEngine {
       const [recovered] = this.fadingOut.splice(existingIdx, 1);
       recovered.baseVolume = track.baseVolume ?? 0.5;
       recovered.fadeTarget = 1;
+      recovered.audio.loop = shouldLoop;
+      this.bindEndedHandler(recovered, shouldLoop);
       this.active = recovered;
       if (this.shouldPlayAudio() && recovered.audio.paused) {
         this.tryPlay(recovered);
@@ -233,7 +329,7 @@ class MusicEngine {
 
     if (typeof Audio === 'undefined') return;
     const audio = new Audio(track.src);
-    audio.loop = true;
+    audio.loop = shouldLoop;
     audio.preload = 'auto';
     audio.volume = 0;
 
@@ -244,12 +340,43 @@ class MusicEngine {
       fadeFactor: 0,
       fadeTarget: 1,
     };
+    this.bindEndedHandler(slot, shouldLoop);
     this.active = slot;
 
     if (this.shouldPlayAudio()) {
       this.tryPlay(slot);
     }
     this.ensureTicking();
+  }
+
+  private bindEndedHandler(slot: ActiveSlot, shouldLoop: boolean): void {
+    this.detachEndedHandler(slot);
+    if (shouldLoop) return;
+    const onEnded = () => {
+      if (this.active !== slot) return;
+      if (!isPlaylistArea(this.currentArea)) return;
+      const finished = this.active;
+      this.active = null;
+      this.disposeSlot(finished);
+      const nextTrack = this.pickNextExplorationTrack(finished.src);
+      this.activateTrack(nextTrack, false);
+    };
+    slot.onEnded = onEnded;
+    slot.audio.addEventListener('ended', onEnded);
+  }
+
+  private detachEndedHandler(slot: ActiveSlot): void {
+    if (slot.onEnded) {
+      slot.audio.removeEventListener('ended', slot.onEnded);
+      slot.onEnded = undefined;
+    }
+  }
+
+  private disposeSlot(slot: ActiveSlot): void {
+    this.detachEndedHandler(slot);
+    slot.audio.pause();
+    slot.audio.removeAttribute('src');
+    slot.audio.load();
   }
 
   private shouldPlayAudio(): boolean {
@@ -279,6 +406,7 @@ class MusicEngine {
 
   private fadeOutActive(): void {
     if (!this.active) return;
+    this.detachEndedHandler(this.active);
     this.active.fadeTarget = 0;
     this.fadingOut.push(this.active);
     this.active = null;
@@ -304,8 +432,8 @@ class MusicEngine {
         this.tryPlay(this.active);
       }
       this.ensureTicking();
-    } else if (this.currentArea && MUSIC_TRACKS[this.currentArea]) {
-      const area = this.currentArea;
+    } else if (this.hasTrackForArea(this.currentArea)) {
+      const area = this.currentArea!;
       this.currentArea = null;
       this.setArea(area);
     }
@@ -370,9 +498,7 @@ class MusicEngine {
         remainingFades.push(slot);
         needsMoreFrames = true;
       } else {
-        slot.audio.pause();
-        slot.audio.removeAttribute('src');
-        slot.audio.load();
+        this.disposeSlot(slot);
       }
     }
     this.fadingOut = remainingFades;

@@ -731,6 +731,177 @@ export function renderPixelAnomalyDoorBadge(
   ctx.restore();
 }
 
+// ==================== 2B) BOSS-PATH FLOOR CHEVRON PLATES (" >>> ") ====================
+export interface SectorDoorFloorChevronParams {
+  dir: Direction;
+  rect: { x: number; y: number; w: number; h: number };
+  lit: boolean;
+  worldTime: number;
+  artPx: number;
+  reducedMotion?: boolean;
+}
+
+const FLOOR_CHEVRON_W = 15;
+const FLOOR_CHEVRON_H = 19;
+
+function buildCanonicalNorthFloorChevronPlate(
+  lit: boolean,
+  pulseFrame: 0 | 1 | 2 | 'steady'
+): PixelGrid {
+  const g = makeGrid(FLOOR_CHEVRON_W, FLOOR_CHEVRON_H);
+
+  // Chamfered 15 x 19 art-px recessed floor plate
+  for (let y = 0; y < FLOOR_CHEVRON_H; y++) {
+    for (let x = 0; x < FLOOR_CHEVRON_W; x++) {
+      const isExtremeCorner =
+        (x === 0 || x === FLOOR_CHEVRON_W - 1) &&
+        (y === 0 || y === FLOOR_CHEVRON_H - 1);
+      if (isExtremeCorner) continue;
+
+      const isChamfer =
+        ((x === 1 || x === FLOOR_CHEVRON_W - 2) && (y === 0 || y === FLOOR_CHEVRON_H - 1)) ||
+        ((x === 0 || x === FLOOR_CHEVRON_W - 1) && (y === 1 || y === FLOOR_CHEVRON_H - 2));
+      const isOuterEdge =
+        x === 0 || x === FLOOR_CHEVRON_W - 1 || y === 0 || y === FLOOR_CHEVRON_H - 1;
+
+      if (isChamfer || isOuterEdge) {
+        setPx(g, x, y, OUTLINE);
+        continue;
+      }
+
+      const isInnerRim =
+        x === 1 || x === FLOOR_CHEVRON_W - 2 || y === 1 || y === FLOOR_CHEVRON_H - 2;
+      if (lit) {
+        setPx(g, x, y, isInnerRim ? '#7A1F33' : '#14101D');
+      } else {
+        setPx(g, x, y, isInnerRim ? '#1E293B' : '#0F172A');
+      }
+    }
+  }
+
+  // Corner bolts / side trim ticks
+  const boltCol = lit ? '#F59E0B' : '#334155';
+  setPx(g, 2, 2, boltCol);
+  setPx(g, 12, 2, boltCol);
+  setPx(g, 2, 16, boltCol);
+  setPx(g, 12, 16, boltCol);
+  if (lit) {
+    for (const ny of [5, 10, 14]) {
+      setPx(g, 1, ny, '#F59E0B');
+      setPx(g, 13, ny, '#F59E0B');
+    }
+  } else {
+    for (const ny of [5, 10, 14]) {
+      setPx(g, 1, ny, '#334155');
+      setPx(g, 13, ny, '#334155');
+    }
+  }
+
+  // Three stacked chevrons pointing UP (toward North doorway at y = 0).
+  // Order cIdx = 0 (bottom, interior side) -> 1 (mid) -> 2 (top, doorway side)
+  // so the 3-frame chase travels into the doorway.
+  const yTips = [12, 7, 2] as const;
+  for (let cIdx = 0; cIdx < 3; cIdx++) {
+    const yt = yTips[cIdx];
+    const isHot = lit && (pulseFrame === 'steady' || pulseFrame === cIdx);
+
+    const outerPts: ReadonlyArray<[number, number]> = [
+      [7, yt],
+      [6, yt + 1],
+      [8, yt + 1],
+      [5, yt + 2],
+      [9, yt + 2],
+      [4, yt + 3],
+      [10, yt + 3],
+    ];
+    const innerPts: ReadonlyArray<[number, number]> = [
+      [7, yt + 1],
+      [6, yt + 2],
+      [8, yt + 2],
+      [5, yt + 3],
+      [9, yt + 3],
+    ];
+
+    // Recessed shadow directly beneath each chevron arm
+    for (const [sx, sy] of innerPts) {
+      setPx(g, sx, sy + 1, OUTLINE);
+    }
+
+    if (!lit) {
+      for (const [px, py] of outerPts) setPx(g, px, py, '#334155');
+      for (const [px, py] of innerPts) setPx(g, px, py, '#1E293B');
+    } else if (isHot) {
+      for (const [px, py] of outerPts) setPx(g, px, py, '#FF3B5C');
+      for (const [px, py] of innerPts) setPx(g, px, py, '#F59E0B');
+      setPx(g, 7, yt, '#ECE6D4');
+    } else {
+      for (const [px, py] of outerPts) setPx(g, px, py, '#7A1F33');
+      for (const [px, py] of innerPts) setPx(g, px, py, '#92400E');
+      setPx(g, 7, yt, '#F59E0B');
+    }
+  }
+
+  return g;
+}
+
+function getFloorChevronPlateSprite(
+  dir: Direction,
+  lit: boolean,
+  pulseFrame: 0 | 1 | 2 | 'steady'
+): HTMLCanvasElement | null {
+  const key = `fchev|${dir}|${lit ? `lit_${pulseFrame}` : 'unlit'}`;
+  const cached = doorSpriteCache.get(key);
+  if (cached) return cached;
+
+  const northGrid = buildCanonicalNorthFloorChevronPlate(lit, pulseFrame);
+  const oriented = orientNorthGrid(northGrid, dir);
+  const baked = bakeGridToCanvas(oriented);
+  if (baked) doorSpriteCache.set(key, baked);
+  return baked;
+}
+
+export function renderSectorDoorFloorChevronPlate(
+  ctx: CanvasRenderingContext2D,
+  params: SectorDoorFloorChevronParams
+): void {
+  const artPx = Math.max(1, Math.round(params.artPx));
+  const pulseFrame: 0 | 1 | 2 | 'steady' = !params.lit
+    ? 'steady'
+    : params.reducedMotion
+      ? 'steady'
+      : ((Math.floor(params.worldTime * 3) % 3) as 0 | 1 | 2);
+
+  const sprite = getFloorChevronPlateSprite(params.dir, params.lit, pulseFrame);
+  if (!sprite) return;
+
+  const drawW = sprite.width * artPx;
+  const drawH = sprite.height * artPx;
+  const { rect, dir } = params;
+  const gap = 2 * artPx;
+
+  let dx = rect.x;
+  let dy = rect.y;
+  if (dir === 'north') {
+    dx = Math.round(rect.x + rect.w * 0.5 - drawW * 0.5);
+    dy = Math.round(rect.y + rect.h + gap);
+  } else if (dir === 'south') {
+    dx = Math.round(rect.x + rect.w * 0.5 - drawW * 0.5);
+    dy = Math.round(rect.y - drawH - gap);
+  } else if (dir === 'west') {
+    dx = Math.round(rect.x + rect.w + gap);
+    dy = Math.round(rect.y + rect.h * 0.5 - drawH * 0.5);
+  } else {
+    dx = Math.round(rect.x - drawW - gap);
+    dy = Math.round(rect.y + rect.h * 0.5 - drawH * 0.5);
+  }
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.globalAlpha = params.lit ? 0.96 : 0.52;
+  ctx.drawImage(sprite, dx, dy, drawW, drawH);
+  ctx.restore();
+}
+
 // ==================== 3) HUB FACTION DOOR KIT (CANONICAL NORTH = 44 x 12 ART PX) ====================
 // Derived from the same door kit & orientation transposition helper:
 //   Hub door rect is 76 x 18 CSS px = 38 x 9 art px.

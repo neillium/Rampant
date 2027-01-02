@@ -24,6 +24,7 @@ const TUNER_LINES: Partial<Record<TutorialPromptStep, string>> = {
   r2_crate: "Crate's sitting right there. Stand in the ring to crack it.",
   r3_terminal:
     'That there is a Terminal. Stay within range to hack it. Expect some resistance when you collect the data.',
+  door_open: "Door's open. Head on through.",
   r4_entry:
     "Looks like you made it to the end. Good work down there. Hop in the datastream and I'll pull your tether up!",
   r4_purge:

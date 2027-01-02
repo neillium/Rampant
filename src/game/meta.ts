@@ -55,6 +55,35 @@ export const ONBOARDING_FACTION_ROOMS: readonly OnboardingFactionRoom[] = [
   'chorus',
 ] as const;
 
+export type OnboardingHubMarkerId =
+  | 'tuner'
+  | 'door_menders'
+  | 'door_harvest'
+  | 'door_chorus'
+  | 'menders_cradle'
+  | 'harvest_bench'
+  | 'chorus_spire'
+  | 'archive'
+  | 'tether_portal'
+  | 'collections'
+  | 'upgrades'
+  | 'lockers';
+
+export const ONBOARDING_HUB_MARKER_IDS: readonly OnboardingHubMarkerId[] = [
+  'tuner',
+  'door_menders',
+  'door_harvest',
+  'door_chorus',
+  'menders_cradle',
+  'harvest_bench',
+  'chorus_spire',
+  'archive',
+  'tether_portal',
+  'collections',
+  'upgrades',
+  'lockers',
+] as const;
+
 function normalizeOnboardingVisitedFactions(val: unknown): OnboardingFactionRoom[] {
   if (!Array.isArray(val)) return [];
   const seen = new Set<OnboardingFactionRoom>();
@@ -64,6 +93,18 @@ function normalizeOnboardingVisitedFactions(val: unknown): OnboardingFactionRoom
     }
   }
   return ONBOARDING_FACTION_ROOMS.filter((id) => seen.has(id));
+}
+
+export function normalizeOnboardingUsedHubObjects(val: unknown): OnboardingHubMarkerId[] {
+  if (!Array.isArray(val)) return [];
+  const valid = new Set<string>(ONBOARDING_HUB_MARKER_IDS);
+  const seen = new Set<OnboardingHubMarkerId>();
+  for (const item of val) {
+    if (typeof item === 'string' && valid.has(item)) {
+      seen.add(item as OnboardingHubMarkerId);
+    }
+  }
+  return ONBOARDING_HUB_MARKER_IDS.filter((id) => seen.has(id));
 }
 
 function isValidOnboardingStep(val: unknown): val is OnboardingStep {
@@ -195,6 +236,7 @@ export interface MetaProgress {
   selectedLoadout: LoadoutSelection;
   onboardingStep: OnboardingStep;
   onboardingVisitedFactions: OnboardingFactionRoom[];
+  onboardingUsedHubObjects: OnboardingHubMarkerId[];
 }
 
 const META_STORAGE_KEY = 'astral_shaman_meta_v1';
@@ -248,6 +290,7 @@ export function createDefaultMeta(): MetaProgress {
     selectedLoadout: createEmptyLoadout(),
     onboardingStep: 'tutorial_run',
     onboardingVisitedFactions: [],
+    onboardingUsedHubObjects: [],
   };
 }
 
@@ -398,6 +441,47 @@ export function loadMetaProgress(): MetaProgress {
         highestDifficultyUnlocked,
         normalizeDifficultyTier(parsed.selectedDifficultyTier)
       ) as DifficultyTier;
+      const resolvedOnboardingStep: OnboardingStep = isValidOnboardingStep(parsed.onboardingStep)
+        ? parsed.onboardingStep
+        : hasAnyExistingProgress(parsed)
+        ? 'done'
+        : 'tutorial_run';
+      const resolvedVisitedFactions = normalizeOnboardingVisitedFactions(
+        parsed.onboardingVisitedFactions
+      );
+      let onboardingUsedHubObjects: OnboardingHubMarkerId[];
+      if (Array.isArray(parsed.onboardingUsedHubObjects)) {
+        onboardingUsedHubObjects = normalizeOnboardingUsedHubObjects(
+          parsed.onboardingUsedHubObjects
+        );
+      } else if (resolvedOnboardingStep === 'done') {
+        // Players who already finished onboarding before this update get no new markers.
+        onboardingUsedHubObjects = [...ONBOARDING_HUB_MARKER_IDS];
+      } else if (resolvedOnboardingStep === 'core_terminal') {
+        onboardingUsedHubObjects = [
+          'tuner',
+          'door_menders',
+          'door_harvest',
+          'door_chorus',
+          'menders_cradle',
+          'harvest_bench',
+          'chorus_spire',
+        ];
+      } else if (resolvedOnboardingStep === 'faction_tour') {
+        const legacyUsed: OnboardingHubMarkerId[] = ['tuner'];
+        if (resolvedVisitedFactions.includes('menders')) {
+          legacyUsed.push('door_menders', 'menders_cradle');
+        }
+        if (resolvedVisitedFactions.includes('harvest')) {
+          legacyUsed.push('door_harvest', 'harvest_bench');
+        }
+        if (resolvedVisitedFactions.includes('chorus')) {
+          legacyUsed.push('door_chorus', 'chorus_spire');
+        }
+        onboardingUsedHubObjects = legacyUsed;
+      } else {
+        onboardingUsedHubObjects = [];
+      }
       return {
         bankedShards: Number.isFinite(banked) && banked > 0 ? Math.floor(banked) : 0,
         upgrades,
@@ -439,14 +523,9 @@ export function loadMetaProgress(): MetaProgress {
           normalizeLoadoutSelection(parsed.selectedLoadout),
           Number.isFinite(banked) && banked > 0 ? Math.floor(banked) : 0
         ).selection,
-        onboardingStep: isValidOnboardingStep(parsed.onboardingStep)
-          ? parsed.onboardingStep
-          : hasAnyExistingProgress(parsed)
-          ? 'done'
-          : 'tutorial_run',
-        onboardingVisitedFactions: normalizeOnboardingVisitedFactions(
-          parsed.onboardingVisitedFactions
-        ),
+        onboardingStep: resolvedOnboardingStep,
+        onboardingVisitedFactions: resolvedVisitedFactions,
+        onboardingUsedHubObjects,
       };
     }
 
@@ -458,6 +537,9 @@ export function loadMetaProgress(): MetaProgress {
       const meta = createDefaultMeta();
       meta.bankedShards = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
       meta.onboardingStep = meta.bankedShards > 0 ? 'done' : 'tutorial_run';
+      if (meta.onboardingStep === 'done') {
+        meta.onboardingUsedHubObjects = [...ONBOARDING_HUB_MARKER_IDS];
+      }
       saveMetaProgress(meta);
       return meta;
     }
@@ -532,6 +614,9 @@ export function saveMetaProgress(meta: MetaProgress): void {
         : 'tutorial_run',
       onboardingVisitedFactions: normalizeOnboardingVisitedFactions(
         meta.onboardingVisitedFactions
+      ),
+      onboardingUsedHubObjects: normalizeOnboardingUsedHubObjects(
+        meta.onboardingUsedHubObjects
       ),
     };
     localStorage.setItem(META_STORAGE_KEY, JSON.stringify(clean));

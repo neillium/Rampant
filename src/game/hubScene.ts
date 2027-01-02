@@ -72,12 +72,17 @@ import {
   getHarvestRoomArena,
   getMendersRoomArena,
   isHubInteractableAllowed,
+  type HubInteractableId,
   type HubInteractableInstance,
   type HubRect,
   type HubRoomId,
   type HubTargetTab,
 } from './hubObjects';
-import type { OnboardingFactionRoom, OnboardingStep } from './meta';
+import type {
+  OnboardingFactionRoom,
+  OnboardingHubMarkerId,
+  OnboardingStep,
+} from './meta';
 import {
   drawArchiveTerminal,
   drawChorusSpireItem,
@@ -94,12 +99,13 @@ import {
   drawMotherTetherPillarAndShard,
   drawTetherPortal,
   drawUpgradesTerminal,
+  getHubActivePromptLayout,
+  getHubDoorSignBounds,
 } from './hubRenderer';
 import {
   buildHubTunerInteractable,
   drawHubObjectiveMarker,
   drawHubTuner,
-  drawHubTunerMarker,
   getHubTunerPlacement,
   preloadTunerSprites,
   type HubTunerPlacement,
@@ -193,6 +199,7 @@ export interface HubState {
   onboardingStep: OnboardingStep;
   tunerDialogueActive: boolean;
   visitedFactions: OnboardingFactionRoom[];
+  usedHubObjects: OnboardingHubMarkerId[];
   factionDialogueActive: boolean;
 }
 
@@ -226,6 +233,7 @@ export function createHubState(): HubState {
     onboardingStep: 'done',
     tunerDialogueActive: false,
     visitedFactions: [],
+    usedHubObjects: [],
     factionDialogueActive: false,
   };
 }
@@ -310,7 +318,8 @@ export function interactHubObject(
   state: HubState,
   onOpenTab: (tab: HubTargetTab) => void,
   onTalkTuner?: () => void,
-  onInspectFaction?: (room: OnboardingFactionRoom) => void
+  onInspectFaction?: (room: OnboardingFactionRoom) => void,
+  onUseHubObject?: (id: HubInteractableId) => void
 ): boolean {
   if (state.fadePhase === 'out') return false;
   const item = state.activeInteractable;
@@ -351,6 +360,7 @@ export function interactHubObject(
   if (item.action === 'enter_room' && item.targetRoom && item.targetRoom !== state.roomId) {
     state.inspectQuote = null;
     state.inspectQuoteTimer = 0;
+    onUseHubObject?.(item.id);
     state.transitionTargetRoom = item.targetRoom;
     state.fadePhase = 'out';
     state.fadeTimer = 0;
@@ -359,6 +369,7 @@ export function interactHubObject(
   }
 
   if (item.action === 'inspect' && item.inspectText) {
+    onUseHubObject?.(item.id);
     if (state.inspectQuote === item.inspectText && state.inspectQuoteTimer > 0) {
       state.inspectQuote = null;
       state.inspectQuoteTimer = 0;
@@ -372,6 +383,7 @@ export function interactHubObject(
   if (item.targetTab) {
     state.inspectQuote = null;
     state.inspectQuoteTimer = 0;
+    onUseHubObject?.(item.id);
     onOpenTab(item.targetTab);
     return true;
   }
@@ -1392,14 +1404,6 @@ export function renderHubScene(
         state.worldTime,
         reducedMotion
       );
-      if (
-        state.roomId === 'hub' &&
-        state.onboardingStep === 'hub_intro' &&
-        !state.tunerDialogueActive &&
-        state.activeInteractable?.id !== 'tuner'
-      ) {
-        drawHubTunerMarker(ctx, entry.tuner, state.worldTime, reducedMotion);
-      }
     } else if (entry.kind === 'player') {
       drawHubPlayerSprite(ctx, state, classId, devLegSeamDebug, skinId);
     }
@@ -1435,70 +1439,148 @@ export function renderHubScene(
 
   // 5. Floating label/prompt + objective markers + optional inspection quote
   if (state.fadePhase !== 'out') {
-    if (state.onboardingStep === 'faction_tour' && !state.factionDialogueActive) {
-      const targetId =
-        state.roomId === 'menders'
-          ? 'menders_cradle'
-          : state.roomId === 'harvest'
-          ? 'harvest_bench'
-          : state.roomId === 'chorus'
-          ? 'chorus_spire'
-          : null;
-      if (
-        targetId &&
-        state.roomId !== 'hub' &&
-        !state.visitedFactions.includes(state.roomId) &&
-        state.activeInteractable?.id !== targetId
-      ) {
-        const targetItem = state.items.find((it) => it.id === targetId);
-        if (targetItem) {
-          const markerY =
-            targetItem.kind === 'chorus_spire'
-              ? targetItem.rect.y - 60
-              : targetItem.kind === 'menders_cradle'
-              ? targetItem.rect.y - 26
-              : targetItem.rect.y - 20;
-          drawHubObjectiveMarker(
-            ctx,
-            targetItem.cx,
-            markerY,
-            state.worldTime,
-            reducedMotion,
-            targetItem.color,
-            '#ECE6D4'
-          );
+    if (!state.tunerDialogueActive && !state.factionDialogueActive) {
+      const usedSet = new Set<OnboardingHubMarkerId>(state.usedHubObjects);
+      const minSafeTop = Math.max(4, (topAnchorY ?? 4) + 2);
+
+      const drawMarkerAboveItem = (
+        item: HubInteractableInstance,
+        baseMarkerY: number,
+        frameColor: string,
+        glyphColor: string
+      ) => {
+        let mx = item.cx;
+        let my = baseMarkerY;
+        if (state.activeInteractable?.id === item.id) {
+          const layout = getHubActivePromptLayout(ctx, item, gamepadConnected);
+          const topOuter = layout.nameOuter ?? layout.promptOuter;
+          if (topOuter.y - 26 >= minSafeTop) {
+            mx = layout.anchorX;
+            my = topOuter.y - 15;
+          } else {
+            const rightEdge = Math.max(
+              layout.promptOuter.x + layout.promptOuter.w,
+              topOuter.x + topOuter.w
+            );
+            mx = rightEdge + 13;
+            my = layout.promptOuter.y + Math.round(layout.promptOuter.h / 2);
+          }
         }
-      }
-    } else if (
-      state.onboardingStep === 'core_terminal' &&
-      state.roomId === 'hub' &&
-      !state.tunerDialogueActive
-    ) {
-      const archiveItem = state.items.find((it) => it.id === 'archive');
-      if (archiveItem) {
-        // Subtle pulsing light-up border so the awakened Archive terminal reads immediately
-        const pulse = Math.floor(state.worldTime * 3) % 2 === 0;
-        ctx.save();
-        ctx.imageSmoothingEnabled = false;
-        ctx.strokeStyle = pulse ? '#3FE0E0' : '#C4B5FD';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(
-          Math.round(archiveItem.rect.x - 4),
-          Math.round(archiveItem.rect.y - 4),
-          Math.round(archiveItem.rect.w + 8),
-          Math.round(archiveItem.rect.h + 8)
+        drawHubObjectiveMarker(
+          ctx,
+          mx,
+          my,
+          state.worldTime,
+          reducedMotion,
+          frameColor,
+          glyphColor
         );
-        ctx.restore();
-        if (state.activeInteractable?.id !== 'archive') {
-          drawHubObjectiveMarker(
-            ctx,
-            archiveItem.cx,
-            archiveItem.rect.y - 18,
-            state.worldTime,
-            reducedMotion,
-            '#3FE0E0',
-            '#E6FFFF'
-          );
+      };
+
+      const drawMarkerBesideDoor = (item: HubInteractableInstance) => {
+        const sign = getHubDoorSignBounds(ctx, item);
+        const dir = item.doorDir ?? 'south';
+        const mx =
+          dir === 'east'
+            ? sign.outerX - 13
+            : sign.outerX + sign.outerW + 13;
+        const my = sign.y + Math.round(sign.h / 2);
+        drawHubObjectiveMarker(
+          ctx,
+          mx,
+          my,
+          state.worldTime,
+          reducedMotion,
+          item.color,
+          '#ECE6D4'
+        );
+      };
+
+      const tunerPlacement =
+        state.roomId === 'hub' ? getHubTunerPlacement(arena, state.items) : null;
+      const tunerItem = tunerPlacement ? buildHubTunerInteractable(tunerPlacement) : null;
+
+      if (state.onboardingStep === 'hub_intro') {
+        if (tunerItem && !usedSet.has('tuner')) {
+          drawMarkerAboveItem(tunerItem, tunerItem.rect.y - 18, '#C89D54', '#FDE68A');
+        }
+      } else if (state.onboardingStep === 'faction_tour') {
+        if (state.roomId === 'hub') {
+          const doorIds: readonly OnboardingHubMarkerId[] = [
+            'door_menders',
+            'door_harvest',
+            'door_chorus',
+          ];
+          for (const doorId of doorIds) {
+            if (usedSet.has(doorId)) continue;
+            const doorItem = state.items.find((it) => it.id === doorId);
+            if (doorItem) {
+              drawMarkerBesideDoor(doorItem);
+            }
+          }
+        } else {
+          const targetId: OnboardingHubMarkerId | null =
+            state.roomId === 'menders'
+              ? 'menders_cradle'
+              : state.roomId === 'harvest'
+              ? 'harvest_bench'
+              : state.roomId === 'chorus'
+              ? 'chorus_spire'
+              : null;
+          if (
+            targetId &&
+            !usedSet.has(targetId) &&
+            !state.visitedFactions.includes(state.roomId)
+          ) {
+            const targetItem = state.items.find((it) => it.id === targetId);
+            if (targetItem) {
+              const baseMarkerY =
+                targetItem.kind === 'chorus_spire'
+                  ? targetItem.rect.y - 68
+                  : targetItem.kind === 'menders_cradle'
+                  ? targetItem.rect.y - 36
+                  : targetItem.rect.y - 20;
+              drawMarkerAboveItem(targetItem, baseMarkerY, targetItem.color, '#ECE6D4');
+            }
+          }
+        }
+      } else if (state.onboardingStep === 'core_terminal') {
+        if (state.roomId === 'hub') {
+          if (tunerItem && !usedSet.has('tuner')) {
+            drawMarkerAboveItem(tunerItem, tunerItem.rect.y - 18, '#C89D54', '#FDE68A');
+          }
+          if (!usedSet.has('archive')) {
+            const archiveItem = state.items.find((it) => it.id === 'archive');
+            if (archiveItem) {
+              drawMarkerAboveItem(archiveItem, archiveItem.rect.y - 18, '#3FE0E0', '#E6FFFF');
+            }
+          }
+        }
+      } else if (state.onboardingStep === 'done') {
+        if (state.roomId === 'hub') {
+          if (tunerItem && !usedSet.has('tuner')) {
+            drawMarkerAboveItem(tunerItem, tunerItem.rect.y - 18, '#C89D54', '#FDE68A');
+          }
+          if (!usedSet.has('archive')) {
+            const archiveItem = state.items.find((it) => it.id === 'archive');
+            if (archiveItem) {
+              drawMarkerAboveItem(archiveItem, archiveItem.rect.y - 18, '#3FE0E0', '#E6FFFF');
+            }
+          }
+          const postIds: readonly OnboardingHubMarkerId[] = [
+            'tether_portal',
+            'collections',
+            'upgrades',
+            'lockers',
+          ];
+          for (const id of postIds) {
+            if (usedSet.has(id)) continue;
+            const item = state.items.find((it) => it.id === id);
+            if (item) {
+              const glyphCol = id === 'lockers' ? '#FDE68A' : '#ECE6D4';
+              drawMarkerAboveItem(item, item.rect.y - 18, item.color, glyphCol);
+            }
+          }
         }
       }
     }

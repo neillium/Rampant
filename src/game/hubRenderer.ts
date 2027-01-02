@@ -816,50 +816,10 @@ export function drawDoor(
   }
 
   // Always-visible faction name pixel plate next to each doorway (pixel UI font, 1px #0B1020 outline, zero red)
-  ctx.font = 'bold 11px "Silkscreen", "DotGothic16", monospace';
-  const isMendersExit = item.id === 'door_menders_exit';
-  const isHarvestExit = item.id === 'door_harvest_exit';
-  const isChorusExit = item.id === 'door_chorus_exit';
-  const isSubroomExit = isMendersExit || isHarvestExit || isChorusExit;
-  const tw = Math.ceil(ctx.measureText(item.label).width);
-  const padX = 8;
-  const arrowZoneW = isSubroomExit ? 12 : 0;
-  const bh = 20;
-  const bw = Math.ceil((tw + padX * 2 + arrowZoneW) / P) * P;
-  let lx = cx - Math.round(bw / 2);
-  let ly = y - bh - 10;
-
-  if (isMendersExit) {
-    // Wall plate just above the door frame, swung outward past the East wall (edges only slightly onto floor)
-    lx = snap(x - 4);
-    ly = snap(y - bh - 12);
-  } else if (isChorusExit) {
-    // Wall plate just above the west door frame, aligned to the West wall
-    lx = snap(x - bw + w + 4);
-    ly = snap(y - bh - 12);
-  } else if (isHarvestExit) {
-    // Wall plate just above the north doorway frame
-    lx = cx - Math.round(bw / 2);
-    ly = snap(y - bh - 10);
-  } else if (dir === 'north') {
-    lx = cx - Math.round(bw / 2);
-    ly = snap(y - bh - 10);
-  } else if (dir === 'west') {
-    lx = x + w + 8;
-    ly = cy - Math.round(bh / 2);
-  } else if (dir === 'east') {
-    lx = x - bw - 8;
-    ly = cy - Math.round(bh / 2);
-  } else if (dir === 'south') {
-    lx = cx - Math.round(bw / 2);
-    ly = y - bh - 10;
-  }
-
-  lx = snap(lx);
-  ly = snap(ly);
-  const outlinePx = isSubroomExit ? 1 : P;
+  const sign = getHubDoorSignBounds(ctx, item);
+  const { x: lx, y: ly, w: bw, h: bh, outlinePx, isSubroomExit, isMendersExit, isHarvestExit, isChorusExit, arrowZoneW } = sign;
   ctx.fillStyle = OUTLINE_DARK;
-  ctx.fillRect(lx - outlinePx, ly - outlinePx, bw + outlinePx * 2, bh + outlinePx * 2);
+  ctx.fillRect(sign.outerX, sign.outerY, sign.outerW, sign.outerH);
   ctx.fillStyle = isSubroomExit
     ? isActive
       ? isChorusExit
@@ -1081,29 +1041,118 @@ export function drawHubInteractables(
   }
 }
 
-/**
- * Draws the in-range object label (for non-door interactables) and the `[E] OPEN` / `[A] INSPECT` prompt
- * above the single active closest interactable.
- */
-export function drawHubActivePrompt(
-  ctx: CanvasRenderingContext2D,
-  item: HubInteractableInstance | null,
-  gamepadConnected: boolean
-): void {
-  if (!item) return;
+export interface HubDoorSignBounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  outerX: number;
+  outerY: number;
+  outerW: number;
+  outerH: number;
+  outlinePx: number;
+  isSubroomExit: boolean;
+  isMendersExit: boolean;
+  isHarvestExit: boolean;
+  isChorusExit: boolean;
+  arrowZoneW: number;
+}
 
+export function getHubDoorSignBounds(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance
+): HubDoorSignBounds {
+  const { x, y, w } = item.rect;
+  const cx = item.cx;
+  const cy = item.cy;
+  const dir = item.doorDir ?? 'south';
   ctx.save();
-  ctx.imageSmoothingEnabled = false;
+  ctx.font = 'bold 11px "Silkscreen", "DotGothic16", monospace';
+  const tw = Math.ceil(ctx.measureText(item.label).width);
+  ctx.restore();
+
+  const isMendersExit = item.id === 'door_menders_exit';
+  const isHarvestExit = item.id === 'door_harvest_exit';
+  const isChorusExit = item.id === 'door_chorus_exit';
+  const isSubroomExit = isMendersExit || isHarvestExit || isChorusExit;
+  const padX = 8;
+  const arrowZoneW = isSubroomExit ? 12 : 0;
+  const bh = 20;
+  const bw = Math.ceil((tw + padX * 2 + arrowZoneW) / P) * P;
+  let lx = cx - Math.round(bw / 2);
+  let ly = y - bh - 10;
+
+  if (isMendersExit) {
+    lx = snap(x - 4);
+    ly = snap(y - bh - 12);
+  } else if (isChorusExit) {
+    lx = snap(x - bw + w + 4);
+    ly = snap(y - bh - 12);
+  } else if (isHarvestExit) {
+    lx = cx - Math.round(bw / 2);
+    ly = snap(y - bh - 10);
+  } else if (dir === 'north') {
+    lx = cx - Math.round(bw / 2);
+    ly = snap(y - bh - 10);
+  } else if (dir === 'west') {
+    lx = x + w + 8;
+    ly = cy - Math.round(bh / 2);
+  } else if (dir === 'east') {
+    lx = x - bw - 8;
+    ly = cy - Math.round(bh / 2);
+  } else if (dir === 'south') {
+    lx = cx - Math.round(bw / 2);
+    ly = y - bh - 10;
+  }
+
+  lx = snap(lx);
+  ly = snap(ly);
+  const outlinePx = isSubroomExit ? 1 : P;
+  return {
+    x: lx,
+    y: ly,
+    w: bw,
+    h: bh,
+    outerX: lx - outlinePx,
+    outerY: ly - outlinePx,
+    outerW: bw + outlinePx * 2,
+    outerH: bh + outlinePx * 2,
+    outlinePx,
+    isSubroomExit,
+    isMendersExit,
+    isHarvestExit,
+    isChorusExit,
+    arrowZoneW,
+  };
+}
+
+export interface HubActivePromptLayout {
+  anchorX: number;
+  anchorY: number;
+  promptText: string;
+  promptBox: { x: number; y: number; w: number; h: number };
+  promptOuter: { x: number; y: number; w: number; h: number };
+  nameBox: { x: number; y: number; w: number; h: number } | null;
+  nameOuter: { x: number; y: number; w: number; h: number } | null;
+}
+
+export function getHubActivePromptLayout(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance,
+  gamepadConnected: boolean
+): HubActivePromptLayout {
   const keyText = gamepadConnected ? 'A' : 'E';
   const verb = item.promptVerb ?? 'OPEN';
   const promptText = `[${keyText}] ${verb}`;
   const dir = item.doorDir;
 
+  ctx.save();
   ctx.font = 'bold 12px monospace';
   const promptW = Math.ceil(ctx.measureText(promptText).width) + 16;
   const nameW = !item.alwaysShowLabel
     ? Math.ceil(ctx.measureText(item.label).width) + 16
     : 0;
+  ctx.restore();
 
   let anchorX = item.cx;
   let anchorY =
@@ -1133,33 +1182,63 @@ export function drawHubActivePrompt(
     anchorY = item.rect.y - 38;
   }
 
-  // Prompt badge (pixel-snapped 1px #0B1020 outline + solid 1px color border + crisp bright text)
   const px = snap(anchorX - Math.round(promptW / 2));
   const rawPy = snap(anchorY - 21);
   const py = item.kind === 'tether_portal' ? Math.max(16, rawPy) : Math.max(24, rawPy);
+  const promptBox = { x: px, y: py, w: promptW, h: 21 };
+  const promptOuter = { x: px - 1, y: py - 1, w: promptW + 2, h: 23 };
+
+  let nameBox: { x: number; y: number; w: number; h: number } | null = null;
+  let nameOuter: { x: number; y: number; w: number; h: number } | null = null;
+  if (!item.alwaysShowLabel) {
+    const nx = snap(anchorX - Math.round(nameW / 2));
+    const ny = Math.max(2, py - 24);
+    nameBox = { x: nx, y: ny, w: nameW, h: 20 };
+    nameOuter = { x: nx - 1, y: ny - 1, w: nameW + 2, h: 22 };
+  }
+
+  return { anchorX, anchorY, promptText, promptBox, promptOuter, nameBox, nameOuter };
+}
+
+/**
+ * Draws the in-range object label (for non-door interactables) and the `[E] OPEN` / `[A] INSPECT` prompt
+ * above the single active closest interactable.
+ */
+export function drawHubActivePrompt(
+  ctx: CanvasRenderingContext2D,
+  item: HubInteractableInstance | null,
+  gamepadConnected: boolean
+): void {
+  if (!item) return;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.font = 'bold 12px monospace';
+  const layout = getHubActivePromptLayout(ctx, item, gamepadConnected);
+  const { promptText, promptBox, promptOuter, nameBox, nameOuter } = layout;
+
+  // Prompt badge (pixel-snapped 1px #0B1020 outline + solid 1px color border + crisp bright text)
   ctx.fillStyle = OUTLINE_DARK;
-  ctx.fillRect(px - 1, py - 1, promptW + 2, 23);
+  ctx.fillRect(promptOuter.x, promptOuter.y, promptOuter.w, promptOuter.h);
   ctx.fillStyle = item.color;
-  ctx.fillRect(px, py, promptW, 21);
+  ctx.fillRect(promptBox.x, promptBox.y, promptBox.w, promptBox.h);
   ctx.fillStyle = PANEL_BG;
-  ctx.fillRect(px + 1, py + 1, promptW - 2, 19);
+  ctx.fillRect(promptBox.x + 1, promptBox.y + 1, promptBox.w - 2, promptBox.h - 2);
   ctx.fillStyle = IVORY;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(promptText, px + Math.round(promptW / 2), py + 11);
+  ctx.fillText(promptText, promptBox.x + Math.round(promptBox.w / 2), promptBox.y + 11);
 
   // Object name label shown only when player is in range (non-doors)
-  if (!item.alwaysShowLabel) {
-    const nx = snap(anchorX - Math.round(nameW / 2));
-    const ny = item.kind === 'tether_portal' ? Math.max(2, py - 24) : Math.max(2, py - 24);
+  if (nameBox && nameOuter) {
     ctx.fillStyle = OUTLINE_DARK;
-    ctx.fillRect(nx - 1, ny - 1, nameW + 2, 22);
+    ctx.fillRect(nameOuter.x, nameOuter.y, nameOuter.w, nameOuter.h);
     ctx.fillStyle = PORTAL_PAL.gunTrim;
-    ctx.fillRect(nx, ny, nameW, 20);
+    ctx.fillRect(nameBox.x, nameBox.y, nameBox.w, nameBox.h);
     ctx.fillStyle = PANEL_BG;
-    ctx.fillRect(nx + 1, ny + 1, nameW - 2, 18);
+    ctx.fillRect(nameBox.x + 1, nameBox.y + 1, nameBox.w - 2, nameBox.h - 2);
     ctx.fillStyle = IVORY;
-    ctx.fillText(item.label, nx + Math.round(nameW / 2), ny + 10.5);
+    ctx.fillText(item.label, nameBox.x + Math.round(nameBox.w / 2), nameBox.y + 10.5);
   }
 
   ctx.restore();

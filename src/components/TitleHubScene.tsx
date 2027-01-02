@@ -16,6 +16,7 @@ import {
 } from '../game/glitchSprites';
 import { getSkinMap, getSkinnedSprite } from '../game/characterSkins';
 import { HERO_VIEW_BODY_ANCHOR_X } from '../game/heroSprites';
+import { createShuffledOrder, getLineHoldSec } from '../game/purgeStatic';
 import { getFactionTheme } from '../game/theme';
 import {
   AURA_TITLE_TRANSMISSIONS,
@@ -137,11 +138,18 @@ const HERO_ART_X = Math.round(TITLE_HUB_SCENE_CONFIG.artWidth * 0.27); // ~27% w
 const HERO_FEET_Y = 426; // solidly planted in middle of the perspective catwalk surface (398..448)
 const HERO_SPRITE_SCALE = 3; // fallback integer scale for existing gameplay sprites
 
-const TRANS_TYPE_SEC = 1.6;
-const TRANS_HOLD_SEC = 5.0;
 const TRANS_CORRUPT_SEC = 0.8;
-const TRANS_CYCLE_SEC = TRANS_TYPE_SEC + TRANS_HOLD_SEC + TRANS_CORRUPT_SEC;
 const TRANS_TICK_MS = 110; // slow stepped typewriter tick
+
+function getTransmissionTimings(line: string): {
+  typeSec: number;
+  holdSec: number;
+  cycleSec: number;
+} {
+  const typeSec = Math.max(1.2, Math.min(2.6, line.length * 0.022));
+  const holdSec = getLineHoldSec(line.length);
+  return { typeSec, holdSec, cycleSec: typeSec + holdSec + TRANS_CORRUPT_SEC };
+}
 
 function readBootSeen(): boolean {
   try {
@@ -222,8 +230,9 @@ function isTouchDevice(): boolean {
 }
 
 function formatTransmission(line: string, cycleT: number, stepTick: number): { text: string; corrupting: boolean } {
-  if (cycleT < TRANS_TYPE_SEC) {
-    const ratio = Math.min(1, cycleT / TRANS_TYPE_SEC);
+  const { typeSec, holdSec } = getTransmissionTimings(line);
+  if (cycleT < typeSec) {
+    const ratio = Math.min(1, cycleT / typeSec);
     const revealed = Math.max(1, Math.floor(ratio * line.length));
     let out = line.slice(0, revealed);
     if (revealed < line.length) {
@@ -232,11 +241,11 @@ function formatTransmission(line: string, cycleT: number, stepTick: number): { t
     }
     return { text: out, corrupting: false };
   }
-  if (cycleT < TRANS_TYPE_SEC + TRANS_HOLD_SEC) {
+  if (cycleT < typeSec + holdSec) {
     return { text: line, corrupting: false };
   }
   // Brief stepped corruption before advancing to next line
-  const frac = (cycleT - TRANS_TYPE_SEC - TRANS_HOLD_SEC) / TRANS_CORRUPT_SEC;
+  const frac = (cycleT - typeSec - holdSec) / TRANS_CORRUPT_SEC;
   let out = '';
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
@@ -287,8 +296,15 @@ export function TitleHubScene({
   const rimCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   // Decorative AURA transmission plate state (frozen when reduced motion is on)
+  const [initialLineIdx] = useState<number>(() =>
+    AURA_TITLE_TRANSMISSIONS.length > 0
+      ? Math.floor(Math.random() * AURA_TITLE_TRANSMISSIONS.length)
+      : 0
+  );
   const [transmissionText, setTransmissionText] = useState<string>(() =>
-    TITLE_HUB_SCENE_CONFIG.transmissionsEnabled ? AURA_TITLE_TRANSMISSIONS[0] : ''
+    TITLE_HUB_SCENE_CONFIG.transmissionsEnabled
+      ? (AURA_TITLE_TRANSMISSIONS[initialLineIdx] ?? '')
+      : ''
   );
   const [transmissionCorrupt, setTransmissionCorrupt] = useState(false);
 
@@ -338,27 +354,44 @@ export function TitleHubScene({
 
   // AURA Transmission typewriter loop (purely decorative, paused when tab hidden or reduced motion)
   useEffect(() => {
-    if (!TITLE_HUB_SCENE_CONFIG.transmissionsEnabled) return;
+    if (!TITLE_HUB_SCENE_CONFIG.transmissionsEnabled || AURA_TITLE_TRANSMISSIONS.length === 0) return;
     if (isReducedMotion()) {
-      setTransmissionText(AURA_TITLE_TRANSMISSIONS[0]);
+      setTransmissionText(AURA_TITLE_TRANSMISSIONS[initialLineIdx] ?? '');
       setTransmissionCorrupt(false);
       return;
     }
 
-    let lineIdx = 0;
+    let deck = createShuffledOrder(AURA_TITLE_TRANSMISSIONS.length);
+    const startPos = deck.indexOf(initialLineIdx);
+    if (startPos > 0) {
+      deck[startPos] = deck[0];
+      deck[0] = initialLineIdx;
+    }
+    let deckPos = 0;
     let cycleT = 0;
     let stepTick = 0;
     let hidden = typeof document !== 'undefined' ? document.hidden : false;
+
+    const initialRes = formatTransmission(AURA_TITLE_TRANSMISSIONS[deck[0]], 0, 0);
+    setTransmissionText(initialRes.text);
+    setTransmissionCorrupt(initialRes.corrupting);
 
     const timer = window.setInterval(() => {
       if (hidden) return;
       cycleT += TRANS_TICK_MS / 1000;
       stepTick += 1;
-      if (cycleT >= TRANS_CYCLE_SEC) {
+      const currentIdx = deck[deckPos] ?? 0;
+      const { cycleSec } = getTransmissionTimings(AURA_TITLE_TRANSMISSIONS[currentIdx]);
+      if (cycleT >= cycleSec) {
         cycleT = 0;
-        lineIdx = (lineIdx + 1) % AURA_TITLE_TRANSMISSIONS.length;
+        deckPos += 1;
+        if (deckPos >= deck.length) {
+          deck = createShuffledOrder(AURA_TITLE_TRANSMISSIONS.length, currentIdx);
+          deckPos = 0;
+        }
       }
-      const res = formatTransmission(AURA_TITLE_TRANSMISSIONS[lineIdx], cycleT, stepTick);
+      const activeIdx = deck[deckPos] ?? 0;
+      const res = formatTransmission(AURA_TITLE_TRANSMISSIONS[activeIdx], cycleT, stepTick);
       setTransmissionText(res.text);
       setTransmissionCorrupt(res.corrupting);
     }, TRANS_TICK_MS);
@@ -372,7 +405,7 @@ export function TitleHubScene({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, []);
+  }, [initialLineIdx]);
 
   // Main 960×540 pixel-art scene render loop
   useEffect(() => {
@@ -1037,9 +1070,13 @@ export function TitleHubScene({
           aria-hidden="true"
           className="pointer-events-none fixed inset-x-0 bottom-3 z-[2] flex justify-center px-4"
         >
-          <div className="max-w-[680px] border-2 border-[#0B1020] bg-[#070B16]/85 px-3 py-1 font-mono text-[11px] uppercase tracking-[0.12em] text-[#8E9AA8] shadow-[2px_2px_0_#0B1020]">
-            <span className="mr-2 text-[#48C4C4]">&gt;</span>
-            <span className={transmissionCorrupt ? 'text-[#C8C4B4]' : 'text-[#8E9AA8]'}>
+          <div className="flex max-w-[min(680px,calc(100vw-2rem))] items-start gap-2 border-2 border-[#0B1020] bg-[#070B16]/85 px-3 py-1.5 font-mono text-[11px] leading-[1.45] tracking-[0.08em] text-[#8E9AA8] shadow-[2px_2px_0_#0B1020]">
+            <span className="shrink-0 text-[#48C4C4]">&gt;</span>
+            <span
+              className={`min-w-0 whitespace-normal break-words ${
+                transmissionCorrupt ? 'text-[#C8C4B4]' : 'text-[#8E9AA8]'
+              }`}
+            >
               {transmissionText}
             </span>
           </div>
