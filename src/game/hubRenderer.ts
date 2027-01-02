@@ -1,5 +1,6 @@
 import type { ArenaRect } from './engineTypesFallback';
 import type { HubInteractableInstance, HubRoomId } from './hubObjects';
+import type { OnboardingFactionRoom, OnboardingStep } from './meta';
 import {
   isDoorRectDebugOverlayEnabled,
   renderDoorRectDebugOverlay,
@@ -1228,7 +1229,10 @@ export function drawHubMinimap(
   harvestArena?: ArenaRect,
   harvestItems?: readonly HubInteractableInstance[],
   chorusArena?: ArenaRect,
-  chorusItems?: readonly HubInteractableInstance[]
+  chorusItems?: readonly HubInteractableInstance[],
+  onboardingStep?: OnboardingStep,
+  visitedFactions?: readonly OnboardingFactionRoom[],
+  worldTime = 0
 ): void {
   const hubW = 74;
   const hubH = 54;
@@ -1327,6 +1331,45 @@ export function drawHubMinimap(
     ctx.strokeRect(rx0 + 0.5, ry0 + 0.5, harvW - 1, harvH - 1);
   }
 
+  const drawPortalRing = (cx: number, cy: number, color: string, isActive: boolean) => {
+    const ix = snap(cx);
+    const iy = snap(cy);
+    if (isActive) {
+      ctx.fillStyle = OUTLINE_DARK;
+      ctx.fillRect(ix - 5, iy - 2, 11, 5);
+      ctx.fillRect(ix - 4, iy - 4, 9, 9);
+      ctx.fillRect(ix - 2, iy - 5, 5, 11);
+      ctx.fillStyle = IVORY;
+      ctx.fillRect(ix - 2, iy - 4, 5, 1);
+      ctx.fillRect(ix - 2, iy + 4, 5, 1);
+      ctx.fillRect(ix - 4, iy - 2, 1, 5);
+      ctx.fillRect(ix + 4, iy - 2, 1, 5);
+      ctx.fillRect(ix - 3, iy - 3, 1, 1);
+      ctx.fillRect(ix + 3, iy - 3, 1, 1);
+      ctx.fillRect(ix - 3, iy + 3, 1, 1);
+      ctx.fillRect(ix + 3, iy + 3, 1, 1);
+      ctx.fillStyle = color;
+      ctx.fillRect(ix - 1, iy - 3, 3, 1);
+      ctx.fillRect(ix - 1, iy + 3, 3, 1);
+      ctx.fillRect(ix - 3, iy - 1, 1, 3);
+      ctx.fillRect(ix + 3, iy - 1, 1, 3);
+      return;
+    }
+    ctx.fillStyle = OUTLINE_DARK;
+    ctx.fillRect(ix - 4, iy - 2, 9, 5);
+    ctx.fillRect(ix - 3, iy - 3, 7, 7);
+    ctx.fillRect(ix - 2, iy - 4, 5, 9);
+    ctx.fillStyle = color;
+    ctx.fillRect(ix - 1, iy - 3, 3, 1);
+    ctx.fillRect(ix - 1, iy + 3, 3, 1);
+    ctx.fillRect(ix - 3, iy - 1, 1, 3);
+    ctx.fillRect(ix + 3, iy - 1, 1, 3);
+    ctx.fillRect(ix - 2, iy - 2, 1, 1);
+    ctx.fillRect(ix + 2, iy - 2, 1, 1);
+    ctx.fillRect(ix - 2, iy + 2, 1, 1);
+    ctx.fillRect(ix + 2, iy + 2, 1, 1);
+  };
+
   const drawRoomItems = (
     items: readonly HubInteractableInstance[],
     arena: ArenaRect,
@@ -1339,7 +1382,12 @@ export function drawHubMinimap(
     for (const item of items) {
       const nx = Math.max(0, Math.min(1, (item.cx - arena.x) / Math.max(1, arena.w)));
       const ny = Math.max(0, Math.min(1, (item.cy - arena.y) / Math.max(1, arena.h)));
-      const size = isCurrentRoom && item.id === activeId ? 6 : 3;
+      const isActive = isCurrentRoom && item.id === activeId;
+      if (item.kind === 'tether_portal') {
+        drawPortalRing(rx + nx * (rw - 6) + 3, ry + ny * (rh - 6) + 3, item.color, isActive);
+        continue;
+      }
+      const size = isActive ? 6 : 3;
       const px = snap(rx + nx * (rw - size));
       const py = snap(ry + ny * (rh - size));
       ctx.fillStyle = OUTLINE_DARK;
@@ -1356,6 +1404,31 @@ export function drawHubMinimap(
   }
   if (chorusArena && chorusItems) {
     drawRoomItems(chorusItems, chorusArena, cx0, cy0, chorW, chorH, inChorus);
+  }
+
+  // Subtle pulsing '!' markers on unvisited faction rooms during faction_tour
+  if (onboardingStep === 'faction_tour') {
+    const visited = visitedFactions ?? [];
+    const blinkBright = Math.sin(worldTime * 5) > 0;
+    const bobY = blinkBright ? -1 : 0;
+    const drawBang = (cx: number, topY: number, accent: string) => {
+      const bx = snap(cx - 2);
+      const by = snap(topY + bobY);
+      ctx.fillStyle = OUTLINE_DARK;
+      ctx.fillRect(bx, by, 4, 9);
+      ctx.fillStyle = blinkBright ? '#ffffff' : accent;
+      ctx.fillRect(bx + 1, by + 1, 2, 4);
+      ctx.fillRect(bx + 1, by + 6, 2, 2);
+    };
+    if (!visited.includes('menders')) {
+      drawBang(mx0 + Math.round(mendW / 2), my0 - 5, '#5eead4');
+    }
+    if (harvestArena && !visited.includes('harvest')) {
+      drawBang(rx0 + harvW - 4, ry0 + 2, '#F59E42');
+    }
+    if (chorusArena && !visited.includes('chorus')) {
+      drawBang(cx0 + Math.round(chorW / 2), cy0 - 5, '#C084FC');
+    }
   }
 
   // Player dot inside whichever room is active

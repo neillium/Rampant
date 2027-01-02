@@ -46,7 +46,14 @@ export type ChorusInteractableId =
   | 'chorus_spire'
   | 'door_chorus_exit';
 
-export type HubTargetTab = 'loadout' | 'perks' | 'upgrades' | 'factions' | 'archive' | 'lockers';
+export type HubTargetTab =
+  | 'loadout'
+  | 'perks'
+  | 'upgrades'
+  | 'factions'
+  | 'archive'
+  | 'lockers'
+  | 'tuner_shop';
 
 export type HubInteractAction = 'open_tab' | 'enter_room' | 'inspect' | 'talk_tuner';
 

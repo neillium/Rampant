@@ -20,6 +20,12 @@ import {
   PlayerStats,
   Rarity,
 } from './types';
+import {
+  createEmptyLoadout,
+  LoadoutSelection,
+  normalizeLoadoutSelection,
+  resolveAffordableLoadout,
+} from './loadout';
 import { isValidPendingWeaponCache } from './weapons';
 
 export type UpgradeId = 'maxHp' | 'damage' | 'superChargeRate' | 'totemCooldown';
@@ -186,6 +192,7 @@ export interface MetaProgress {
   highestDifficultyUnlocked: DifficultyTier;
   selectedDifficultyTier: DifficultyTier;
   selectedLairModifiers: LairModifierId[];
+  selectedLoadout: LoadoutSelection;
   onboardingStep: OnboardingStep;
   onboardingVisitedFactions: OnboardingFactionRoom[];
 }
@@ -238,6 +245,7 @@ export function createDefaultMeta(): MetaProgress {
     highestDifficultyUnlocked: 1,
     selectedDifficultyTier: 1,
     selectedLairModifiers: [],
+    selectedLoadout: createEmptyLoadout(),
     onboardingStep: 'tutorial_run',
     onboardingVisitedFactions: [],
   };
@@ -427,6 +435,10 @@ export function loadMetaProgress(): MetaProgress {
         highestDifficultyUnlocked,
         selectedDifficultyTier,
         selectedLairModifiers: normalizeLairModifiers(parsed.selectedLairModifiers),
+        selectedLoadout: resolveAffordableLoadout(
+          normalizeLoadoutSelection(parsed.selectedLoadout),
+          Number.isFinite(banked) && banked > 0 ? Math.floor(banked) : 0
+        ).selection,
         onboardingStep: isValidOnboardingStep(parsed.onboardingStep)
           ? parsed.onboardingStep
           : hasAnyExistingProgress(parsed)
@@ -511,6 +523,10 @@ export function saveMetaProgress(meta: MetaProgress): void {
       highestDifficultyUnlocked,
       selectedDifficultyTier,
       selectedLairModifiers: normalizeLairModifiers(meta.selectedLairModifiers),
+      selectedLoadout: resolveAffordableLoadout(
+        normalizeLoadoutSelection(meta.selectedLoadout),
+        Math.max(0, Math.floor(meta.bankedShards))
+      ).selection,
       onboardingStep: isValidOnboardingStep(meta.onboardingStep)
         ? meta.onboardingStep
         : 'tutorial_run',

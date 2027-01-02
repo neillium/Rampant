@@ -13,7 +13,7 @@ import { CLASS_CARD_DEFS, CLASS_MASTERY_DEFS } from '../game/classes';
 import type { FactionId } from '../game/factions';
 import { getFirewallPortraitUrl } from '../game/firewallSprites';
 import { getGlitchPortraitUrl } from '../game/glitchSprites';
-import type { LoadoutSelection } from '../game/loadout';
+import type { LoadoutId, LoadoutSelection } from '../game/loadout';
 import { getUnlockedStartingPerks } from '../game/loot';
 import { createDefaultSeasonalCore, type UpgradeId } from '../game/meta';
 import { sound } from '../game/sound';
@@ -83,6 +83,7 @@ interface TitleOverlayProps {
   onResetAll?: () => void;
   onSelectDifficultyTier?: (tier: DifficultyTier) => void;
   onToggleLairModifier?: (id: LairModifierId) => void;
+  onToggleLoadout?: (id: LoadoutId) => void;
 }
 
 const FACTION_TERMINAL_LOGS: Record<FactionId, readonly [string, string]> = {
@@ -267,6 +268,7 @@ export function TitleOverlay({
   onResetAll,
   onSelectDifficultyTier,
   onToggleLairModifier,
+  onToggleLoadout,
 }: TitleOverlayProps) {
   const [activeTab, setActiveTab] = useState<TerminalTab>(lockedTab ?? 'loadout');
   const [failedPortraits, setFailedPortraits] = useState<Partial<Record<ClassId, boolean>>>({});
@@ -461,12 +463,16 @@ export function TitleOverlay({
     }
     if (hud && hud.weaponChoices.length > 0 && onPickWeapon) {
       const chosenPerk = deployState?.selectedPerk ?? null;
-      onPickWeapon(hud.weaponChoices[0], chosenPerk, {
-        insurance: false,
-        supplyCache: false,
-        emergencyBailout: false,
-        reviveToken: false,
-      });
+      onPickWeapon(
+        hud.weaponChoices[0],
+        chosenPerk,
+        hud.selectedLoadout ?? {
+          insurance: false,
+          supplyCache: false,
+          emergencyBailout: false,
+          reviveToken: false,
+        }
+      );
       return;
     }
     onStart();
@@ -1088,6 +1094,8 @@ export function TitleOverlay({
                       onSelectPerkId={handleSelectPerkId}
                       selectedStartingPerkByClass={hud.selectedStartingPerkByClass}
                       onSelectStartingPerk={onSelectStartingPerk}
+                      selectedLoadout={hud.selectedLoadout}
+                      onToggleLoadout={onToggleLoadout}
                     />
                   ) : (
                     <div className="ui-panel-inner flex h-full items-center justify-center p-6 text-center font-mono text-[14px] text-[var(--ui-text-dim)]">

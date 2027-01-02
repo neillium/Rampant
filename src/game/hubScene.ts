@@ -1529,7 +1529,10 @@ export function renderHubScene(
     harvestArena,
     harvestItems,
     chorusArena,
-    chorusItems
+    chorusItems,
+    state.onboardingStep,
+    state.visitedFactions,
+    state.worldTime
   );
 
   // 7. Short stepped room-transition fade veil

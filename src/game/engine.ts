@@ -134,6 +134,10 @@ import {
   getPlayerBoltSprite,
 } from './fxSprites';
 import {
+  createEmptyLoadout,
+  getLoadoutCost,
+  LOADOUT_DEFS,
+  LoadoutId,
   LoadoutSelection,
   resolveAffordableLoadout,
 } from './loadout';
@@ -664,6 +668,9 @@ const BONUS_CHEST_BASE = 100;
 const BONUS_CHEST_STEP = 75;
 const TETHER_SURGE_DURATION = 8.0;
 const TETHER_RING_RADIUS = 140;
+const TUTORIAL_EXTRACTION_DURATION = 15.0;
+const TUTORIAL_EXTRACTION_RADIUS = 40;
+const TUTORIAL_TO_HUB_FADE_OUT_DUR = 0.28;
 const TETHER_OUTSIDE_RATE = 0.35;
 const TETHER_BREACH_ROTATE_INTERVAL = 3.0;
 const TETHER_EDGE_WARNING_DURATION = 0.75;
@@ -920,7 +927,6 @@ export class GameEngine {
   private hubState = createHubState();
   private hubMenuOpen = false;
   private hubTunerLineIndex: number | null = null;
-  private hubTunerDoneOpen = false;
   private hubFactionDialogue: HubFactionTourDialogue | null = null;
   private menuOrigin: 'hub' | 'launch_menu' = 'launch_menu';
   private onHubInteract?: (tab: HubTargetTab) => void;
@@ -1051,6 +1057,10 @@ export class GameEngine {
   private tutorialRoom2Entered = false;
   private tutorialRoom3Entered = false;
   private tutorialRoom4Entered = false;
+  private tutorialPurgeLineShown = false;
+  private tutorialToHubFadePhase: 'none' | 'out' = 'none';
+  private tutorialToHubFadeTimer = 0;
+  private tutorialToHubFadeAlpha = 0;
   private stillpointStandingShots = 0;
   private shotgunBlastCount = 0;
   private shotgunBurstSeq = 0;
@@ -1134,6 +1144,9 @@ export class GameEngine {
   private doorAnimRoomId: number | null = null;
   private doorAnimLastLocked: boolean | null = null;
   private doorUnlockAnimTimer = 0;
+  private lastMinimapMapRef: SectorMapState | null = null;
+  private lastMinimapRoomId: number | null = null;
+  private minimapRoomEnteredAt = -999;
   private pendingAnomalyDoorBadges: Array<{
     dir: Direction;
     rect: { x: number; y: number; w: number; h: number };
@@ -1416,14 +1429,12 @@ export class GameEngine {
   }
 
   private isHubTunerDialogueBlocking(): boolean {
-    return this.hubTunerLineIndex !== null || this.hubTunerDoneOpen;
+    return this.hubTunerLineIndex !== null;
   }
 
   private getHubTunerDialogueStep(): HubTunerDialogueStep | null {
     if (this.phase !== 'hub') return null;
-    if (this.meta.onboardingStep === 'done') {
-      return this.hubTunerDoneOpen ? 'done_idle' : null;
-    }
+    if (this.hubState.fadePhase !== 'none') return null;
     if (this.meta.onboardingStep === 'core_terminal') {
       if (this.hubTunerLineIndex === 0) return 'core_line_1';
       if (this.hubTunerLineIndex === 1) return 'core_line_2';
@@ -1456,15 +1467,8 @@ export class GameEngine {
   private startHubTunerDialogue(): void {
     if (this.phase !== 'hub') return;
     if (this.meta.onboardingStep === 'done') {
-      if (this.hubTunerDoneOpen) return;
       sound.playLootPick();
-      this.hubTunerDoneOpen = true;
-      this.hubState.tunerDialogueActive = true;
-      this.keys.clear();
-      this.gamepadMoveX = 0;
-      this.gamepadMoveY = 0;
-      this.gamepadWasInMenu = true;
-      this.emitHud();
+      this.onHubInteract?.('tuner_shop');
       return;
     }
     if (this.meta.onboardingStep === 'core_terminal') {
@@ -1486,15 +1490,6 @@ export class GameEngine {
 
   public confirmHubTunerDialogue(): void {
     if (this.phase !== 'hub') return;
-    if (this.meta.onboardingStep === 'done') {
-      if (!this.hubTunerDoneOpen) return;
-      sound.playLootPick();
-      this.hubTunerDoneOpen = false;
-      this.hubState.tunerDialogueActive = false;
-      this.gamepadWasInMenu = true;
-      this.emitHud();
-      return;
-    }
     if (this.meta.onboardingStep === 'core_terminal') {
       if (this.hubTunerLineIndex === null) return;
       sound.playLootPick();
@@ -1505,7 +1500,6 @@ export class GameEngine {
       }
       // Finished the 3rd post-Archive line -> complete onboarding and persist immediately
       this.hubTunerLineIndex = null;
-      this.hubTunerDoneOpen = false;
       this.hubState.tunerDialogueActive = false;
       this.meta.onboardingStep = 'done';
       this.hubState.onboardingStep = 'done';
@@ -1567,7 +1561,6 @@ export class GameEngine {
     this.menuOrigin = 'hub';
     this.hubMenuOpen = false;
     this.hubTunerLineIndex = null;
-    this.hubTunerDoneOpen = false;
     this.hubFactionDialogue = null;
     this.hubState.tunerDialogueActive = false;
     this.hubState.factionDialogueActive = false;
@@ -1585,7 +1578,15 @@ export class GameEngine {
     this.bossPromptActive = false;
     this.bossPromptFromRoomId = null;
     this.bossPromptExitDir = null;
+    this.keys.clear();
+    this.isMouseDown = false;
     this.activePointerId = null;
+    this.joystickX = 0;
+    this.joystickY = 0;
+    this.gamepadMoveX = 0;
+    this.gamepadMoveY = 0;
+    this.gamepadWasInMenu = true;
+    this.gamepadMenuWaitRelease = true;
     this.clearEntities();
     this.factionId = this.meta.selectedFactionId;
     this.classId = this.meta.selectedClassId;
@@ -2013,6 +2014,10 @@ export class GameEngine {
     sound.unlock();
     if (this.meta.bankedShards < WEAPON_REROLL_COST) return false;
     this.meta.bankedShards -= WEAPON_REROLL_COST;
+    this.meta.selectedLoadout = resolveAffordableLoadout(
+      this.meta.selectedLoadout,
+      this.meta.bankedShards
+    ).selection;
 
     const cache = this.ensurePendingWeaponCache();
     const fid = this.meta.selectedFactionId;
@@ -2038,6 +2043,29 @@ export class GameEngine {
     sound.playLootPick();
     this.emitHud();
     return true;
+  }
+
+  public toggleLoadoutItem(id: LoadoutId): void {
+    const def = LOADOUT_DEFS.find((d) => d.id === id);
+    if (!def) return;
+    const current = resolveAffordableLoadout(
+      this.meta.selectedLoadout,
+      this.meta.bankedShards
+    ).selection;
+    if (current[id]) {
+      current[id] = false;
+    } else if (getLoadoutCost(current) + def.cost <= this.meta.bankedShards) {
+      current[id] = true;
+    } else {
+      this.meta.selectedLoadout = current;
+      saveMetaProgress(this.meta);
+      this.emitHud();
+      return;
+    }
+    this.meta.selectedLoadout = current;
+    saveMetaProgress(this.meta);
+    sound.playLootPick();
+    this.emitHud();
   }
 
   public selectFaction(id: FactionId): void {
@@ -2711,6 +2739,10 @@ export class GameEngine {
     this.tutorialRoom2Entered = false;
     this.tutorialRoom3Entered = false;
     this.tutorialRoom4Entered = false;
+    this.tutorialPurgeLineShown = false;
+    this.tutorialToHubFadePhase = 'none';
+    this.tutorialToHubFadeTimer = 0;
+    this.tutorialToHubFadeAlpha = 0;
   }
 
   private spawnTutorialMites(count: number, centerX?: number, centerY?: number): number[] {
@@ -2796,37 +2828,101 @@ export class GameEngine {
       this.beginTutorialExtraction();
       return;
     }
-    if (current === 'r4_purge') {
-      this.tutorialFrozen = false;
-      this.tutorialNeedsConfirm = false;
-      this.tutorialStep = null;
-      this.completeExtraction();
-      return;
-    }
     this.setTutorialPrompt(null, false, false);
   }
 
-  private getTutorialPurgeVisualParams(): {
-    purgeActive: boolean;
-    purgeTimeLeft: number;
-    purgeTier: number;
-  } | null {
-    if (!this.isTutorialRun || !this.sectorMap || this.sectorMap.currentRoomId !== 3) {
-      return null;
-    }
-    if (!this.isExtracting && this.tutorialStep !== 'r4_purge') {
-      return null;
+  private getActiveTetherRingRadius(): number {
+    return this.isTutorialRun ? TUTORIAL_EXTRACTION_RADIUS : TETHER_RING_RADIUS;
+  }
+
+  private getActiveTetherDuration(): number {
+    return this.isTutorialRun ? TUTORIAL_EXTRACTION_DURATION : TETHER_SURGE_DURATION;
+  }
+
+  /**
+   * Starter-run-only light Purge static creeping strictly along the screen edges.
+   * Keeps the room at normal brightness with zero darkening veil or heavy play-area static.
+   */
+  private renderTutorialPurgeEdgeCreep(ctx: CanvasRenderingContext2D): void {
+    if (!this.isTutorialRun || !this.isExtracting || !this.sectorMap || this.sectorMap.currentRoomId !== 3) {
+      return;
     }
     const p = Math.max(0, Math.min(1, this.tetherProgress));
-    if (this.tutorialStep === 'r4_purge' || p >= 1) {
-      return { purgeActive: true, purgeTimeLeft: 0, purgeTier: 1 };
-    }
-    // Gradually creep the static vignette from step 1/9 to 9/9 over the 15s extraction charge (visual only)
-    return {
-      purgeActive: false,
-      purgeTimeLeft: Math.max(0.05, 30 * (1 - p)),
-      purgeTier: 0,
+    const rawCreep = Math.max(0, Math.min(1, (p - 0.12) / 0.88));
+    if (rawCreep <= 0) return;
+
+    const creep = Math.ceil(rawCreep * 8) / 8;
+    const vw = Math.ceil(this.viewW);
+    const vh = Math.ceil(this.viewH);
+    const depthX = Math.max(8, Math.round(Math.min(40, vw * 0.045) * creep));
+    const depthY = Math.max(8, Math.round(Math.min(32, vh * 0.045) * creep));
+    const step = 4;
+    const reduced = this.arenaRenderer.getReducedMotion();
+    const tick = reduced ? 0 : Math.floor(this.worldTime * 6);
+    const colors = ['#9FD8E8', '#ECE6D4', '#FDA4AF'] as const;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+
+    const cols = Math.ceil(vw / step);
+    const rows = Math.ceil(vh / step);
+    const drawCell = (gx: number, gy: number, edgeDistNorm: number) => {
+      // Strictly fade to zero inward before leaving the thin edge band
+      const strength = Math.max(0, 1 - edgeDistNorm);
+      if (strength <= 0) return;
+      let h = (gx * 374761393 + gy * 668265263 + tick * 1274126177) | 0;
+      h = ((h ^ (h >>> 13)) * 1274126177) >>> 0;
+      const roll = (h & 255) / 255;
+      if (roll > strength * 0.52) return;
+      const colorIdx = (h >>> 8) % 9 === 0 ? 2 : (h >>> 9) & 1;
+      ctx.globalAlpha = 0.08 + strength * 0.18;
+      ctx.fillStyle = colors[colorIdx];
+      ctx.fillRect(gx * step, gy * step, step, step);
     };
+
+    const topRows = Math.ceil(depthY / step);
+    const leftCols = Math.ceil(depthX / step);
+    const botStartRow = Math.max(topRows, Math.floor((vh - depthY) / step));
+    const rightStartCol = Math.max(leftCols, Math.floor((vw - depthX) / step));
+
+    // Top edge band
+    for (let gy = 0; gy < topRows; gy++) {
+      const ny = (gy * step) / depthY;
+      for (let gx = 0; gx < cols; gx++) {
+        const px = gx * step;
+        const nx = px < depthX ? px / depthX : px >= vw - depthX ? (vw - px) / depthX : 1;
+        drawCell(gx, gy, Math.min(ny, nx));
+      }
+    }
+    // Bottom edge band
+    for (let gy = botStartRow; gy < rows; gy++) {
+      const ny = Math.max(0, (vh - (gy * step + step)) / depthY);
+      for (let gx = 0; gx < cols; gx++) {
+        const px = gx * step;
+        const nx = px < depthX ? px / depthX : px >= vw - depthX ? (vw - px) / depthX : 1;
+        drawCell(gx, gy, Math.min(ny, nx));
+      }
+    }
+    // Left & right middle bands (between top and bottom bands)
+    for (let gy = topRows; gy < botStartRow; gy++) {
+      for (let gx = 0; gx < leftCols; gx++) {
+        drawCell(gx, gy, (gx * step) / depthX);
+      }
+      for (let gx = rightStartCol; gx < cols; gx++) {
+        drawCell(gx, gy, Math.max(0, (vw - (gx * step + step)) / depthX));
+      }
+    }
+
+    // Light pulsing 2px rim glint right on the outer screen frame
+    const edgeAlpha = 0.14 + creep * 0.14;
+    ctx.globalAlpha = edgeAlpha;
+    ctx.fillStyle = tick % 2 === 0 ? '#9FD8E8' : '#FDA4AF';
+    ctx.fillRect(0, 0, vw, 2);
+    ctx.fillRect(0, vh - 2, vw, 2);
+    ctx.fillRect(0, 0, 2, vh);
+    ctx.fillRect(vw - 2, 0, 2, vh);
+
+    ctx.restore();
   }
 
   private beginTutorialExtraction(): void {
@@ -2851,6 +2947,7 @@ export class GameEngine {
     this.tutorialStep = null;
     this.tutorialNeedsConfirm = false;
     this.tutorialFrozen = false;
+    this.tutorialPurgeLineShown = false;
 
     const cx = this.arena.x + this.arena.w * 0.5;
     const cy = this.arena.y + this.arena.h * 0.5;
@@ -2858,7 +2955,7 @@ export class GameEngine {
       x: cx,
       y: cy,
       radius: 12,
-      maxRadius: TETHER_RING_RADIUS * 1.25,
+      maxRadius: this.getActiveTetherRingRadius() * 1.25,
       life: 0.45,
       maxLife: 0.45,
       color: '#34d399',
@@ -3197,13 +3294,15 @@ export class GameEngine {
     this.meta.pendingWeaponCache = null;
 
     // Deduct affordable pre-run loadout consumables only when the run actually starts
+    const requestedLoadout = loadout ?? this.meta.selectedLoadout;
     const { selection: activeLoadout, totalCost: loadoutCost } = resolveAffordableLoadout(
-      loadout,
+      requestedLoadout,
       this.meta.bankedShards
     );
     if (loadoutCost > 0) {
       this.meta.bankedShards = Math.max(0, this.meta.bankedShards - loadoutCost);
     }
+    this.meta.selectedLoadout = createEmptyLoadout();
     saveMetaProgress(this.meta);
 
     this.gameMode = this.meta.gameMode ?? 'boss_lair';
@@ -3470,6 +3569,10 @@ export class GameEngine {
 
     this.meta.bankedShards -= cost;
     this.meta.upgrades[id] = currentLevel + 1;
+    this.meta.selectedLoadout = resolveAffordableLoadout(
+      this.meta.selectedLoadout,
+      this.meta.bankedShards
+    ).selection;
     saveMetaProgress(this.meta);
     sound.playLootPick();
     this.emitHud();
@@ -5426,6 +5529,7 @@ export class GameEngine {
   }
 
   public togglePause(): void {
+    if (this.tutorialToHubFadePhase !== 'none') return;
     if (this.phase === 'playing') {
       this.phase = 'paused';
       this.activePointerId = null;
@@ -5776,13 +5880,38 @@ export class GameEngine {
     this.awardRunRep(true, effectiveRepMult, contractRepBonus);
     this.meta.pendingWeaponCache = null;
 
-    if (this.isTutorialRun) {
+    const wasTutorialRun = this.isTutorialRun;
+    if (wasTutorialRun) {
       this.meta.onboardingStep = 'hub_intro';
       this.resetTutorialState();
     }
 
     saveMetaProgress(this.meta);
     this.clearRunSnapshot();
+
+    if (wasTutorialRun) {
+      this.isExtracting = false;
+      this.tutorialToHubFadePhase = 'out';
+      this.tutorialToHubFadeTimer = 0;
+      this.tutorialToHubFadeAlpha = 0.25;
+      this.keys.clear();
+      this.isMouseDown = false;
+      this.activePointerId = null;
+      this.joystickX = 0;
+      this.joystickY = 0;
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadWasInMenu = true;
+      this.gamepadMenuWaitRelease = true;
+      this.bannerText = null;
+      this.bannerSub = null;
+      this.bannerTimer = 0;
+      this.spawnBurst(this.player.x, this.player.y, '#34d399', 26, 230);
+      this.spawnBurst(this.player.x, this.player.y, '#22d3ee', 20, 200);
+      this.emitHud();
+      return;
+    }
+
     this.sectorMap = null;
     this.bossPromptActive = false;
     this.bossPromptFromRoomId = null;
@@ -5811,6 +5940,40 @@ export class GameEngine {
     this.spawnBurst(this.player.x, this.player.y, '#22d3ee', 20, 200);
     this.phase = 'extracted';
     this.activePointerId = null;
+    this.emitHud();
+  }
+
+  private finishTutorialToHubTransition(): void {
+    this.tutorialToHubFadePhase = 'none';
+    this.tutorialToHubFadeTimer = 0;
+    this.tutorialToHubFadeAlpha = 0;
+    this.sectorMap = null;
+    this.bossPromptActive = false;
+    this.bossPromptFromRoomId = null;
+    this.bossPromptExitDir = null;
+    this.sectorRoomEnemies.clear();
+    this.sectorRoomShards.clear();
+    this.clearEntities();
+    this.spawnQueue = [];
+    this.savedLootOffers = [];
+    this.lootIsBoss = false;
+    this.insuranceActive = false;
+    this.supplyApplied = false;
+    this.bailoutAvailable = false;
+    this.reviveAvailable = false;
+    this.insuredPerk = null;
+    this.weapon = null;
+    this.overclockBuff = null;
+    this.corruptedAnomaly = null;
+    this.pendingCorruptedAnomaly = null;
+    this.clearAnomalyHazards();
+    this.beamActive = false;
+    this.beamTarget = null;
+    this.beamSplitTargets = [];
+    this.enterHub(true);
+    this.hubState.fadePhase = 'in';
+    this.hubState.fadeTimer = 0;
+    this.hubState.fadeAlpha = 1;
     this.emitHud();
   }
 
@@ -7276,7 +7439,8 @@ export class GameEngine {
       this.phase !== 'playing' ||
       this.bossPromptActive ||
       this.pendingCorruptedAnomaly ||
-      this.tutorialFrozen
+      this.tutorialFrozen ||
+      this.tutorialToHubFadePhase !== 'none'
     ) return;
 
     const rect = this.canvas.getBoundingClientRect();
@@ -7394,6 +7558,21 @@ export class GameEngine {
     const prev = this.lastGamepadButtonState;
     const curr = gp.buttons.map((b) => Boolean(b && b.pressed));
     const justPressed = (idx: number) => Boolean(curr[idx] && !prev[idx]);
+
+    // Block all inputs during tutorial extraction fade-out or Hub entry fade-in so held buttons cannot skip/trigger anything
+    if (
+      this.tutorialToHubFadePhase !== 'none' ||
+      (this.phase === 'hub' && this.hubState.fadePhase !== 'none')
+    ) {
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadAiming = false;
+      this.isGamepadFiring = false;
+      this.gamepadWasInMenu = true;
+      this.gamepadMenuWaitRelease = true;
+      this.lastGamepadButtonState = curr;
+      return;
+    }
 
     // Walkable Hub uses Left Stick / D-Pad to move and A (0) to interact when no terminal menu is open.
     if (
@@ -7586,6 +7765,10 @@ export class GameEngine {
     }
     const key = e.key.toLowerCase();
     if (this.phase === 'playing' && this.pendingCorruptedAnomaly) {
+      return;
+    }
+    const hubFading = this.phase === 'hub' && this.hubState.fadePhase !== 'none';
+    if (this.tutorialToHubFadePhase !== 'none' || hubFading) {
       return;
     }
     const canTrackKeys =
@@ -8197,6 +8380,25 @@ export class GameEngine {
       this.dragCueAlpha = Math.max(0, this.dragCueAlpha - dt * 1.9);
     }
 
+    // Short fade to black on tutorial extraction completion before entering the Hub
+    if (this.tutorialToHubFadePhase === 'out') {
+      const prevAlpha = this.tutorialToHubFadeAlpha;
+      this.tutorialToHubFadeTimer += dt;
+      this.tutorialToHubFadeAlpha = Math.min(
+        1,
+        Math.max(0.25, Math.ceil((this.tutorialToHubFadeTimer / TUTORIAL_TO_HUB_FADE_OUT_DUR) * 4) / 4)
+      );
+      this.updateEffects(dt);
+      this.glitchFx.update(dt);
+      this.compilerFx.update(dt);
+      if (this.tutorialToHubFadeTimer >= TUTORIAL_TO_HUB_FADE_OUT_DUR) {
+        this.finishTutorialToHubTransition();
+      } else if (prevAlpha !== this.tutorialToHubFadeAlpha) {
+        this.emitHud();
+      }
+      return;
+    }
+
     // Walkable Hub scene (movement + collision + interaction only, no combat or timers)
     if (this.phase === 'hub') {
       this.hubState.onboardingStep = this.meta.onboardingStep;
@@ -8204,10 +8406,13 @@ export class GameEngine {
       this.hubState.tunerDialogueActive = tunerBlocking;
       this.hubState.visitedFactions = this.meta.onboardingVisitedFactions ?? [];
       this.hubState.factionDialogueActive = this.hubFactionDialogue !== null;
+      const prevHubFadePhase = this.hubState.fadePhase;
+      const prevHubFadeAlpha = this.hubState.fadeAlpha;
       const hubFrozen =
         this.hubMenuOpen ||
         tunerBlocking ||
-        this.hubFactionDialogue !== null;
+        this.hubFactionDialogue !== null ||
+        prevHubFadePhase !== 'none';
       let kx = this.gamepadMoveX;
       let ky = this.gamepadMoveY;
       if (!hubFrozen) {
@@ -8217,6 +8422,19 @@ export class GameEngine {
         if (this.keys.has('arrowdown') || this.keys.has('s')) ky += 1;
       }
       updateHubScene(this.hubState, dt, this.arena, kx, ky, hubFrozen);
+      if (
+        this.meta.onboardingStep === 'hub_intro' &&
+        (prevHubFadeAlpha !== this.hubState.fadeAlpha || prevHubFadePhase !== this.hubState.fadePhase)
+      ) {
+        if (prevHubFadePhase !== 'none' && this.hubState.fadePhase === 'none') {
+          this.keys.clear();
+          this.isMouseDown = false;
+          this.activePointerId = null;
+          this.gamepadWasInMenu = true;
+          this.gamepadMenuWaitRelease = true;
+        }
+        this.emitHud();
+      }
       if (
         this.meta.onboardingStep === 'faction_tour' &&
         this.hubState.roomId === 'hub' &&
@@ -10940,18 +11158,24 @@ export class GameEngine {
   private updateTetherSurge(dt: number): void {
     const cx = this.arena.x + this.arena.w * 0.5;
     const cy = this.arena.y + this.arena.h * 0.5;
+    const ringRadius = this.getActiveTetherRingRadius();
     const insideRing =
-      Math.hypot(this.player.x - cx, this.player.y - cy) <= TETHER_RING_RADIUS;
+      Math.hypot(this.player.x - cx, this.player.y - cy) <= ringRadius;
     const rate = insideRing ? 1.0 : TETHER_OUTSIDE_RATE;
 
     // Never decay progress when stepping outside the ring
-    const duration = this.isTutorialRun ? 15.0 : TETHER_SURGE_DURATION;
+    const duration = this.getActiveTetherDuration();
     this.tetherProgress = Math.min(
       1,
       this.tetherProgress + (dt * rate) / duration
     );
 
-    if (!this.isTutorialRun) {
+    if (this.isTutorialRun) {
+      if (!this.tutorialPurgeLineShown && this.tetherProgress >= 0.5 && this.tetherProgress < 1) {
+        this.tutorialPurgeLineShown = true;
+        this.setTutorialPrompt('r4_purge', false, false);
+      }
+    } else {
       // Trigger rhythmic breathing-room shockwaves at 25%, 50%, and 75%
       for (let i = 0; i < TETHER_MILESTONES.length; i++) {
         const milestone = TETHER_MILESTONES[i];
@@ -10964,8 +11188,9 @@ export class GameEngine {
 
     if (this.tetherProgress >= 1) {
       if (this.isTutorialRun) {
-        this.setTutorialPrompt('r4_purge', true, true);
-        return;
+        this.tutorialStep = null;
+        this.tutorialNeedsConfirm = false;
+        this.tutorialFrozen = false;
       }
       this.completeExtraction();
       return;
@@ -14147,6 +14372,10 @@ export class GameEngine {
       activeDifficultyTier: this.difficultyTier,
       activeLairModifiers: Array.from(this.activeLairModifiers),
       characterSkinId: this.meta.characterSkinId ?? null,
+      selectedLoadout: resolveAffordableLoadout(
+        this.meta.selectedLoadout,
+        this.meta.bankedShards
+      ).selection,
       onboardingStep: this.meta.onboardingStep,
       isTutorialRun: this.isTutorialRun,
       tutorialStep: this.isTutorialRun ? this.tutorialStep : null,
@@ -14154,6 +14383,14 @@ export class GameEngine {
       tutorialFrozen: this.isTutorialRun ? this.tutorialFrozen : false,
       hubTunerDialogueStep: this.getHubTunerDialogueStep(),
       hubFactionDialogue: this.phase === 'hub' ? this.hubFactionDialogue : null,
+      tutorialHubTransitionAlpha:
+        this.tutorialToHubFadePhase === 'out'
+          ? this.tutorialToHubFadeAlpha
+          : this.phase === 'hub' &&
+              this.meta.onboardingStep === 'hub_intro' &&
+              this.hubState.fadePhase === 'in'
+            ? this.hubState.fadeAlpha
+            : 0,
     });
   }
 
@@ -14270,22 +14507,23 @@ export class GameEngine {
 
     // Purely cosmetic creeping Purge static vignette (full viewport, beneath entities & ability FX)
     if (this.sectorMap && this.phase === 'playing') {
-      const tutPurge = this.getTutorialPurgeVisualParams();
-      renderPurgeStaticVignette(ctx, {
-        purgeActive: tutPurge ? tutPurge.purgeActive : this.sectorMap.purgeActive,
-        purgeTimeLeft: tutPurge ? tutPurge.purgeTimeLeft : this.sectorMap.purgeTimeLeft,
-        purgeTier: tutPurge
-          ? tutPurge.purgeTier
-          : this.sectorMap.purgeActive
+      if (this.isTutorialRun) {
+        this.renderTutorialPurgeEdgeCreep(ctx);
+      } else {
+        renderPurgeStaticVignette(ctx, {
+          purgeActive: this.sectorMap.purgeActive,
+          purgeTimeLeft: this.sectorMap.purgeTimeLeft,
+          purgeTier: this.sectorMap.purgeActive
             ? this.getPurgeEscalationParams(this.sectorMap.purgeElapsedSec ?? 0).tier
             : 0,
-        worldTime: this.worldTime,
-        viewW: this.viewW,
-        viewH: this.viewH,
-        viewArenaY: this.viewArena.y,
-        dpr: this.dpr,
-        roomId: this.sectorMap.currentRoomId,
-      });
+          worldTime: this.worldTime,
+          viewW: this.viewW,
+          viewH: this.viewH,
+          viewArenaY: this.viewArena.y,
+          dpr: this.dpr,
+          roomId: this.sectorMap.currentRoomId,
+        });
+      }
     }
 
     // Re-apply camera offset, screen shake & arena clip for entities, projectiles, and ability effects
@@ -14676,6 +14914,14 @@ export class GameEngine {
           ctx.fillRect(px, py, cell, cell);
         }
       }
+      ctx.restore();
+    }
+
+    if (this.tutorialToHubFadePhase === 'out' && this.tutorialToHubFadeAlpha > 0) {
+      ctx.save();
+      ctx.globalAlpha = this.tutorialToHubFadeAlpha;
+      ctx.fillStyle = '#05080f';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
       ctx.restore();
     }
 
@@ -19501,7 +19747,6 @@ export class GameEngine {
     this.meta.onboardingStep = 'tutorial_run';
     this.meta.onboardingVisitedFactions = [];
     this.hubTunerLineIndex = null;
-    this.hubTunerDoneOpen = false;
     this.hubFactionDialogue = null;
     this.hubState.onboardingStep = 'tutorial_run';
     this.hubState.visitedFactions = [];
@@ -21347,25 +21592,26 @@ export class GameEngine {
     this.renderTetherBreachEdges(ctx);
     const cx = this.arena.x + this.arena.w * 0.5;
     const cy = this.arena.y + this.arena.h * 0.5;
+    const ringRadius = this.getActiveTetherRingRadius();
     const insideRing =
-      Math.hypot(this.player.x - cx, this.player.y - cy) <= TETHER_RING_RADIUS;
+      Math.hypot(this.player.x - cx, this.player.y - cy) <= ringRadius;
     const pulseAge =
       this.tetherAnchorPulseStart >= 0 && this.tetherProgress >= 0.25
         ? this.worldTime - this.tetherAnchorPulseStart
         : undefined;
     renderPixelTetherAnchor(ctx, {
-      propId: 'tether_surge_ring',
+      propId: this.isTutorialRun ? 'tut_extraction_beacon' : 'tether_surge_ring',
       pos: { x: cx, y: cy },
-      radius: TETHER_RING_RADIUS,
-      radiusScale: Math.min(1.6, TETHER_RING_RADIUS / 40),
+      radius: ringRadius,
+      radiusScale: this.isTutorialRun ? undefined : Math.min(1.6, TETHER_RING_RADIUS / 40),
       progress: this.tetherProgress,
-      holdDurationSec: TETHER_SURGE_DURATION,
+      holdDurationSec: this.getActiveTetherDuration(),
       arenaTopY: this.arena.y,
       worldTime: this.worldTime,
       artPx: this.arenaRenderer.getPixelSize(),
       purgeActive: Boolean(this.sectorMap?.purgeActive),
       reducedMotion: this.arenaRenderer.getReducedMotion(),
-      showSafeZoneOutline: true,
+      showSafeZoneOutline: !this.isTutorialRun,
       playerInside: insideRing,
       showLabel: false,
       milestonePulseAgeSec: pulseAge,
@@ -21376,13 +21622,18 @@ export class GameEngine {
     if (!this.isExtracting) return;
     const cx = this.arena.x + this.arena.w * 0.5;
     const cy = this.arena.y + this.arena.h * 0.5;
+    const ringRadius = this.getActiveTetherRingRadius();
+    const duration = this.getActiveTetherDuration();
     const insideRing =
-      Math.hypot(this.player.x - cx, this.player.y - cy) <= TETHER_RING_RADIUS;
+      Math.hypot(this.player.x - cx, this.player.y - cy) <= ringRadius;
     const timeRemaining = Math.max(
       0,
-      (1 - this.tetherProgress) * TETHER_SURGE_DURATION
+      (1 - this.tetherProgress) * duration
     );
-    const labelY = Math.max(this.arena.y + 26, cy - TETHER_RING_RADIUS - 18);
+    const labelY = Math.max(
+      this.arena.y + 26,
+      cy - ringRadius - (this.isTutorialRun ? 24 : 18)
+    );
 
     ctx.save();
     ctx.textAlign = 'center';
@@ -23575,23 +23826,22 @@ export class GameEngine {
     if (!map) return;
     const va = this.viewArena;
 
-    // AURA instruction plate & looping broadcast line above entities (visual-only)
-    const tutPurge = this.getTutorialPurgeVisualParams();
-    renderPurgeStaticOverlay(ctx, {
-      purgeActive: tutPurge ? tutPurge.purgeActive : map.purgeActive,
-      purgeTimeLeft: tutPurge ? tutPurge.purgeTimeLeft : map.purgeTimeLeft,
-      purgeTier: tutPurge
-        ? tutPurge.purgeTier
-        : map.purgeActive
+    // AURA instruction plate & looping broadcast line above entities (normal runs only)
+    if (!this.isTutorialRun) {
+      renderPurgeStaticOverlay(ctx, {
+        purgeActive: map.purgeActive,
+        purgeTimeLeft: map.purgeTimeLeft,
+        purgeTier: map.purgeActive
           ? this.getPurgeEscalationParams(map.purgeElapsedSec ?? 0).tier
           : 0,
-      worldTime: this.worldTime,
-      viewW: this.viewW,
-      viewH: this.viewH,
-      viewArenaY: va.y,
-      dpr: this.dpr,
-      roomId: map.currentRoomId,
-    });
+        worldTime: this.worldTime,
+        viewW: this.viewW,
+        viewH: this.viewH,
+        viewArenaY: va.y,
+        dpr: this.dpr,
+        roomId: map.currentRoomId,
+      });
+    }
 
     if (this.isLowGravityVisualActive()) {
       renderLowGravityAuraText(
@@ -23618,15 +23868,82 @@ export class GameEngine {
     const map = this.sectorMap;
     if (!map || map.rooms.length === 0) return;
 
+    const roomById = new Map<number, (typeof map.rooms)[number]>();
     let minCol = Infinity;
     let maxCol = -Infinity;
     let minRow = Infinity;
     let maxRow = -Infinity;
+    let visitedCount = 0;
     for (const r of map.rooms) {
+      roomById.set(r.id, r);
+      if (r.visited) visitedCount += 1;
       if (r.col < minCol) minCol = r.col;
       if (r.col > maxCol) maxCol = r.col;
       if (r.row < minRow) minRow = r.row;
       if (r.row > maxRow) maxRow = r.row;
+    }
+
+    const curRoom = roomById.get(map.currentRoomId) ?? map.rooms[0];
+
+    // Track brief pulse on entering a room
+    if (this.lastMinimapMapRef !== map || this.lastMinimapRoomId !== curRoom.id) {
+      this.lastMinimapMapRef = map;
+      this.lastMinimapRoomId = curRoom.id;
+      this.minimapRoomEnteredAt = this.worldTime;
+    }
+
+    // Collect rooms directly adjacent to the current room
+    const adjacentRoomIds = new Set<number>();
+    for (const dir of ['north', 'south', 'east', 'west'] as const) {
+      const targetId = curRoom.doors[dir];
+      if (targetId !== undefined && roomById.has(targetId)) {
+        adjacentRoomIds.add(targetId);
+      }
+    }
+
+    // Compute shortest corridor path (BFS) to the active Extraction Beacon during Purge
+    const purgePathEdges = new Set<string>();
+    const purgePathRooms = new Set<number>();
+    if (map.purgeActive) {
+      const isActiveBeaconRoom = (r: (typeof map.rooms)[number]): boolean =>
+        r.props.some((p) => (p.kind === 'extraction_beacon' || p.kind === 'blue_beacon') && !p.completed);
+      const isFallbackExtractRoom = (r: (typeof map.rooms)[number]): boolean =>
+        r.role === 'extract' || r.props.some((p) => p.kind === 'extraction_beacon');
+      const hasAnyActiveBeacon = map.rooms.some(isActiveBeaconRoom);
+      const isTarget = hasAnyActiveBeacon ? isActiveBeaconRoom : isFallbackExtractRoom;
+
+      const queue: number[] = [curRoom.id];
+      const visitedBfs = new Set<number>([curRoom.id]);
+      const parent = new Map<number, number>();
+      let foundTargetId: number | null = null;
+
+      while (queue.length > 0) {
+        const uId = queue.shift()!;
+        const uRoom = roomById.get(uId);
+        if (!uRoom) continue;
+        if (isTarget(uRoom)) {
+          foundTargetId = uId;
+          break;
+        }
+        for (const dir of ['north', 'south', 'east', 'west'] as const) {
+          const vId = uRoom.doors[dir];
+          if (vId === undefined || visitedBfs.has(vId) || !roomById.has(vId)) continue;
+          visitedBfs.add(vId);
+          parent.set(vId, uId);
+          queue.push(vId);
+        }
+      }
+
+      if (foundTargetId !== null && foundTargetId !== curRoom.id) {
+        let stepId: number | undefined = foundTargetId;
+        while (stepId !== undefined && stepId !== curRoom.id) {
+          purgePathRooms.add(stepId);
+          const pId = parent.get(stepId);
+          if (pId === undefined) break;
+          purgePathEdges.add(`${Math.min(stepId, pId)}-${Math.max(stepId, pId)}`);
+          stepId = pId;
+        }
+      }
     }
 
     const cols = Math.max(1, maxCol - minCol + 1);
@@ -23646,21 +23963,52 @@ export class GameEngine {
     const gridW = rw * cols + gap * (cols - 1);
     const gridH = rh * rows + gap * (rows - 1);
 
-    const panelW = Math.max(128, gridW + 16);
+    // Measure footer caption BEFORE computing panelW so labels never overflow
+    const footerPadX = 9;
+    const footerMinGap = 10;
+    const maxPanelW = Math.max(128, this.viewW - 24);
+    const labelText = `L${map.lairIndex} · ${curRoom.label.toUpperCase()}`;
+    const statusText = curRoom.locked ? 'LOCKED' : `${visitedCount}/${map.rooms.length}`;
+
+    ctx.save();
+    let footerFont = 'bold 10px monospace';
+    ctx.font = footerFont;
+    let labelW = Math.ceil(ctx.measureText(labelText).width);
+    const statusFont = 'bold 9.5px monospace';
+    ctx.font = statusFont;
+    const statusW = Math.ceil(ctx.measureText(statusText).width);
+
+    const footerFullW = labelW + footerMinGap + statusW + footerPadX * 2;
+    const footerLabelOnlyW = labelW + footerPadX * 2;
+    let panelW = Math.max(128, gridW + 16, footerFullW);
+    let showFooterStatus = true;
+
+    if (panelW > maxPanelW) {
+      panelW = maxPanelW;
+      if (footerFullW > panelW) {
+        showFooterStatus = false;
+        if (footerLabelOnlyW > panelW) {
+          footerFont = 'bold 9px monospace';
+          ctx.font = footerFont;
+          labelW = Math.ceil(ctx.measureText(labelText).width);
+        }
+      }
+    }
+
     const panelH = gridH + 28;
-    // Anchor minimap cleanly in the top-right corner of the landscape viewport
+    // Anchor minimap cleanly in the top-right corner of the viewport
     const ox = Math.max(8, this.viewW - panelW - 12);
     const oy = this.viewArena.y + 8;
     const pulse = 0.5 + 0.5 * Math.sin(this.worldTime * 6);
+    const fastPulse = 0.5 + 0.5 * Math.sin(this.worldTime * 9);
 
-    ctx.save();
-    ctx.fillStyle = 'rgba(6, 10, 18, 0.86)';
+    ctx.fillStyle = 'rgba(6, 10, 18, 0.88)';
     ctx.fillRect(ox, oy, panelW, panelH);
     const minimapPurgeBorder = map.purgeActive || (import.meta.env.DEV && isPurgePreviewActive());
     if (minimapPurgeBorder) {
       renderPurgeMinimapBorder(ctx, ox, oy, panelW, panelH, this.worldTime);
     } else {
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.strokeStyle = curRoom.locked ? 'rgba(245, 158, 11, 0.72)' : 'rgba(148, 163, 184, 0.45)';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(ox, oy, panelW, panelH);
     }
@@ -23686,8 +24034,18 @@ export class GameEngine {
       rectById.set(room.id, getRoomDrawRect(room));
     }
 
-    // Draw corridor connectors cleanly between actual scaled edges of linked rooms
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+    const roomHasRemainingObj = (room: (typeof map.rooms)[number]): boolean =>
+      roomHasUnlootedCrate(room) ||
+      roomHasUnlootedTerminal(room) ||
+      Boolean(room.hasAnomaly && !room.anomalyCleared) ||
+      room.role === 'extract' ||
+      room.props.some(
+        (p) =>
+          p.kind === 'extraction_beacon' ||
+          ((p.kind === 'blue_beacon' || p.kind === 'red_beacon') && !p.completed)
+      );
+
+    // Draw corridor connectors with locked-exit breaks and Purge BFS escape path highlighting
     for (const room of map.rooms) {
       const a = rectById.get(room.id);
       if (!a) continue;
@@ -23695,76 +24053,277 @@ export class GameEngine {
         const targetId = room.doors[dir];
         if (targetId === undefined || targetId <= room.id) continue;
         const b = rectById.get(targetId);
-        if (!b) continue;
-        if (dir === 'east' || dir === 'west') {
+        const targetRoom = roomById.get(targetId);
+        if (!b || !targetRoom) continue;
+
+        const edgeKey = `${room.id}-${targetId}`;
+        const isPurgeEdge = map.purgeActive && purgePathEdges.has(edgeKey);
+        const isLockedExit =
+          curRoom.locked && (room.id === curRoom.id || targetId === curRoom.id);
+        const isAdjacentLink =
+          !curRoom.locked && (room.id === curRoom.id || targetId === curRoom.id);
+        const bothClearedEmpty =
+          room.visited &&
+          room.cleared &&
+          !roomHasRemainingObj(room) &&
+          targetRoom.visited &&
+          targetRoom.cleared &&
+          !roomHasRemainingObj(targetRoom);
+
+        const drawHoriz = dir === 'east' || dir === 'west';
+        if (drawHoriz) {
           const left = a.rx < b.rx ? a.rx + a.drawW : b.rx + b.drawW;
           const right = a.rx < b.rx ? b.rx : a.rx;
+          const len = right - left;
           const cy = Math.round((a.ry + a.drawH / 2 + (b.ry + b.drawH / 2)) / 2) - 1;
-          if (right > left) {
-            ctx.fillRect(left, cy, right - left, 2);
+          if (len <= 0) continue;
+
+          if (isLockedExit) {
+            // Broken amber/red corridor indicating sealed doors
+            const stub = Math.max(1, Math.min(2, Math.floor((len - 1) / 2)));
+            ctx.fillStyle = pulse > 0.5 ? '#ef4444' : '#f59e0b';
+            ctx.fillRect(left, cy, stub, 2);
+            if (right - stub > left + stub) {
+              ctx.fillRect(right - stub, cy, stub, 2);
+            }
+          } else if (isPurgeEdge) {
+            ctx.fillStyle = `rgba(245, 158, 11, ${0.28 + fastPulse * 0.24})`;
+            ctx.fillRect(left, cy - 1, len, 4);
+            ctx.fillStyle = fastPulse > 0.45 ? '#fde047' : '#f59e0b';
+            ctx.fillRect(left, cy, len, 2);
+          } else {
+            ctx.fillStyle = isAdjacentLink
+              ? 'rgba(186, 230, 253, 0.70)'
+              : bothClearedEmpty
+                ? 'rgba(71, 85, 105, 0.36)'
+                : 'rgba(148, 163, 184, 0.52)';
+            ctx.fillRect(left, cy, len, 2);
           }
         } else {
           const top = a.ry < b.ry ? a.ry + a.drawH : b.ry + b.drawH;
           const bottom = a.ry < b.ry ? b.ry : a.ry;
+          const len = bottom - top;
           const cx = Math.round((a.rx + a.drawW / 2 + (b.rx + b.drawW / 2)) / 2) - 1;
-          if (bottom > top) {
-            ctx.fillRect(cx, top, 2, bottom - top);
+          if (len <= 0) continue;
+
+          if (isLockedExit) {
+            const stub = Math.max(1, Math.min(2, Math.floor((len - 1) / 2)));
+            ctx.fillStyle = pulse > 0.5 ? '#ef4444' : '#f59e0b';
+            ctx.fillRect(cx, top, 2, stub);
+            if (bottom - stub > top + stub) {
+              ctx.fillRect(cx, bottom - stub, 2, stub);
+            }
+          } else if (isPurgeEdge) {
+            ctx.fillStyle = `rgba(245, 158, 11, ${0.28 + fastPulse * 0.24})`;
+            ctx.fillRect(cx - 1, top, 4, len);
+            ctx.fillStyle = fastPulse > 0.45 ? '#fde047' : '#f59e0b';
+            ctx.fillRect(cx, top, 2, len);
+          } else {
+            ctx.fillStyle = isAdjacentLink
+              ? 'rgba(186, 230, 253, 0.70)'
+              : bothClearedEmpty
+                ? 'rgba(71, 85, 105, 0.36)'
+                : 'rgba(148, 163, 184, 0.52)';
+            ctx.fillRect(cx, top, 2, len);
           }
         }
       }
     }
 
+    // Distinct micro-shape icon helpers (integer pixel aligned)
+    const drawPixelDiamond = (cx: number, cy: number, color: string, compact: boolean) => {
+      const ix = Math.round(cx);
+      const iy = Math.round(cy);
+      if (compact) {
+        ctx.fillStyle = '#0b1020';
+        ctx.fillRect(ix - 2, iy - 1, 5, 3);
+        ctx.fillRect(ix - 1, iy - 2, 3, 5);
+        ctx.fillStyle = color;
+        ctx.fillRect(ix - 1, iy, 3, 1);
+        ctx.fillRect(ix, iy - 1, 1, 3);
+        return;
+      }
+      ctx.fillStyle = '#0b1020';
+      ctx.fillRect(ix - 3, iy - 1, 7, 3);
+      ctx.fillRect(ix - 2, iy - 2, 5, 5);
+      ctx.fillRect(ix - 1, iy - 3, 3, 7);
+      ctx.fillStyle = color;
+      ctx.fillRect(ix, iy - 2, 1, 5);
+      ctx.fillRect(ix - 1, iy - 1, 3, 3);
+      ctx.fillRect(ix - 2, iy, 5, 1);
+      ctx.fillStyle = map.purgeActive ? '#fef08a' : '#ecfdf5';
+      ctx.fillRect(ix, iy, 1, 1);
+    };
+
+    const drawPixelChest = (x: number, y: number, compact: boolean) => {
+      const ix = Math.round(x);
+      const iy = Math.round(y);
+      if (compact) {
+        ctx.fillStyle = '#0b1020';
+        ctx.fillRect(ix - 1, iy - 1, 6, 4);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(ix, iy, 4, 2);
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(ix + 1, iy, 2, 1);
+        return;
+      }
+      ctx.fillStyle = '#0b1020';
+      ctx.fillRect(ix - 1, iy - 1, 8, 5);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(ix, iy, 6, 1);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(ix, iy + 1, 6, 2);
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(ix + 2, iy + 1, 2, 1);
+    };
+
+    const drawPixelTerminalChip = (x: number, y: number, compact: boolean) => {
+      const ix = Math.round(x);
+      const iy = Math.round(y);
+      const coreColor = pulse > 0.5 ? '#f5d0fe' : '#e879f9';
+      if (compact) {
+        ctx.fillStyle = '#0b1020';
+        ctx.fillRect(ix - 1, iy - 1, 5, 6);
+        ctx.fillStyle = '#e879f9';
+        ctx.fillRect(ix, iy, 3, 4);
+        ctx.fillStyle = coreColor;
+        ctx.fillRect(ix + 1, iy + 1, 1, 2);
+        return;
+      }
+      ctx.fillStyle = '#0b1020';
+      ctx.fillRect(ix - 1, iy - 1, 6, 7);
+      ctx.fillStyle = '#e879f9';
+      ctx.fillRect(ix, iy, 4, 5);
+      ctx.fillStyle = '#1e1030';
+      ctx.fillRect(ix + 1, iy + 1, 2, 3);
+      ctx.fillStyle = coreColor;
+      ctx.fillRect(ix + 1, iy + 2, 2, 1);
+    };
+
+    const drawPixelAnomalyTri = (cx: number, by: number, compact: boolean) => {
+      const ix = Math.round(cx);
+      const iy = Math.round(by);
+      const color = pulse > 0.5 ? '#fda4af' : '#fb7185';
+      if (compact) {
+        ctx.fillStyle = '#0b1020';
+        ctx.fillRect(ix - 2, iy - 1, 5, 3);
+        ctx.fillRect(ix - 1, iy - 2, 3, 2);
+        ctx.fillStyle = color;
+        ctx.fillRect(ix, iy - 1, 1, 1);
+        ctx.fillRect(ix - 1, iy, 3, 1);
+        return;
+      }
+      ctx.fillStyle = '#0b1020';
+      ctx.fillRect(ix - 3, iy - 1, 7, 3);
+      ctx.fillRect(ix - 2, iy - 3, 5, 3);
+      ctx.fillRect(ix - 1, iy - 4, 3, 2);
+      ctx.fillStyle = color;
+      ctx.fillRect(ix, iy - 3, 1, 1);
+      ctx.fillRect(ix - 1, iy - 2, 3, 2);
+      ctx.fillRect(ix - 2, iy, 5, 1);
+    };
+
     for (const room of map.rooms) {
       const rect = rectById.get(room.id);
       if (!rect) continue;
       const { rx, ry, drawW, drawH } = rect;
-      const isCurrent = room.id === map.currentRoomId;
+      const compact = drawW < 19 || drawH < 14;
+      const isCurrent = room.id === curRoom.id;
+      const isAdjacent = !isCurrent && adjacentRoomIds.has(room.id);
+      const isOnPurgePath = map.purgeActive && purgePathRooms.has(room.id);
+      const hasCrate = roomHasUnlootedCrate(room);
+      const hasTerminal = roomHasUnlootedTerminal(room);
+      const hasAnomaly = Boolean(room.hasAnomaly && !room.anomalyCleared);
       const hasExtractBeacon =
         room.role === 'extract' || room.props.some((p) => p.kind === 'extraction_beacon');
       const hasBlueBeacon = room.props.some((p) => p.kind === 'blue_beacon' && !p.completed);
       const hasRedBeacon = room.props.some((p) => p.kind === 'red_beacon' && !p.completed);
+      const hasRemaining =
+        hasCrate || hasTerminal || hasAnomaly || hasExtractBeacon || hasBlueBeacon || hasRedBeacon;
+      const isClearedEmpty =
+        room.visited && room.cleared && !room.locked && !hasRemaining && room.role !== 'boss';
 
-      ctx.fillStyle = isCurrent
-        ? room.locked
-          ? 'rgba(245, 158, 11, 0.28)'
-          : 'rgba(56, 189, 248, 0.28)'
-        : room.role === 'boss'
-          ? map.bossDefeated
-            ? map.purgeActive
-              ? 'rgba(120, 53, 15, 0.58)'
-              : 'rgba(6, 78, 59, 0.58)'
-            : 'rgba(127, 29, 29, 0.65)'
+      // Room state fill hierarchy
+      if (isCurrent) {
+        ctx.fillStyle = room.locked ? 'rgba(245, 158, 11, 0.30)' : 'rgba(56, 189, 248, 0.30)';
+      } else if (room.role === 'boss') {
+        ctx.fillStyle = map.bossDefeated
+          ? map.purgeActive
+            ? 'rgba(120, 53, 15, 0.58)'
+            : 'rgba(6, 78, 59, 0.58)'
+          : 'rgba(127, 29, 29, 0.68)';
+      } else if (hasExtractBeacon) {
+        ctx.fillStyle = map.purgeActive
+          ? 'rgba(120, 53, 15, 0.50)'
           : room.visited
-            ? 'rgba(51, 65, 85, 0.72)'
-            : 'rgba(15, 23, 42, 0.88)';
+            ? 'rgba(6, 78, 59, 0.44)'
+            : 'rgba(6, 52, 42, 0.60)';
+      } else if (isClearedEmpty) {
+        ctx.fillStyle = 'rgba(17, 24, 39, 0.48)';
+      } else if (room.visited && hasRemaining) {
+        ctx.fillStyle = 'rgba(51, 65, 85, 0.82)';
+      } else if (room.visited) {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.58)';
+      } else if (isAdjacent) {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.90)';
+      } else {
+        ctx.fillStyle = 'rgba(11, 17, 30, 0.88)';
+      }
       ctx.fillRect(rx, ry, drawW, drawH);
 
-      ctx.strokeStyle = isCurrent
-        ? room.locked
-          ? '#f59e0b'
-          : '#38bdf8'
-        : room.role === 'boss'
-          ? map.bossDefeated
-            ? map.purgeActive
-              ? '#f59e0b'
-              : '#34d399'
-            : '#ef4444'
-          : hasExtractBeacon
-            ? '#34d399'
-            : 'rgba(148, 163, 184, 0.42)';
-      ctx.lineWidth = isCurrent || room.role === 'boss' ? 1.5 : 1;
+      // Room state border hierarchy
+      if (isCurrent) {
+        ctx.strokeStyle = room.locked ? '#f59e0b' : '#38bdf8';
+      } else if (room.role === 'boss') {
+        ctx.strokeStyle = map.bossDefeated ? (map.purgeActive ? '#f59e0b' : '#34d399') : '#ef4444';
+      } else if (hasExtractBeacon) {
+        ctx.strokeStyle = map.purgeActive ? (fastPulse > 0.45 ? '#fde047' : '#f59e0b') : '#34d399';
+      } else if (isOnPurgePath) {
+        ctx.strokeStyle = `rgba(251, 191, 36, ${0.68 + fastPulse * 0.30})`;
+      } else if (room.visited && hasRemaining) {
+        ctx.strokeStyle = 'rgba(203, 213, 225, 0.64)';
+      } else if (isClearedEmpty) {
+        ctx.strokeStyle = 'rgba(71, 85, 105, 0.36)';
+      } else if (isAdjacent) {
+        ctx.strokeStyle = curRoom.locked
+          ? 'rgba(148, 163, 184, 0.50)'
+          : 'rgba(186, 230, 253, 0.72)';
+      } else if (room.visited) {
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.42)';
+      } else {
+        ctx.strokeStyle = 'rgba(71, 85, 105, 0.38)';
+      }
+      ctx.lineWidth = isCurrent || room.role === 'boss' || (hasExtractBeacon && map.purgeActive) ? 1.5 : 1;
       ctx.strokeRect(rx + 0.5, ry + 0.5, drawW - 1, drawH - 1);
 
-      // Boss Room red pixel skull icon (or unified Extract/Descent post-boss beacon pips)
+      // Subtle locked-room door seal ticks on the current locked room
+      if (isCurrent && room.locked) {
+        ctx.fillStyle = pulse > 0.5 ? '#ef4444' : '#f59e0b';
+        if (room.doors.north !== undefined) ctx.fillRect(rx + Math.round(drawW / 2) - 2, ry, 4, 2);
+        if (room.doors.south !== undefined) ctx.fillRect(rx + Math.round(drawW / 2) - 2, ry + drawH - 2, 4, 2);
+        if (room.doors.west !== undefined) ctx.fillRect(rx, ry + Math.round(drawH / 2) - 2, 2, 4);
+        if (room.doors.east !== undefined) ctx.fillRect(rx + drawW - 2, ry + Math.round(drawH / 2) - 2, 2, 4);
+      }
+
+      // Boss Room red pixel skull icon (or unified Extract diamond / Descent square post-boss)
       if (room.role === 'boss') {
         if (hasBlueBeacon || hasRedBeacon) {
           if (hasBlueBeacon) {
-            ctx.fillStyle = map.purgeActive ? '#f59e0b' : '#34d399';
-            ctx.fillRect(rx + 5, ry + Math.round(drawH / 2) - 2, 4, 4);
+            drawPixelDiamond(
+              rx + Math.round(drawW * 0.28),
+              ry + Math.round(drawH / 2),
+              map.purgeActive ? '#f59e0b' : '#34d399',
+              compact
+            );
           }
           if (hasRedBeacon) {
+            const dSize = compact ? 3 : 4;
+            const ddx = rx + Math.round(drawW * 0.72) - Math.floor(dSize / 2);
+            const ddy = ry + Math.round(drawH / 2) - Math.floor(dSize / 2);
+            ctx.fillStyle = '#0b1020';
+            ctx.fillRect(ddx - 1, ddy - 1, dSize + 2, dSize + 2);
             ctx.fillStyle = '#ef4444';
-            ctx.fillRect(rx + drawW - 9, ry + Math.round(drawH / 2) - 2, 4, 4);
+            ctx.fillRect(ddx, ddy, dSize, dSize);
           }
         } else {
           const sx = Math.round(rx + drawW / 2);
@@ -23778,46 +24337,87 @@ export class GameEngine {
         }
       }
 
-      // Extraction Beacon diamond in Beacon Deck room
+      // Extraction Beacon diamond in Beacon Deck / Extraction room
       if (hasExtractBeacon) {
-        const bx = rx + drawW - 6;
-        const by = ry + 5;
-        ctx.fillStyle = map.purgeActive ? '#f59e0b' : '#34d399';
-        ctx.fillRect(bx - 2, by - 2, 4, 4);
+        const bx = rx + drawW - (compact ? 4 : 6);
+        const by = ry + (compact ? 4 : 5);
+        drawPixelDiamond(
+          bx,
+          by,
+          map.purgeActive ? (fastPulse > 0.45 ? '#fde047' : '#f59e0b') : '#34d399',
+          compact
+        );
       }
 
-      // Unlooted Data Crate dot (amber)
-      if (roomHasUnlootedCrate(room)) {
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillRect(rx + 4, ry + drawH - 6, 3, 3);
+      // Unlooted Data Crate: horizontal amber chest bar
+      if (hasCrate) {
+        drawPixelChest(rx + (compact ? 2 : 3), ry + drawH - (compact ? 4 : 6), compact);
       }
 
-      // Unlooted Corrupted Terminal dot (magenta)
-      if (roomHasUnlootedTerminal(room)) {
-        ctx.fillStyle = '#e879f9';
-        ctx.fillRect(rx + 9, ry + drawH - 6, 3, 3);
+      // Unlooted Corrupted Terminal: vertical magenta hollow pulsing chip
+      if (hasTerminal) {
+        const tx = rx + (hasCrate ? (compact ? 8 : 11) : compact ? 2 : 4);
+        drawPixelTerminalChip(tx, ry + drawH - (compact ? 6 : 8), compact);
       }
 
-      // Hidden/uncleared Anomaly indicator pip (amber)
-      if (room.hasAnomaly && !room.anomalyCleared) {
-        ctx.fillStyle = `rgba(251, 191, 36, ${0.65 + pulse * 0.35})`;
-        ctx.fillRect(rx + 4, ry + 4, 3, 3);
+      // Uncleared Anomaly: bright pulsing coral-rose triangle
+      if (hasAnomaly) {
+        drawPixelAnomalyTri(rx + (compact ? 4 : 6), ry + (compact ? 5 : 6), compact);
       }
 
-      // Player indicator dot in current room
+      // Live player dot mapped to normalized position inside the current room arena
       if (isCurrent) {
+        const dotSize = compact ? 3 : 4;
+        const pad = compact ? 1 : 2;
+        const pnx = Math.max(0, Math.min(1, (this.player.x - this.arena.x) / Math.max(1, this.arena.w)));
+        const pny = Math.max(0, Math.min(1, (this.player.y - this.arena.y) / Math.max(1, this.arena.h)));
+        const pmx = Math.round(rx + pad + pnx * Math.max(0, drawW - dotSize - pad * 2));
+        const pmy = Math.round(ry + pad + pny * Math.max(0, drawH - dotSize - pad * 2));
+
+        // Brief expanding outline pulse upon entering a room
+        const entryAge = this.worldTime - this.minimapRoomEnteredAt;
+        if (entryAge >= 0 && entryAge < 0.65) {
+          const t = entryAge / 0.65;
+          const expand = 1 + Math.round(t * 3);
+          const alpha = (1 - t) * 0.9;
+          ctx.strokeStyle = room.locked
+            ? `rgba(253, 224, 71, ${alpha})`
+            : `rgba(56, 189, 248, ${alpha})`;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(
+            pmx - expand + 0.5,
+            pmy - expand + 0.5,
+            dotSize + expand * 2 - 1,
+            dotSize + expand * 2 - 1
+          );
+        }
+
+        ctx.fillStyle = '#0b1020';
+        ctx.fillRect(pmx - 1, pmy - 1, dotSize + 2, dotSize + 2);
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(rx + drawW / 2 - 2, ry + drawH / 2 - 2, 4, 4);
+        ctx.fillRect(pmx, pmy, dotSize, dotSize);
       }
     }
 
-    // Current room label caption with Lair indicator
-    const curRoom = map.rooms[map.currentRoomId];
-    ctx.fillStyle = curRoom.locked ? '#fcd34d' : '#cbd5e1';
-    ctx.font = 'bold 10.5px monospace';
-    ctx.textAlign = 'center';
+    // Overflow-safe footer label with balanced padding and concise status
+    const footerY = oy + panelH - 11;
     ctx.textBaseline = 'middle';
-    ctx.fillText(`L${map.lairIndex} · ${curRoom.label.toUpperCase()}`, ox + panelW / 2, oy + panelH - 11);
+    if (showFooterStatus) {
+      ctx.font = footerFont;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = curRoom.locked ? '#fcd34d' : '#cbd5e1';
+      ctx.fillText(labelText, ox + footerPadX, footerY);
+
+      ctx.font = statusFont;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = curRoom.locked ? '#fbbf24' : '#94a3b8';
+      ctx.fillText(statusText, ox + panelW - footerPadX, footerY);
+    } else {
+      ctx.font = footerFont;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = curRoom.locked ? '#fcd34d' : '#cbd5e1';
+      ctx.fillText(labelText, ox + Math.round(panelW / 2), footerY, Math.max(40, panelW - footerPadX * 2));
+    }
 
     ctx.restore();
   }

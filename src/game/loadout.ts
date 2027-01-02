@@ -59,6 +59,16 @@ export function getLoadoutCost(selection?: Partial<LoadoutSelection> | null): nu
   return total;
 }
 
+export function normalizeLoadoutSelection(raw: unknown): LoadoutSelection {
+  const result = createEmptyLoadout();
+  if (!raw || typeof raw !== 'object') return result;
+  const obj = raw as Record<string, unknown>;
+  for (const def of LOADOUT_DEFS) {
+    result[def.id] = Boolean(obj[def.id]);
+  }
+  return result;
+}
+
 /**
  * Resolves the subset of requested loadout consumables affordable with banked Shards.
  */

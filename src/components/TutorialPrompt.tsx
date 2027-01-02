@@ -73,6 +73,10 @@ function renderTunerText(text: string, gamepadConnected: boolean) {
   });
 }
 
+const TUNER_FIXED_TOP = 'calc(max(12px, env(safe-area-inset-top, 0px)) + 42px)';
+const TUNER_FIXED_WIDTH =
+  'min(540px, max(200px, calc(100vw - 408px)), calc(100vw - 24px))';
+
 interface TunerDialogBoxProps {
   text: string;
   speakerLabel?: string;
@@ -153,6 +157,24 @@ export function TunerDialogBox({
   );
 }
 
+function FixedTunerBoxSlot({
+  interactive,
+  children,
+}: {
+  interactive: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      aria-live="polite"
+      style={{ top: TUNER_FIXED_TOP, width: TUNER_FIXED_WIDTH }}
+      className={`${interactive ? 'pointer-events-auto' : 'pointer-events-none'} fixed left-1/2 z-30 -translate-x-1/2`}
+    >
+      {children}
+    </div>
+  );
+}
+
 interface TutorialPromptProps {
   step: TutorialPromptStep;
   needsConfirm?: boolean;
@@ -189,18 +211,16 @@ export function TutorialPrompt({
   if (!text) return null;
 
   return (
-    <div
-      aria-live="polite"
-      className={`${needsConfirm ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-5 left-0 right-0 z-30 flex justify-center px-4 sm:bottom-6`}
-    >
+    <FixedTunerBoxSlot interactive={needsConfirm}>
       <TunerDialogBox
         text={text}
         gamepadConnected={gamepadConnected}
         needsConfirm={needsConfirm}
         frozen={frozen}
         onConfirm={onConfirm}
+        className="max-w-none"
       />
-    </div>
+    </FixedTunerBoxSlot>
   );
 }
 
@@ -219,10 +239,8 @@ const HUB_TUNER_LINES: Record<HubTunerDialogueStep, string> = {
   core_line_1:
     "No idea where it keeps pulling those from. Take it with you. Exfil with it and it'll become more powerful.",
   core_line_2:
-    "Now that you've gotten the idea, check out the Lockers, Perks, and Upgrades. They only keep what you extract with. You'll be able to use it on your next run. If you fail to extract, you lose it all.",
+    "Now that you've gotten the idea, check out the Lockers, Perks, and Upgrades. They only keep what you extract with. You'll be able to use it on your next run. If you fail to extract, you lose whatever you picked up out there.",
   core_line_3:
-    "The Portal is ready when you are. If you're in need of supplies, swing by and see me anytime.",
-  done_idle:
     "The Portal is ready when you are. If you're in need of supplies, swing by and see me anytime.",
 };
 
@@ -257,18 +275,16 @@ export function HubTunerDialog({
   }, [needsConfirm, onConfirm]);
 
   return (
-    <div
-      aria-live="polite"
-      className={`${needsConfirm ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-5 left-0 right-0 z-30 flex justify-center px-4 sm:bottom-6`}
-    >
+    <FixedTunerBoxSlot interactive={needsConfirm}>
       <TunerDialogBox
         text={text}
         gamepadConnected={gamepadConnected}
         needsConfirm={needsConfirm}
         frozen={needsConfirm}
         onConfirm={onConfirm}
+        className="max-w-none"
       />
-    </div>
+    </FixedTunerBoxSlot>
   );
 }
 
@@ -323,10 +339,7 @@ export function HubFactionDialog({
   }, [onConfirm]);
 
   return (
-    <div
-      aria-live="polite"
-      className="pointer-events-auto absolute bottom-5 left-0 right-0 z-30 flex justify-center px-4 sm:bottom-6"
-    >
+    <FixedTunerBoxSlot interactive>
       <TunerDialogBox
         speakerLabel={entry.label}
         borderColor={entry.color}
@@ -336,7 +349,8 @@ export function HubFactionDialog({
         needsConfirm
         frozen
         onConfirm={onConfirm}
+        className="max-w-none"
       />
-    </div>
+    </FixedTunerBoxSlot>
   );
 }

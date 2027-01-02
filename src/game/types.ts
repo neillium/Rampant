@@ -1,5 +1,6 @@
 import type { ClassId } from './classes';
 import { FactionId, FactionRepMap, FactionRunResult, RunContract } from './factions';
+import type { LoadoutSelection } from './loadout';
 import type { OverclockBuffKind } from './loot';
 import type {
   PerkProgressRecord,
@@ -32,8 +33,7 @@ export type HubTunerDialogueStep =
   | 'core_terminal_wake'
   | 'core_line_1'
   | 'core_line_2'
-  | 'core_line_3'
-  | 'done_idle';
+  | 'core_line_3';
 
 export type HubFactionTourDialogue = 'menders' | 'harvest' | 'chorus';
 
@@ -575,6 +575,7 @@ export interface HudSnapshot {
   selectedLairModifiers: LairModifierId[];
   activeDifficultyTier: DifficultyTier;
   activeLairModifiers: LairModifierId[];
+  selectedLoadout: LoadoutSelection;
   onboardingStep: OnboardingStep;
   isTutorialRun?: boolean;
   tutorialStep?: TutorialPromptStep | null;
@@ -582,6 +583,7 @@ export interface HudSnapshot {
   tutorialFrozen?: boolean;
   hubTunerDialogueStep?: HubTunerDialogueStep | null;
   hubFactionDialogue?: HubFactionTourDialogue | null;
+  tutorialHubTransitionAlpha?: number;
 }
 
 export interface SavedSalvageBeaconState {

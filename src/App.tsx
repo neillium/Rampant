@@ -22,12 +22,13 @@ import { WeaponCacheScreen } from './components/WeaponCacheScreen';
 import { CorruptedAnomalyModal } from './components/CorruptedAnomalyModal';
 import { DevSandboxPanel } from './components/DevSandboxPanel';
 import { MasteryLockersOverlay } from './components/MasteryLockersOverlay';
+import { TunerShopOverlay } from './components/TunerShopOverlay';
 import { HubFactionDialog, HubTunerDialog, TutorialPrompt } from './components/TutorialPrompt';
 import { resolveEquippedSkinId } from './game/characterSkins';
 import { GameEngine } from './game/engine';
 import type { ClassId } from './game/classes';
 import { createDefaultFactionRep, FactionId } from './game/factions';
-import { LoadoutSelection } from './game/loadout';
+import { createEmptyLoadout, LoadoutId, LoadoutSelection } from './game/loadout';
 import {
   createDefaultSeasonalCore,
   createDefaultUpgrades,
@@ -156,6 +157,7 @@ const INITIAL_HUD: HudSnapshot = {
   activeDifficultyTier: 1,
   activeLairModifiers: [],
   characterSkinId: null,
+  selectedLoadout: createEmptyLoadout(),
   onboardingStep: 'tutorial_run',
   isTutorialRun: false,
   tutorialStep: null,
@@ -163,6 +165,7 @@ const INITIAL_HUD: HudSnapshot = {
   tutorialFrozen: false,
   hubTunerDialogueStep: null,
   hubFactionDialogue: null,
+  tutorialHubTransitionAlpha: 0,
 };
 
 function BossDoorSpritePreview({ lairIndex }: { lairIndex?: number }) {
@@ -226,6 +229,7 @@ export default function App() {
   const [showLaunchMenu, setShowLaunchMenu] = useState(false);
   const [hubLockedTab, setHubLockedTab] = useState<TerminalTab | null>(null);
   const [hubLockersOpen, setHubLockersOpen] = useState(false);
+  const [hubTunerShopOpen, setHubTunerShopOpen] = useState(false);
   const [lockersDetailClass, setLockersDetailClass] = useState<'conduit' | 'firewall' | 'glitch' | null>(null);
   const [muted, setMuted] = useState(false);
   const [devSandboxOpen, setDevSandboxOpen] = useState(false);
@@ -272,10 +276,17 @@ export default function App() {
     engine.setHubInteractHandler((tab) => {
       if (tab === 'lockers') {
         setHubLockedTab(null);
+        setHubTunerShopOpen(false);
         setLockersDetailClass(null);
         setHubLockersOpen(true);
+      } else if (tab === 'tuner_shop') {
+        setHubLockedTab(null);
+        setHubLockersOpen(false);
+        setLockersDetailClass(null);
+        setHubTunerShopOpen(true);
       } else {
         setHubLockersOpen(false);
+        setHubTunerShopOpen(false);
         setLockersDetailClass(null);
         setHubLockedTab(tab);
       }
@@ -441,14 +452,23 @@ export default function App() {
     setHubLockedTab('settings');
   }, []);
 
+  const handleToggleLoadout = useCallback((id: LoadoutId) => {
+    engineRef.current?.toggleLoadoutItem(id);
+  }, []);
+
   const handleCloseHubLockers = useCallback(() => {
     setLockersDetailClass(null);
     setHubLockersOpen(false);
   }, []);
 
+  const handleCloseHubTunerShop = useCallback(() => {
+    setHubTunerShopOpen(false);
+  }, []);
+
   const handleReturnToOriginAfterRun = useCallback((fallbackAction: () => void) => {
     setHubLockedTab(null);
     setHubLockersOpen(false);
+    setHubTunerShopOpen(false);
     setLockersDetailClass(null);
     if (engineRef.current?.getMenuOrigin() === 'hub') {
       engineRef.current.enterHub(true);
@@ -459,8 +479,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setHubMenuOpen(Boolean(hubLockedTab) || hubLockersOpen);
-  }, [hubLockedTab, hubLockersOpen]);
+    engineRef.current?.setHubMenuOpen(
+      Boolean(hubLockedTab) || hubLockersOpen || hubTunerShopOpen
+    );
+  }, [hubLockedTab, hubLockersOpen, hubTunerShopOpen]);
 
   useEffect(() => {
     if (hud.phase !== 'hub') {
@@ -469,8 +491,11 @@ export default function App() {
         setHubLockersOpen(false);
         setLockersDetailClass(null);
       }
+      if (hubTunerShopOpen) {
+        setHubTunerShopOpen(false);
+      }
     }
-  }, [hud.phase, hubLockedTab, hubLockersOpen]);
+  }, [hud.phase, hubLockedTab, hubLockersOpen, hubTunerShopOpen]);
 
   useEffect(() => {
     const menuOrigin = engineRef.current?.getMenuOrigin() ?? 'launch_menu';
@@ -638,7 +663,8 @@ export default function App() {
     hud.hubTunerDialogueStep !== 'core_terminal_wake';
   const hubFactionConfirmOpen =
     hud.phase === 'hub' && Boolean(hud.hubFactionDialogue);
-  const hubTerminalOpen = hud.phase === 'hub' && (hubLockedTab !== null || hubLockersOpen);
+  const hubTerminalOpen =
+    hud.phase === 'hub' && (hubLockedTab !== null || hubLockersOpen || hubTunerShopOpen);
   const isMenuOpen =
     (hud.phase !== 'playing' && hud.phase !== 'hub') ||
     hubTerminalOpen ||
@@ -658,7 +684,9 @@ export default function App() {
     dismissedReturnPhase === 'gameover' &&
     dismissedQuotePhase !== 'gameover';
 
-  const menuResetKey = hubLockersOpen
+  const menuResetKey = hubTunerShopOpen
+    ? 'hub_tuner_shop'
+    : hubLockersOpen
     ? lockersDetailClass
       ? `hub_lockers_${lockersDetailClass}`
       : 'hub_lockers_overview'
@@ -691,6 +719,10 @@ export default function App() {
     : hud.phase;
 
   const handleMenuCancel = useCallback(() => {
+    if (hubTunerShopOpen) {
+      handleCloseHubTunerShop();
+      return;
+    }
     if (hubLockersOpen) {
       if (lockersDetailClass !== null) {
         setLockersDetailClass(null);
@@ -749,6 +781,7 @@ export default function App() {
         break;
     }
   }, [
+    hubTunerShopOpen,
     hubLockersOpen,
     lockersDetailClass,
     anomalyPromptOpen,
@@ -757,6 +790,7 @@ export default function App() {
     hud.phase,
     dismissedReturnPhase,
     dismissedQuotePhase,
+    handleCloseHubTunerShop,
     handleCloseHubLockers,
     handleSalvageAnomaly,
     handleDeclineBoss,
@@ -810,19 +844,11 @@ export default function App() {
             onHeightChange={handleHudHeightChange}
           />
 
-          {/* THE TUNER onboarding dialog box */}
-          {hud.phase === 'playing' && hud.isTutorialRun && hud.tutorialStep && (
-            <TutorialPrompt
-              step={hud.tutorialStep}
-              needsConfirm={Boolean(hud.tutorialNeedsConfirm)}
-              frozen={Boolean(hud.tutorialFrozen)}
-              gamepadConnected={hud.gamepadConnected}
-              onConfirm={handleConfirmTutorial}
-            />
-          )}
-
-          {/* Subtle room/wave announcement (single compact line under HP bar during boss fights) */}
-          {hud.bannerText && hud.phase === 'playing' && !hud.isTutorialRun && (
+          {/* Subtle room/wave announcement (hidden while Tuner box is showing) */}
+          {hud.bannerText &&
+            hud.phase === 'playing' &&
+            !hud.isTutorialRun &&
+            !(hud.isTutorialRun && Boolean(hud.tutorialStep)) && (
             hud.isBossRoom && hud.bossMaxHp > 0 && hud.bossHp > 0 ? (
               <div
                 className="pointer-events-none absolute left-0 right-0 z-10 flex justify-center px-4"
@@ -929,6 +955,17 @@ export default function App() {
 
       {/* Active Menu / Modal / Overlay Root for Full Controller Navigation */}
       <div ref={menuRootRef} className="contents">
+        {/* THE TUNER onboarding dialog box */}
+        {hud.phase === 'playing' && hud.isTutorialRun && hud.tutorialStep && (
+          <TutorialPrompt
+            step={hud.tutorialStep}
+            needsConfirm={Boolean(hud.tutorialNeedsConfirm)}
+            frozen={Boolean(hud.tutorialFrozen)}
+            gamepadConnected={hud.gamepadConnected}
+            onConfirm={handleConfirmTutorial}
+          />
+        )}
+
         {bossPromptOpen && hud.bossPrompt && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#060910]/85 px-4">
             <div className="px-panel w-full max-w-xs rounded-none border-2 border-red-500 bg-[#0b0e18] p-5 text-center shadow-[4px_4px_0_#0B1020]">
@@ -1017,6 +1054,7 @@ export default function App() {
               onResetAll={handleResetAllProgress}
               onSelectDifficultyTier={handleSelectDifficultyTier}
               onToggleLairModifier={handleToggleLairModifier}
+              onToggleLoadout={handleToggleLoadout}
             />
           ))}
 
@@ -1067,6 +1105,7 @@ export default function App() {
                 onResetAll={handleResetAllProgress}
                 onSelectDifficultyTier={handleSelectDifficultyTier}
                 onToggleLairModifier={handleToggleLairModifier}
+                onToggleLoadout={handleToggleLoadout}
               />
             )}
             {hubLockersOpen && (
@@ -1085,6 +1124,15 @@ export default function App() {
                 gamepadConnected={hud.gamepadConnected}
               />
             )}
+            {hubTunerShopOpen && (
+              <TunerShopOverlay
+                bankedShards={hud.bankedShards}
+                selectedLoadout={hud.selectedLoadout}
+                onToggleLoadout={handleToggleLoadout}
+                onClose={handleCloseHubTunerShop}
+                gamepadConnected={hud.gamepadConnected}
+              />
+            )}
           </>
         )}
 
@@ -1098,6 +1146,8 @@ export default function App() {
             classId={hud.classId}
             selectedStartingPerkByClass={hud.selectedStartingPerkByClass}
             onSelectStartingPerk={handleSelectStartingPerk}
+            selectedLoadout={hud.selectedLoadout}
+            onToggleLoadout={handleToggleLoadout}
             factionRep={hud.factionRep}
             choices={hud.weaponChoices}
             gameMode={hud.gameMode}
@@ -1263,6 +1313,14 @@ export default function App() {
             />
           ))}
       </div>
+
+      {(hud.tutorialHubTransitionAlpha ?? 0) > 0 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-auto fixed inset-0 z-50 bg-[#05080f]"
+          style={{ opacity: hud.tutorialHubTransitionAlpha }}
+        />
+      )}
 
       {import.meta.env.DEV && devSandboxOpen && engineRef.current && (
         <DevSandboxPanel
