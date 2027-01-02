@@ -41,6 +41,25 @@ export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
   'done',
 ] as const;
 
+export type OnboardingFactionRoom = 'menders' | 'harvest' | 'chorus';
+
+export const ONBOARDING_FACTION_ROOMS: readonly OnboardingFactionRoom[] = [
+  'menders',
+  'harvest',
+  'chorus',
+] as const;
+
+function normalizeOnboardingVisitedFactions(val: unknown): OnboardingFactionRoom[] {
+  if (!Array.isArray(val)) return [];
+  const seen = new Set<OnboardingFactionRoom>();
+  for (const item of val) {
+    if (item === 'menders' || item === 'harvest' || item === 'chorus') {
+      seen.add(item);
+    }
+  }
+  return ONBOARDING_FACTION_ROOMS.filter((id) => seen.has(id));
+}
+
 function isValidOnboardingStep(val: unknown): val is OnboardingStep {
   return typeof val === 'string' && (ONBOARDING_STEPS as readonly string[]).includes(val);
 }
@@ -168,6 +187,7 @@ export interface MetaProgress {
   selectedDifficultyTier: DifficultyTier;
   selectedLairModifiers: LairModifierId[];
   onboardingStep: OnboardingStep;
+  onboardingVisitedFactions: OnboardingFactionRoom[];
 }
 
 const META_STORAGE_KEY = 'astral_shaman_meta_v1';
@@ -219,6 +239,7 @@ export function createDefaultMeta(): MetaProgress {
     selectedDifficultyTier: 1,
     selectedLairModifiers: [],
     onboardingStep: 'tutorial_run',
+    onboardingVisitedFactions: [],
   };
 }
 
@@ -411,6 +432,9 @@ export function loadMetaProgress(): MetaProgress {
           : hasAnyExistingProgress(parsed)
           ? 'done'
           : 'tutorial_run',
+        onboardingVisitedFactions: normalizeOnboardingVisitedFactions(
+          parsed.onboardingVisitedFactions
+        ),
       };
     }
 
@@ -490,6 +514,9 @@ export function saveMetaProgress(meta: MetaProgress): void {
       onboardingStep: isValidOnboardingStep(meta.onboardingStep)
         ? meta.onboardingStep
         : 'tutorial_run',
+      onboardingVisitedFactions: normalizeOnboardingVisitedFactions(
+        meta.onboardingVisitedFactions
+      ),
     };
     localStorage.setItem(META_STORAGE_KEY, JSON.stringify(clean));
     // Keep legacy key mirrored for continuity

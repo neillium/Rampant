@@ -22,7 +22,7 @@ import { WeaponCacheScreen } from './components/WeaponCacheScreen';
 import { CorruptedAnomalyModal } from './components/CorruptedAnomalyModal';
 import { DevSandboxPanel } from './components/DevSandboxPanel';
 import { MasteryLockersOverlay } from './components/MasteryLockersOverlay';
-import { HubTunerDialog, TutorialPrompt } from './components/TutorialPrompt';
+import { HubFactionDialog, HubTunerDialog, TutorialPrompt } from './components/TutorialPrompt';
 import { resolveEquippedSkinId } from './game/characterSkins';
 import { GameEngine } from './game/engine';
 import type { ClassId } from './game/classes';
@@ -162,6 +162,7 @@ const INITIAL_HUD: HudSnapshot = {
   tutorialNeedsConfirm: false,
   tutorialFrozen: false,
   hubTunerDialogueStep: null,
+  hubFactionDialogue: null,
 };
 
 function BossDoorSpritePreview({ lairIndex }: { lairIndex?: number }) {
@@ -429,8 +430,12 @@ export default function App() {
   }, []);
 
   const handleCloseHubTerminal = useCallback(() => {
+    const closingTab = hubLockedTab;
     setHubLockedTab(null);
-  }, []);
+    if (closingTab === 'archive') {
+      engineRef.current?.onHubArchiveClosed();
+    }
+  }, [hubLockedTab]);
 
   const handleOpenHubSettings = useCallback(() => {
     setHubLockedTab('settings');
@@ -618,6 +623,10 @@ export default function App() {
     engineRef.current?.confirmHubTunerDialogue();
   }, []);
 
+  const handleConfirmHubFaction = useCallback(() => {
+    engineRef.current?.confirmHubFactionDialogue();
+  }, []);
+
   const anomalyPromptOpen = hud.phase === 'playing' && Boolean(hud.pendingCorruptedAnomaly);
   const bossPromptOpen = hud.phase === 'playing' && Boolean(hud.bossPrompt);
   const tutorialConfirmOpen =
@@ -625,7 +634,10 @@ export default function App() {
   const hubTunerConfirmOpen =
     hud.phase === 'hub' &&
     Boolean(hud.hubTunerDialogueStep) &&
-    hud.hubTunerDialogueStep !== 'greeting';
+    hud.hubTunerDialogueStep !== 'greeting' &&
+    hud.hubTunerDialogueStep !== 'core_terminal_wake';
+  const hubFactionConfirmOpen =
+    hud.phase === 'hub' && Boolean(hud.hubFactionDialogue);
   const hubTerminalOpen = hud.phase === 'hub' && (hubLockedTab !== null || hubLockersOpen);
   const isMenuOpen =
     (hud.phase !== 'playing' && hud.phase !== 'hub') ||
@@ -633,7 +645,8 @@ export default function App() {
     bossPromptOpen ||
     anomalyPromptOpen ||
     tutorialConfirmOpen ||
-    hubTunerConfirmOpen;
+    hubTunerConfirmOpen ||
+    hubFactionConfirmOpen;
   const isExtractReturnOpen = hud.phase === 'extracted' && dismissedReturnPhase !== 'extracted';
   const isExtractQuoteOpen =
     hud.phase === 'extracted' &&
@@ -655,6 +668,8 @@ export default function App() {
     ? 'boss_prompt'
     : tutorialConfirmOpen
     ? `tutorial_${hud.tutorialStep ?? 'confirm'}`
+    : hubFactionConfirmOpen
+    ? `hub_faction_${hud.hubFactionDialogue}`
     : hubTunerConfirmOpen
     ? `hub_tuner_${hud.hubTunerDialogueStep}`
     : hubTerminalOpen
@@ -1011,7 +1026,14 @@ export default function App() {
               bankedShards={hud.bankedShards}
               onOpenSettings={handleOpenHubSettings}
             />
-            {hud.hubTunerDialogueStep && !hubTerminalOpen && (
+            {hud.hubFactionDialogue && !hubTerminalOpen && (
+              <HubFactionDialog
+                faction={hud.hubFactionDialogue}
+                gamepadConnected={hud.gamepadConnected}
+                onConfirm={handleConfirmHubFaction}
+              />
+            )}
+            {hud.hubTunerDialogueStep && !hud.hubFactionDialogue && !hubTerminalOpen && (
               <HubTunerDialog
                 step={hud.hubTunerDialogueStep}
                 gamepadConnected={hud.gamepadConnected}

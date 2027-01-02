@@ -229,6 +229,7 @@ import {
   SectorModifier,
   StormSpikePatch,
   TOTAL_ACTS,
+  HubFactionTourDialogue,
   HubTunerDialogueStep,
   TutorialPromptStep,
   WeaponId,
@@ -919,6 +920,8 @@ export class GameEngine {
   private hubState = createHubState();
   private hubMenuOpen = false;
   private hubTunerLineIndex: number | null = null;
+  private hubTunerDoneOpen = false;
+  private hubFactionDialogue: HubFactionTourDialogue | null = null;
   private menuOrigin: 'hub' | 'launch_menu' = 'launch_menu';
   private onHubInteract?: (tab: HubTargetTab) => void;
 
@@ -1403,8 +1406,31 @@ export class GameEngine {
     return this.meta.onboardingStep;
   }
 
+  private hasVisitedAllOnboardingFactions(): boolean {
+    const visited = this.meta.onboardingVisitedFactions ?? [];
+    return (
+      visited.includes('menders') &&
+      visited.includes('harvest') &&
+      visited.includes('chorus')
+    );
+  }
+
+  private isHubTunerDialogueBlocking(): boolean {
+    return this.hubTunerLineIndex !== null || this.hubTunerDoneOpen;
+  }
+
   private getHubTunerDialogueStep(): HubTunerDialogueStep | null {
-    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'hub_intro') {
+    if (this.phase !== 'hub') return null;
+    if (this.meta.onboardingStep === 'done') {
+      return this.hubTunerDoneOpen ? 'done_idle' : null;
+    }
+    if (this.meta.onboardingStep === 'core_terminal') {
+      if (this.hubTunerLineIndex === 0) return 'core_line_1';
+      if (this.hubTunerLineIndex === 1) return 'core_line_2';
+      if (this.hubTunerLineIndex === 2) return 'core_line_3';
+      return 'core_terminal_wake';
+    }
+    if (this.meta.onboardingStep !== 'hub_intro') {
       return null;
     }
     if (this.hubTunerLineIndex === 0) return 'line_1';
@@ -1414,8 +1440,39 @@ export class GameEngine {
     return 'greeting';
   }
 
+  public onHubArchiveClosed(): void {
+    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'core_terminal') return;
+    if (this.hubTunerLineIndex !== null) return;
+    sound.playLootPick();
+    this.hubTunerLineIndex = 0;
+    this.hubState.tunerDialogueActive = true;
+    this.keys.clear();
+    this.gamepadMoveX = 0;
+    this.gamepadMoveY = 0;
+    this.gamepadWasInMenu = true;
+    this.emitHud();
+  }
+
   private startHubTunerDialogue(): void {
-    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'hub_intro') return;
+    if (this.phase !== 'hub') return;
+    if (this.meta.onboardingStep === 'done') {
+      if (this.hubTunerDoneOpen) return;
+      sound.playLootPick();
+      this.hubTunerDoneOpen = true;
+      this.hubState.tunerDialogueActive = true;
+      this.keys.clear();
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadWasInMenu = true;
+      this.emitHud();
+      return;
+    }
+    if (this.meta.onboardingStep === 'core_terminal') {
+      sound.playLootPick();
+      this.emitHud();
+      return;
+    }
+    if (this.meta.onboardingStep !== 'hub_intro') return;
     if (this.hubTunerLineIndex !== null) return;
     sound.playLootPick();
     this.hubTunerLineIndex = 0;
@@ -1428,7 +1485,36 @@ export class GameEngine {
   }
 
   public confirmHubTunerDialogue(): void {
-    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'hub_intro') return;
+    if (this.phase !== 'hub') return;
+    if (this.meta.onboardingStep === 'done') {
+      if (!this.hubTunerDoneOpen) return;
+      sound.playLootPick();
+      this.hubTunerDoneOpen = false;
+      this.hubState.tunerDialogueActive = false;
+      this.gamepadWasInMenu = true;
+      this.emitHud();
+      return;
+    }
+    if (this.meta.onboardingStep === 'core_terminal') {
+      if (this.hubTunerLineIndex === null) return;
+      sound.playLootPick();
+      if (this.hubTunerLineIndex < 2) {
+        this.hubTunerLineIndex += 1;
+        this.emitHud();
+        return;
+      }
+      // Finished the 3rd post-Archive line -> complete onboarding and persist immediately
+      this.hubTunerLineIndex = null;
+      this.hubTunerDoneOpen = false;
+      this.hubState.tunerDialogueActive = false;
+      this.meta.onboardingStep = 'done';
+      this.hubState.onboardingStep = 'done';
+      saveMetaProgress(this.meta);
+      this.gamepadWasInMenu = true;
+      this.emitHud();
+      return;
+    }
+    if (this.meta.onboardingStep !== 'hub_intro') return;
     if (this.hubTunerLineIndex === null) return;
     sound.playLootPick();
     if (this.hubTunerLineIndex < 3) {
@@ -1446,14 +1532,54 @@ export class GameEngine {
     this.emitHud();
   }
 
+  private startHubFactionDialogue(factionRoom: HubFactionTourDialogue): void {
+    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'faction_tour') return;
+    if (this.hubFactionDialogue !== null) return;
+    sound.playLootPick();
+    this.hubFactionDialogue = factionRoom;
+    this.hubState.factionDialogueActive = true;
+    this.keys.clear();
+    this.gamepadMoveX = 0;
+    this.gamepadMoveY = 0;
+    this.gamepadWasInMenu = true;
+    this.emitHud();
+  }
+
+  public confirmHubFactionDialogue(): void {
+    if (this.phase !== 'hub' || this.meta.onboardingStep !== 'faction_tour') return;
+    if (!this.hubFactionDialogue) return;
+    sound.playLootPick();
+    const visited = this.meta.onboardingVisitedFactions ?? [];
+    if (!visited.includes(this.hubFactionDialogue)) {
+      this.meta.onboardingVisitedFactions = [...visited, this.hubFactionDialogue];
+      saveMetaProgress(this.meta);
+    }
+    this.hubState.visitedFactions = this.meta.onboardingVisitedFactions;
+    this.hubFactionDialogue = null;
+    this.hubState.factionDialogueActive = false;
+    this.gamepadWasInMenu = true;
+    this.emitHud();
+  }
+
   public enterHub(resetPos = true): void {
     sound.unlock();
     this.resetTutorialState();
     this.menuOrigin = 'hub';
     this.hubMenuOpen = false;
     this.hubTunerLineIndex = null;
+    this.hubTunerDoneOpen = false;
+    this.hubFactionDialogue = null;
     this.hubState.tunerDialogueActive = false;
+    this.hubState.factionDialogueActive = false;
+    if (
+      this.meta.onboardingStep === 'faction_tour' &&
+      this.hasVisitedAllOnboardingFactions()
+    ) {
+      this.meta.onboardingStep = 'core_terminal';
+      saveMetaProgress(this.meta);
+    }
     this.hubState.onboardingStep = this.meta.onboardingStep;
+    this.hubState.visitedFactions = this.meta.onboardingVisitedFactions ?? [];
     this.sectorMap = null;
     this.sectorLootSource = null;
     this.bossPromptActive = false;
@@ -7270,7 +7396,12 @@ export class GameEngine {
     const justPressed = (idx: number) => Boolean(curr[idx] && !prev[idx]);
 
     // Walkable Hub uses Left Stick / D-Pad to move and A (0) to interact when no terminal menu is open.
-    if (this.phase === 'hub' && !this.hubMenuOpen && this.hubTunerLineIndex === null) {
+    if (
+      this.phase === 'hub' &&
+      !this.hubMenuOpen &&
+      !this.isHubTunerDialogueBlocking() &&
+      this.hubFactionDialogue === null
+    ) {
       if (this.gamepadWasInMenu) {
         this.gamepadWasInMenu = false;
         this.gamepadMenuWaitRelease = Boolean(curr[0] || curr[1]);
@@ -7299,7 +7430,8 @@ export class GameEngine {
       }
       if (
         !this.gamepadMenuWaitRelease &&
-        this.hubTunerLineIndex === null &&
+        !this.isHubTunerDialogueBlocking() &&
+        this.hubFactionDialogue === null &&
         justPressed(0) &&
         this.hubState.activeInteractable
       ) {
@@ -7307,7 +7439,8 @@ export class GameEngine {
         interactHubObject(
           this.hubState,
           (tab) => this.onHubInteract?.(tab),
-          () => this.startHubTunerDialogue()
+          () => this.startHubTunerDialogue(),
+          (room) => this.startHubFactionDialogue(room)
         );
       }
       this.gamepadAiming = false;
@@ -7457,7 +7590,10 @@ export class GameEngine {
     }
     const canTrackKeys =
       (this.phase === 'playing' && !this.bossPromptActive && !this.tutorialFrozen) ||
-      (this.phase === 'hub' && !this.hubMenuOpen && this.hubTunerLineIndex === null);
+      (this.phase === 'hub' &&
+        !this.hubMenuOpen &&
+        !this.isHubTunerDialogueBlocking() &&
+        this.hubFactionDialogue === null);
     if (canTrackKeys) {
       this.keys.add(key);
     }
@@ -7499,7 +7635,8 @@ export class GameEngine {
     } else if (
       this.phase === 'hub' &&
       !this.hubMenuOpen &&
-      this.hubTunerLineIndex === null &&
+      !this.isHubTunerDialogueBlocking() &&
+      this.hubFactionDialogue === null &&
       !e.repeat &&
       key === 'e'
     ) {
@@ -7507,7 +7644,8 @@ export class GameEngine {
         interactHubObject(
           this.hubState,
           (tab) => this.onHubInteract?.(tab),
-          () => this.startHubTunerDialogue()
+          () => this.startHubTunerDialogue(),
+          (room) => this.startHubFactionDialogue(room)
         )
       ) {
         e.preventDefault();
@@ -8062,8 +8200,14 @@ export class GameEngine {
     // Walkable Hub scene (movement + collision + interaction only, no combat or timers)
     if (this.phase === 'hub') {
       this.hubState.onboardingStep = this.meta.onboardingStep;
-      this.hubState.tunerDialogueActive = this.hubTunerLineIndex !== null;
-      const hubFrozen = this.hubMenuOpen || this.hubTunerLineIndex !== null;
+      const tunerBlocking = this.isHubTunerDialogueBlocking();
+      this.hubState.tunerDialogueActive = tunerBlocking;
+      this.hubState.visitedFactions = this.meta.onboardingVisitedFactions ?? [];
+      this.hubState.factionDialogueActive = this.hubFactionDialogue !== null;
+      const hubFrozen =
+        this.hubMenuOpen ||
+        tunerBlocking ||
+        this.hubFactionDialogue !== null;
       let kx = this.gamepadMoveX;
       let ky = this.gamepadMoveY;
       if (!hubFrozen) {
@@ -8073,6 +8217,17 @@ export class GameEngine {
         if (this.keys.has('arrowdown') || this.keys.has('s')) ky += 1;
       }
       updateHubScene(this.hubState, dt, this.arena, kx, ky, hubFrozen);
+      if (
+        this.meta.onboardingStep === 'faction_tour' &&
+        this.hubState.roomId === 'hub' &&
+        this.hubState.fadePhase !== 'out' &&
+        this.hasVisitedAllOnboardingFactions()
+      ) {
+        this.meta.onboardingStep = 'core_terminal';
+        this.hubState.onboardingStep = 'core_terminal';
+        saveMetaProgress(this.meta);
+        this.emitHud();
+      }
       return;
     }
 
@@ -13998,6 +14153,7 @@ export class GameEngine {
       tutorialNeedsConfirm: this.isTutorialRun ? this.tutorialNeedsConfirm : false,
       tutorialFrozen: this.isTutorialRun ? this.tutorialFrozen : false,
       hubTunerDialogueStep: this.getHubTunerDialogueStep(),
+      hubFactionDialogue: this.phase === 'hub' ? this.hubFactionDialogue : null,
     });
   }
 
@@ -19343,6 +19499,14 @@ export class GameEngine {
   public devReplayOnboarding(): void {
     if (!import.meta.env.DEV) return;
     this.meta.onboardingStep = 'tutorial_run';
+    this.meta.onboardingVisitedFactions = [];
+    this.hubTunerLineIndex = null;
+    this.hubTunerDoneOpen = false;
+    this.hubFactionDialogue = null;
+    this.hubState.onboardingStep = 'tutorial_run';
+    this.hubState.visitedFactions = [];
+    this.hubState.tunerDialogueActive = false;
+    this.hubState.factionDialogueActive = false;
     saveMetaProgress(this.meta);
     this.clearRunSnapshot();
     this.startTutorialRun();

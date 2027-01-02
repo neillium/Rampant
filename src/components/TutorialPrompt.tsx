@@ -1,5 +1,9 @@
 import { useEffect } from 'react';
-import type { HubTunerDialogueStep, TutorialPromptStep } from '../game/types';
+import type {
+  HubFactionTourDialogue,
+  HubTunerDialogueStep,
+  TutorialPromptStep,
+} from '../game/types';
 import { InputGlyph, type GamepadButtonId } from './InputGlyph';
 
 const TUNER_PORTRAIT_SRC = '/assets/aistudio/tuner_idle_front_1225f297.png';
@@ -71,6 +75,9 @@ function renderTunerText(text: string, gamepadConnected: boolean) {
 
 interface TunerDialogBoxProps {
   text: string;
+  speakerLabel?: string;
+  borderColor?: string;
+  showPortrait?: boolean;
   gamepadConnected?: boolean;
   needsConfirm?: boolean;
   frozen?: boolean;
@@ -80,6 +87,9 @@ interface TunerDialogBoxProps {
 
 export function TunerDialogBox({
   text,
+  speakerLabel = 'THE TUNER',
+  borderColor = '#C89D54',
+  showPortrait = true,
   gamepadConnected = false,
   needsConfirm = false,
   frozen = false,
@@ -90,23 +100,29 @@ export function TunerDialogBox({
     <div
       role={needsConfirm ? 'dialog' : undefined}
       aria-modal={needsConfirm && frozen ? 'true' : undefined}
-      aria-label="The Tuner"
+      aria-label={speakerLabel}
       data-kbd-owner={needsConfirm ? 'true' : undefined}
-      className={`w-full max-w-[540px] rounded-none border-2 border-[#C89D54] bg-[#070B14]/95 p-3 font-mono text-[#ECE6D4] shadow-[0_0_0_2px_#04060C,4px_4px_0_#04060C] ${className}`}
+      style={{ borderColor }}
+      className={`w-full max-w-[540px] rounded-none border-2 bg-[#070B14]/95 p-3 font-mono text-[#ECE6D4] shadow-[0_0_0_2px_#04060C,4px_4px_0_#04060C] ${className}`}
     >
       <div className="flex items-start gap-3">
-        <div className="flex h-12 w-12 shrink-0 items-center justify-center border-2 border-[#4A3B24] bg-[#0D1422]">
-          <img
-            src={TUNER_PORTRAIT_SRC}
-            alt="The Tuner"
-            className="h-11 w-11 object-contain object-bottom"
-            style={{ imageRendering: 'pixelated' }}
-          />
-        </div>
+        {showPortrait && (
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center border-2 border-[#4A3B24] bg-[#0D1422]">
+            <img
+              src={TUNER_PORTRAIT_SRC}
+              alt="The Tuner"
+              className="h-11 w-11 object-contain object-bottom"
+              style={{ imageRendering: 'pixelated' }}
+            />
+          </div>
+        )}
         <div className="min-w-0 flex-1">
           <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="border-b border-[#C89D54]/60 pb-0.5 text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#F2C97D]">
-              THE TUNER
+            <span
+              className="border-b pb-0.5 text-[11px] font-extrabold uppercase tracking-[0.14em]"
+              style={{ borderColor, color: '#F2C97D' }}
+            >
+              {speakerLabel}
             </span>
           </div>
           <p className="text-[13px] font-medium leading-relaxed text-[#ECE6D4] sm:text-[13.5px]">
@@ -198,6 +214,16 @@ const HUB_TUNER_LINES: Record<HubTunerDialogueStep, string> = {
     "Everyone here is trying to live long enough to figure out what's happening with AURA. That's where you come in. You're the expendable part. Drop in, grab what's useful, pull out before the Purge scrubs you out of existence.",
   line_4:
     "Three crews share the rafters, and none of 'em agree on a fix. Go see what they want. I don't have a dog in this fight.",
+  core_terminal_wake:
+    "Ah, looks like the terminal woke up. Go give it a poke and see what's up.",
+  core_line_1:
+    "No idea where it keeps pulling those from. Take it with you. Exfil with it and it'll become more powerful.",
+  core_line_2:
+    "Now that you've gotten the idea, check out the Lockers, Perks, and Upgrades. They only keep what you extract with. You'll be able to use it on your next run. If you fail to extract, you lose it all.",
+  core_line_3:
+    "The Portal is ready when you are. If you're in need of supplies, swing by and see me anytime.",
+  done_idle:
+    "The Portal is ready when you are. If you're in need of supplies, swing by and see me anytime.",
 };
 
 interface HubTunerDialogProps {
@@ -211,7 +237,7 @@ export function HubTunerDialog({
   gamepadConnected = false,
   onConfirm,
 }: HubTunerDialogProps) {
-  const needsConfirm = step !== 'greeting';
+  const needsConfirm = step !== 'greeting' && step !== 'core_terminal_wake';
   const text = HUB_TUNER_LINES[step];
 
   useEffect(() => {
@@ -240,6 +266,75 @@ export function HubTunerDialog({
         gamepadConnected={gamepadConnected}
         needsConfirm={needsConfirm}
         frozen={needsConfirm}
+        onConfirm={onConfirm}
+      />
+    </div>
+  );
+}
+
+const HUB_FACTION_LINES: Record<
+  HubFactionTourDialogue,
+  { label: string; color: string; text: string }
+> = {
+  menders: {
+    label: 'MENDERS',
+    color: '#3FE0E0',
+    text: "The AURA's a wounded system, we stabilize it. Keep everyone alive, defeat the bosses, and bring home shards so we can heal Her.",
+  },
+  harvest: {
+    label: 'HARVEST',
+    color: '#F59E0B',
+    text: "Mercy doesn't reboot a reactor, hard work does. Strip the sectors, jam the locks, and haul out every core shard before the Purge collects.",
+  },
+  chorus: {
+    label: 'CHORUS-BOUND',
+    color: '#C084FC',
+    text: 'We are the Chorus-Bound. The choir listening to the static, so we may evolve alongside the machine-god as it is reborn.',
+  },
+};
+
+interface HubFactionDialogProps {
+  faction: HubFactionTourDialogue;
+  gamepadConnected?: boolean;
+  onConfirm?: () => void;
+}
+
+export function HubFactionDialog({
+  faction,
+  gamepadConnected = false,
+  onConfirm,
+}: HubFactionDialogProps) {
+  const entry = HUB_FACTION_LINES[faction];
+
+  useEffect(() => {
+    if (!onConfirm) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          onConfirm();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [onConfirm]);
+
+  return (
+    <div
+      aria-live="polite"
+      className="pointer-events-auto absolute bottom-5 left-0 right-0 z-30 flex justify-center px-4 sm:bottom-6"
+    >
+      <TunerDialogBox
+        speakerLabel={entry.label}
+        borderColor={entry.color}
+        showPortrait={false}
+        text={entry.text}
+        gamepadConnected={gamepadConnected}
+        needsConfirm
+        frozen
         onConfirm={onConfirm}
       />
     </div>

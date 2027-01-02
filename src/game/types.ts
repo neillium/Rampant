@@ -28,7 +28,14 @@ export type HubTunerDialogueStep =
   | 'line_1'
   | 'line_2'
   | 'line_3'
-  | 'line_4';
+  | 'line_4'
+  | 'core_terminal_wake'
+  | 'core_line_1'
+  | 'core_line_2'
+  | 'core_line_3'
+  | 'done_idle';
+
+export type HubFactionTourDialogue = 'menders' | 'harvest' | 'chorus';
 
 export type GamePhase =
   | 'title'
@@ -574,6 +581,7 @@ export interface HudSnapshot {
   tutorialNeedsConfirm?: boolean;
   tutorialFrozen?: boolean;
   hubTunerDialogueStep?: HubTunerDialogueStep | null;
+  hubFactionDialogue?: HubFactionTourDialogue | null;
 }
 
 export interface SavedSalvageBeaconState {

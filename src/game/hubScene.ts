@@ -77,7 +77,7 @@ import {
   type HubRoomId,
   type HubTargetTab,
 } from './hubObjects';
-import type { OnboardingStep } from './meta';
+import type { OnboardingFactionRoom, OnboardingStep } from './meta';
 import {
   drawArchiveTerminal,
   drawChorusSpireItem,
@@ -97,6 +97,7 @@ import {
 } from './hubRenderer';
 import {
   buildHubTunerInteractable,
+  drawHubObjectiveMarker,
   drawHubTuner,
   drawHubTunerMarker,
   getHubTunerPlacement,
@@ -191,6 +192,8 @@ export interface HubState {
   inspectQuoteTimer: number;
   onboardingStep: OnboardingStep;
   tunerDialogueActive: boolean;
+  visitedFactions: OnboardingFactionRoom[];
+  factionDialogueActive: boolean;
 }
 
 export function createHubState(): HubState {
@@ -222,6 +225,8 @@ export function createHubState(): HubState {
     inspectQuoteTimer: 0,
     onboardingStep: 'done',
     tunerDialogueActive: false,
+    visitedFactions: [],
+    factionDialogueActive: false,
   };
 }
 
@@ -236,9 +241,22 @@ function findActiveHubInteractableForState(
     const tunerItem = buildHubTunerInteractable(tuner);
     return findClosestHubInteractable([tunerItem], state.playerX, state.playerY);
   }
+  if (state.onboardingStep === 'faction_tour' && state.factionDialogueActive) {
+    return null;
+  }
   const allowed = state.items.filter((item) =>
     isHubInteractableAllowed(item, state.onboardingStep)
   );
+  if (
+    (state.onboardingStep === 'core_terminal' || state.onboardingStep === 'done') &&
+    state.roomId === 'hub' &&
+    !state.tunerDialogueActive
+  ) {
+    const tuner = getHubTunerPlacement(roomArena, state.items);
+    if (tuner) {
+      allowed.push(buildHubTunerInteractable(tuner));
+    }
+  }
   return findClosestHubInteractable(allowed, state.playerX, state.playerY);
 }
 
@@ -291,7 +309,8 @@ export function resetHubPlayerPosition(state: HubState, arena: ArenaRect): void 
 export function interactHubObject(
   state: HubState,
   onOpenTab: (tab: HubTargetTab) => void,
-  onTalkTuner?: () => void
+  onTalkTuner?: () => void,
+  onInspectFaction?: (room: OnboardingFactionRoom) => void
 ): boolean {
   if (state.fadePhase === 'out') return false;
   const item = state.activeInteractable;
@@ -306,6 +325,27 @@ export function interactHubObject(
       return true;
     }
     return false;
+  }
+
+  if (state.onboardingStep === 'faction_tour' && onInspectFaction) {
+    if (item.id === 'menders_cradle') {
+      state.inspectQuote = null;
+      state.inspectQuoteTimer = 0;
+      onInspectFaction('menders');
+      return true;
+    }
+    if (item.id === 'harvest_bench') {
+      state.inspectQuote = null;
+      state.inspectQuoteTimer = 0;
+      onInspectFaction('harvest');
+      return true;
+    }
+    if (item.id === 'chorus_spire') {
+      state.inspectQuote = null;
+      state.inspectQuoteTimer = 0;
+      onInspectFaction('chorus');
+      return true;
+    }
   }
 
   if (item.action === 'enter_room' && item.targetRoom && item.targetRoom !== state.roomId) {
@@ -1393,8 +1433,76 @@ export function renderHubScene(
     drawChorusAtmosphere(ctx, chorusEnv, state.worldTime, reducedMotion);
   }
 
-  // 5. Floating label/prompt + optional inspection quote
+  // 5. Floating label/prompt + objective markers + optional inspection quote
   if (state.fadePhase !== 'out') {
+    if (state.onboardingStep === 'faction_tour' && !state.factionDialogueActive) {
+      const targetId =
+        state.roomId === 'menders'
+          ? 'menders_cradle'
+          : state.roomId === 'harvest'
+          ? 'harvest_bench'
+          : state.roomId === 'chorus'
+          ? 'chorus_spire'
+          : null;
+      if (
+        targetId &&
+        state.roomId !== 'hub' &&
+        !state.visitedFactions.includes(state.roomId) &&
+        state.activeInteractable?.id !== targetId
+      ) {
+        const targetItem = state.items.find((it) => it.id === targetId);
+        if (targetItem) {
+          const markerY =
+            targetItem.kind === 'chorus_spire'
+              ? targetItem.rect.y - 60
+              : targetItem.kind === 'menders_cradle'
+              ? targetItem.rect.y - 26
+              : targetItem.rect.y - 20;
+          drawHubObjectiveMarker(
+            ctx,
+            targetItem.cx,
+            markerY,
+            state.worldTime,
+            reducedMotion,
+            targetItem.color,
+            '#ECE6D4'
+          );
+        }
+      }
+    } else if (
+      state.onboardingStep === 'core_terminal' &&
+      state.roomId === 'hub' &&
+      !state.tunerDialogueActive
+    ) {
+      const archiveItem = state.items.find((it) => it.id === 'archive');
+      if (archiveItem) {
+        // Subtle pulsing light-up border so the awakened Archive terminal reads immediately
+        const pulse = Math.floor(state.worldTime * 3) % 2 === 0;
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.strokeStyle = pulse ? '#3FE0E0' : '#C4B5FD';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(
+          Math.round(archiveItem.rect.x - 4),
+          Math.round(archiveItem.rect.y - 4),
+          Math.round(archiveItem.rect.w + 8),
+          Math.round(archiveItem.rect.h + 8)
+        );
+        ctx.restore();
+        if (state.activeInteractable?.id !== 'archive') {
+          drawHubObjectiveMarker(
+            ctx,
+            archiveItem.cx,
+            archiveItem.rect.y - 18,
+            state.worldTime,
+            reducedMotion,
+            '#3FE0E0',
+            '#E6FFFF'
+          );
+        }
+      }
+    }
+
     drawHubActivePrompt(ctx, state.activeInteractable, gamepadConnected);
     if (state.inspectQuote) {
       drawHubInspectQuote(ctx, viewW, viewH, roomArena, state.inspectQuote);

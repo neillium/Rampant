@@ -164,6 +164,45 @@ export function buildHubTunerInteractable(
   };
 }
 
+/** Draws a small pixel-art objective marker bobbing above a Hub NPC or interactable. */
+export function drawHubObjectiveMarker(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  markerY: number,
+  worldTime: number,
+  reducedMotion = false,
+  frameColor = '#C89D54',
+  glyphColor = '#FDE68A'
+): void {
+  const bobY = reducedMotion ? 0 : Math.round(Math.sin(worldTime * 4.2) * 2);
+  const mx = Math.round(centerX);
+  const my = Math.round(markerY + bobY);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.shadowBlur = 0;
+
+  // Compact pixel diamond/bang badge (#0B1020 outline, colored frame, bright '!').
+  ctx.fillStyle = '#0B1020';
+  ctx.fillRect(mx - 7, my - 9, 14, 16);
+  ctx.fillRect(mx - 3, my + 7, 6, 2);
+  ctx.fillRect(mx - 1, my + 9, 2, 2);
+
+  ctx.fillStyle = frameColor;
+  ctx.fillRect(mx - 5, my - 7, 10, 12);
+  ctx.fillRect(mx - 2, my + 5, 4, 2);
+
+  ctx.fillStyle = '#070B14';
+  ctx.fillRect(mx - 3, my - 5, 6, 8);
+
+  // Bright exclamation bar + dot
+  ctx.fillStyle = glyphColor;
+  ctx.fillRect(mx - 1, my - 4, 2, 4);
+  ctx.fillRect(mx - 1, my + 1, 2, 2);
+
+  ctx.restore();
+}
+
 /** Draws a small pixel-art quest marker bobbing above the Tuner during hub_intro. */
 export function drawHubTunerMarker(
   ctx: CanvasRenderingContext2D,
@@ -172,31 +211,13 @@ export function drawHubTunerMarker(
   reducedMotion = false
 ): void {
   const drawH = TUNER_CANVAS_H * TUNER_SCALE;
-  const bobY = reducedMotion ? 0 : Math.round(Math.sin(worldTime * 4.2) * 2);
-  const mx = Math.round(placement.footX);
-  const my = Math.round(placement.footY - drawH - 18 + bobY);
-
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  ctx.shadowBlur = 0;
-
-  // Compact pixel diamond/bang badge (#0B1020 outline, brass frame, bright cream-gold '!').
-  ctx.fillStyle = '#0B1020';
-  ctx.fillRect(mx - 7, my - 9, 14, 16);
-  ctx.fillRect(mx - 3, my + 7, 6, 2);
-  ctx.fillRect(mx - 1, my + 9, 2, 2);
-
-  ctx.fillStyle = '#C89D54';
-  ctx.fillRect(mx - 5, my - 7, 10, 12);
-  ctx.fillRect(mx - 2, my + 5, 4, 2);
-
-  ctx.fillStyle = '#070B14';
-  ctx.fillRect(mx - 3, my - 5, 6, 8);
-
-  // Bright exclamation bar + dot
-  ctx.fillStyle = '#FDE68A';
-  ctx.fillRect(mx - 1, my - 4, 2, 4);
-  ctx.fillRect(mx - 1, my + 1, 2, 2);
-
-  ctx.restore();
+  drawHubObjectiveMarker(
+    ctx,
+    placement.footX,
+    placement.footY - drawH - 18,
+    worldTime,
+    reducedMotion,
+    '#C89D54',
+    '#FDE68A'
+  );
 }

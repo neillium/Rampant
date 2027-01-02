@@ -678,7 +678,8 @@ export function findClosestHubInteractable(
 /**
  * Returns whether a Hub or faction-room interactable is active for the current onboarding step.
  * - 'hub_intro': only the Tuner is active.
- * - 'faction_tour': only faction doors and their exits are active.
+ * - 'faction_tour': faction doors/exits plus the one tour object in each faction room.
+ * - 'core_terminal': the Archive terminal and the Tuner.
  * - all other steps (including 'done'): everything behaves normally.
  */
 export function isHubInteractableAllowed(
@@ -689,7 +690,15 @@ export function isHubInteractableAllowed(
     return item.kind === 'tuner';
   }
   if (onboardingStep === 'faction_tour') {
-    return item.kind === 'door';
+    return (
+      item.kind === 'door' ||
+      item.id === 'menders_cradle' ||
+      item.id === 'harvest_bench' ||
+      item.id === 'chorus_spire'
+    );
+  }
+  if (onboardingStep === 'core_terminal') {
+    return item.id === 'archive' || item.kind === 'tuner';
   }
   return true;
 }
